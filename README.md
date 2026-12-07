@@ -20,6 +20,95 @@ running them on different hardware: a reference JVM executor first, then a GPU e
 - **Validation through cellular automata**, such as elementary CA, totalistic rules and
   the Game of Life, whose results can be checked exactly.
 
+## Shapes and indices
+
+`import bmaso.tensoralg.*` brings in the types below.
+
+### The model
+
+Every tensor has a size in **every** dimension, of which there are (in principle) infinitely
+many. All but finitely many of those sizes are 1. Likewise, every index has a coordinate in
+every dimension, and all but finitely many coordinates are 0. A 3×3 matrix is 3 along `_X`,
+3 along `_Y`, and 1 along every other dimension; every element sits at coordinate 0 in
+`_Z`, `_W` and beyond.
+
+This is the same convention we use when writing numbers. The number 42 has a 0 in the
+hundreds place, the thousands place, and every place after that; we leave those digits out
+because they don't change its value. Coordinates work the same way: an index's coordinates
+in the dimensions it doesn't mention are 0, and leaving them out doesn't change which element
+it refers to. Sizes default to 1 for the matching reason: a tensor's element count is the
+product of its sizes, and multiplying by 1 changes nothing, so a dimension of size 1 adds no
+elements. The tensor simply doesn't extend in that direction.
+
+### Dimensions
+
+A `Dim` is an absolute dimension number. The first 52 have names, following the 2020
+convention: `_X` (0), `_Y` (1), `_Z` (2), then `_W` (3) backwards through the alphabet to
+`_A` (25), then the doubled letters `_XX` (26) to `_AA` (51). Any other dimension is
+`Dim(n)`, up to `Dim.MaxOrdinal`.
+
+Because dimensions are absolute, a shape is a *map* from dimension to size, not a list of
+sizes. Transposing a tensor moves its data to different dimensions; it doesn't reorder
+anything. In particular, a set of dimensions has no order of its own: `{_X, _Y}` and
+`{_Y, _X}` are the same set.
+
+### Shapes
+
+```scala
+val square = Shape(_X := 3, _Y := 3)
+val sparse = Shape(_X := 10, _P := 4)
+
+square(_X)        // 3
+square(_Z)        // 1: every dimension outside the support has size 1
+Shape(_X := 3) == Shape(_X := 3, _Y := 1)  // true
+```
+
+The vocabulary for describing a shape:
+
+| Term | Meaning |
+|---|---|
+| **support** | the dimensions with size greater than 1, listed in ascending order |
+| **order** | how many dimensions are in the support |
+| **dimensionality** | the highest dimension in the support, plus one; 0 for a scalar |
+| **compact** | order equals dimensionality: the support is `_X`, `_Y`, … with no gaps |
+
+| Shape | `support` | `order` | `dimensionality` | `isCompact` |
+|---|---|---|---|---|
+| `Shape.scalar` | {} | 0 | 0 | yes |
+| `Shape(_X := 3, _Y := 3)` | {`_X`, `_Y`} | 2 | 2 | yes |
+| `Shape(_X := 10, _P := 4)` | {`_X`, `_P`} | 2 | 11 | no |
+
+"2-D" in everyday speech means *order 2 and compact*. The second and third shapes above are
+both order 2, but only the second is 2-D in that sense. `compacted` moves a shape's sizes
+down to the lowest dimensions, so `sparse.compacted` is `Shape(_X := 10, _Y := 4)`.
+
+`elementCount` is the number of elements (throwing `ArithmeticException` if it would
+overflow a `Long`), and `indices` iterates over every index in the shape, lowest dimension
+varying fastest:
+
+```scala
+Shape(_X := 2, _Y := 2).indices.toList
+// Index{}, Index{_X: 1}, Index{_Y: 1}, Index{_X: 1, _Y: 1}
+```
+
+### Indices
+
+```scala
+val i = Index(_X := 2, _W := 1)
+i(_X)              // 2
+i(_Y)              // 0: every dimension outside the support has coordinate 0
+square.contains(i) // false: i is 1 along _W, where square has size 1
+```
+
+Coordinates are 0-based. An index doesn't know which shape it belongs to; `contains` checks.
+
+### Not here yet
+
+- **Symbolic sizes**, such as a grid of `h × w` where `h` and `w` are only known when a
+  program is compiled.
+- **Memory layout.** A shape is purely logical; how elements are laid out in memory belongs
+  to the buffers that hold them.
+
 ## Building
 
 Requirements:
