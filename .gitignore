@@ -1,5 +1,16 @@
+# sbt / Scala 3
+target/
+project/target/
+project/project/
+.bsp/
+.bloop/
 .metals/
-out/
+metals.sbt
+
+# IDEs
 .idea/
 .idea_modules/
+.vscode/
 
+# OS
+.DS_Store
