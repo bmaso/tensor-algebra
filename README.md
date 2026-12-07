@@ -20,6 +20,19 @@ running them on different hardware: a reference JVM executor first, then a GPU e
 - **Validation through cellular automata**, such as elementary CA, totalistic rules and
   the Game of Life, whose results can be checked exactly.
 
+## Building
+
+Requirements:
+
+- **JDK 22 or later.** The library uses the Foreign Function & Memory API, final in JDK 22.
+  The build stops with a clear message on an older JDK. CI runs on JDK 25.
+- **sbt 2.x.** The exact version is pinned in `project/build.properties`.
+
+```
+sbt compile   # compile
+sbt test      # run all tests
+```
+
 ## History
 
 The 2020 prototype (Scala 2.13, Mill, a Free-monad API and a lazy-view JVM interpreter)
