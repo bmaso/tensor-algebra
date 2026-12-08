@@ -116,6 +116,52 @@ Coordinates are 0-based. An index doesn't know which shape it belongs to; `conta
 - **Memory layout.** A shape is purely logical; how elements are laid out in memory belongs
   to the buffers that hold them.
 
+## Element types
+
+Every tensor has an element type, written as a type parameter: `HostTensor[U8]`,
+`Expr[F32]`, and so on. The element types are tags with no values; `ElemType[E]` holds
+everything the library knows about one.
+
+| Type | Elements | Host type | Bytes |
+|---|---|---|---|
+| `U8` | unsigned 8-bit integers, 0 to 255 | `Int` | 1 |
+| `I32` | signed 32-bit integers | `Int` | 4 |
+| `I64` | signed 64-bit integers | `Long` | 8 |
+| `F32` | 32-bit IEEE 754 floating point | `Float` | 4 |
+| `F64` | 64-bit IEEE 754 floating point | `Double` | 8 |
+
+The **host type** is the Scala type you write element values in. `U8` uses `Int`, not
+`Byte`: Scala's `Byte` is signed (so 200 would be -56), and Scala arithmetic produces `Int`
+anyway, so expressions like `if alive then 1 else 0` need no conversion.
+
+```scala
+val u8 = ElemType[U8]
+u8.check(200)      // 200, an Int
+u8.check(256)      // throws IllegalArgumentException: 256 is not a valid u8
+```
+
+Only `U8` restricts its host type; every `Int`, `Long`, `Float` or `Double` is a valid value
+of the other types, including NaN and infinities for the floating-point types.
+
+### Arithmetic
+
+Each element type provides `zero`, `one`, `add`, `mul`, `min`, `max` and an `ordering`, with
+the same semantics a GPU uses, so that CPU and GPU executors agree:
+
+- **Integer arithmetic wraps around.** For `U8`, 200 + 100 = 44 and 16 × 16 = 0; for `I32`,
+  `Int.MaxValue + 1` is `Int.MinValue`.
+- **Floating-point arithmetic is IEEE 754.** `min` and `max` follow `java.lang.Math`: NaN if
+  either operand is NaN, and -0.0 counts as smaller than +0.0. GPU `fmin`/`fmax` differ on
+  NaN; that will be reconciled when a GPU executor exists.
+- The floating-point `ordering` is the IEEE total order, which puts NaN after +∞.
+
+Arithmetic assumes its operands are valid values and doesn't re-check them.
+
+### Not here yet
+
+- Other element types (`I8`, `I16`, `U16`, `U32`, `Bool`, …), added when needed.
+- Converting between element types: the `cast` operation, coming later in phase 1.
+
 ## Building
 
 Requirements:
