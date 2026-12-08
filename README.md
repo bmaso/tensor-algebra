@@ -162,6 +162,70 @@ Arithmetic assumes its operands are valid values and doesn't re-check them.
 - Other element types (`I8`, `I16`, `U16`, `U32`, `Bool`, …), added when needed.
 - Converting between element types: the `cast` operation, coming later in phase 1.
 
+## Host tensors
+
+A `HostTensor[E]` holds a tensor's data in host memory. The memory is off the JVM heap
+(using Java's Foreign Function & Memory API), so a host tensor isn't limited to `Int`-sized
+arrays and adds no garbage-collection work.
+
+### Creating and using a host tensor
+
+Host tensors are cats-effect `Resource`s: memory is allocated when the resource is acquired
+and freed when it is released, including on errors and cancellation.
+
+```scala
+import cats.effect.IO
+import bmaso.tensoralg.*
+
+val shape = Shape(_X := 3, _Y := 3)
+
+HostTensor.tabulate[IO, U8](shape)(i => if i(_X) == i(_Y) then 1 else 0).use { t =>
+  IO {
+    val corner: Int = t(Index.origin)   // 1: reads are typed with the host type, Int for U8
+    t(Index(_X := 1)) = 7                // writes are range-checked
+    t.toArray                           // Array(1, 7, 0, 0, 1, 0, 0, 0, 1)
+  }
+}
+```
+
+The constructors, all returning `Resource[F, HostTensor[E]]` for any `F[_]: Sync`:
+
+| Constructor | Contents |
+|---|---|
+| `HostTensor.allocate[F, E](shape)` | all zeros |
+| `HostTensor.fill[F, E](shape)(value)` | every element `value` |
+| `HostTensor.tabulate[F, E](shape)(i => …)` | the function's value at each index |
+| `HostTensor.fromArray[F, E](shape)(array)` | the array's values, in layout order |
+
+Reading (`t(i)`) and writing (`t(i) = v`) individual elements are ordinary synchronous calls,
+since wrapping every element access in an effect would be far too slow; the `Resource` is the
+effectful boundary.
+
+### Layout
+
+Elements are stored densely with `_X` varying fastest, the same order as `Shape.indices`
+and the order `toArray` and `fromArray` use. Only the dimensions in the shape's support take
+up space: `Shape(_X := 10, _P := 4)` is stored exactly like `Shape(_X := 10, _Y := 4)`.
+Values are stored in the platform's native byte order.
+
+### Errors
+
+| Situation | Exception |
+|---|---|
+| writing an invalid value, such as 256 into a `U8` tensor | `IllegalArgumentException` |
+| reading or writing at an index outside the shape | `IndexOutOfBoundsException` |
+| using a tensor after its `Resource` has been released | `IllegalStateException` |
+| `fromArray` with the wrong number of values | `IllegalArgumentException` |
+| `toArray` on a tensor with more elements than a JVM array can hold | `UnsupportedOperationException` |
+
+Element access is not synchronized: if several threads write to the same tensor, the caller
+must coordinate them.
+
+### Not here yet
+
+- Host tensors backed by memory-mapped files, for data larger than RAM.
+- Copying data between tensors, or to and from a GPU.
+
 ## Building
 
 Requirements:

@@ -1,5 +1,8 @@
 package bmaso.tensoralg
 
+import java.lang.foreign.{MemorySegment, ValueLayout}
+import scala.reflect.ClassTag
+
 /** Unsigned 8-bit integer elements, 0 to 255. Host type `Int`. */
 sealed trait U8
 
@@ -88,6 +91,22 @@ trait ElemType[E]:
     * sorts above +∞; it is for sorting and comparison, not arithmetic. */
   def ordering: Ordering[Host]
 
+  /** Reads one element stored `offset` bytes into `seg`, in native byte order.
+    *
+    * A low-level operation used by [[HostTensor]]; `offset` must be aligned to [[byteSize]].
+    */
+  def read(seg: MemorySegment, offset: Long): Host
+
+  /** Writes one element `offset` bytes into `seg`, in native byte order.
+    *
+    * Does not range-check `value`; callers use [[check]] first. A low-level operation used by
+    * [[HostTensor]]; `offset` must be aligned to [[byteSize]].
+    */
+  def write(seg: MemorySegment, offset: Long, value: Host): Unit
+
+  /** A `ClassTag` for the host type, so generic code can create an `Array[Host]`. */
+  def hostClassTag: ClassTag[Host]
+
   final override def toString: String = name
 
 end ElemType
@@ -128,6 +147,11 @@ object ElemType:
     def min(a: Int, b: Int): Int       = math.min(a, b)
     def max(a: Int, b: Int): Int       = math.max(a, b)
     val ordering: Ordering[Int]        = Ordering.Int
+    def read(seg: MemorySegment, offset: Long): Int =
+      seg.get(ValueLayout.JAVA_BYTE, offset) & 0xff
+    def write(seg: MemorySegment, offset: Long, value: Int): Unit =
+      seg.set(ValueLayout.JAVA_BYTE, offset, value.toByte)
+    val hostClassTag: ClassTag[Int]   = ClassTag.Int
 
   private object I32Type extends ElemType[I32]:
     type Host = Int
@@ -140,6 +164,11 @@ object ElemType:
     def min(a: Int, b: Int): Int       = math.min(a, b)
     def max(a: Int, b: Int): Int       = math.max(a, b)
     val ordering: Ordering[Int]        = Ordering.Int
+    def read(seg: MemorySegment, offset: Long): Int =
+      seg.get(ValueLayout.JAVA_INT, offset)
+    def write(seg: MemorySegment, offset: Long, value: Int): Unit =
+      seg.set(ValueLayout.JAVA_INT, offset, value)
+    val hostClassTag: ClassTag[Int]   = ClassTag.Int
 
   private object I64Type extends ElemType[I64]:
     type Host = Long
@@ -152,6 +181,11 @@ object ElemType:
     def min(a: Long, b: Long): Long    = math.min(a, b)
     def max(a: Long, b: Long): Long    = math.max(a, b)
     val ordering: Ordering[Long]       = Ordering.Long
+    def read(seg: MemorySegment, offset: Long): Long =
+      seg.get(ValueLayout.JAVA_LONG, offset)
+    def write(seg: MemorySegment, offset: Long, value: Long): Unit =
+      seg.set(ValueLayout.JAVA_LONG, offset, value)
+    val hostClassTag: ClassTag[Long]  = ClassTag.Long
 
   private object F32Type extends ElemType[F32]:
     type Host = Float
@@ -164,6 +198,11 @@ object ElemType:
     def min(a: Float, b: Float): Float    = java.lang.Math.min(a, b)
     def max(a: Float, b: Float): Float    = java.lang.Math.max(a, b)
     val ordering: Ordering[Float]         = Ordering.Float.TotalOrdering
+    def read(seg: MemorySegment, offset: Long): Float =
+      seg.get(ValueLayout.JAVA_FLOAT, offset)
+    def write(seg: MemorySegment, offset: Long, value: Float): Unit =
+      seg.set(ValueLayout.JAVA_FLOAT, offset, value)
+    val hostClassTag: ClassTag[Float] = ClassTag.Float
 
   private object F64Type extends ElemType[F64]:
     type Host = Double
@@ -176,5 +215,10 @@ object ElemType:
     def min(a: Double, b: Double): Double    = java.lang.Math.min(a, b)
     def max(a: Double, b: Double): Double    = java.lang.Math.max(a, b)
     val ordering: Ordering[Double]           = Ordering.Double.TotalOrdering
+    def read(seg: MemorySegment, offset: Long): Double =
+      seg.get(ValueLayout.JAVA_DOUBLE, offset)
+    def write(seg: MemorySegment, offset: Long, value: Double): Unit =
+      seg.set(ValueLayout.JAVA_DOUBLE, offset, value)
+    val hostClassTag: ClassTag[Double] = ClassTag.Double
 
 end ElemType

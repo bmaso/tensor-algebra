@@ -1,0 +1,153 @@
+package bmaso.tensoralg
+
+import cats.effect.{Resource, Sync}
+import java.lang.foreign.{Arena, MemorySegment}
+import scala.reflect.ClassTag
+
+/** A tensor's data in host memory.
+  *
+  * The memory is off the JVM heap, so a host tensor is not limited to `Int`-sized arrays and
+  * adds no garbage-collection work. Elements are stored densely with `_X` varying fastest,
+  * the same order as [[Shape.indices]].
+  *
+  * Host tensors are created and released as cats-effect `Resource`s; see the constructors in
+  * the companion object. Using a tensor after its `Resource` has been released throws
+  * `IllegalStateException`.
+  *
+  * {{{
+  * HostTensor.tabulate[IO, U8](Shape(_X := 3, _Y := 3))(i => if i(_X) == i(_Y) then 1 else 0)
+  *   .use { t =>
+  *     IO {
+  *       val corner: Int = t(Index.origin)   // 1
+  *       t(Index(_X := 1)) = 7
+  *       t.toArray                           // Array(1, 7, 0, 0, 1, 0, 0, 0, 1)
+  *     }
+  *   }
+  * }}}
+  *
+  * Element access is synchronous and not synchronized: concurrent writes from several
+  * threads need coordinating by the caller.
+  */
+final class HostTensor[E] private (
+    val shape: Shape,
+    private val segment: MemorySegment,
+    private val layout: Layout,
+    val elemType: ElemType[E]
+):
+
+  /** Total size of the tensor's data, in bytes. */
+  def byteSize: Long = layout.byteSize
+
+  /** Reads the element at `i`.
+    * @throws IndexOutOfBoundsException if `i` is not contained in [[shape]]
+    * @throws IllegalStateException if the tensor has been released
+    */
+  def apply(using et: ElemType[E])(i: Index): et.Host =
+    et.read(segment, layout.byteOffset(i))
+
+  /** Writes `value` at `i`, as in `t(i) = value`.
+    * @throws IllegalArgumentException if `value` is not a valid element value (e.g. 256 for `U8`)
+    * @throws IndexOutOfBoundsException if `i` is not contained in [[shape]]
+    * @throws IllegalStateException if the tensor has been released
+    */
+  def update(using et: ElemType[E])(i: Index, value: et.Host): Unit =
+    et.write(segment, layout.byteOffset(i), et.check(value))
+
+  /** Every element, in layout order (`_X` varying fastest).
+    * @throws UnsupportedOperationException if there are more elements than a JVM array can hold
+    * @throws IllegalStateException if the tensor has been released
+    */
+  def toArray(using et: ElemType[E]): Array[et.Host] =
+    val n = layout.elementCount
+    if n > HostTensor.MaxArrayLength then
+      throw new UnsupportedOperationException(
+        s"$this has $n elements, more than a JVM array can hold"
+      )
+    given ClassTag[et.Host] = et.hostClassTag
+    val out  = new Array[et.Host](n.toInt)
+    val step = et.byteSize.toLong
+    var k    = 0
+    while k < out.length do
+      out(k) = et.read(segment, k * step)
+      k += 1
+    out
+
+  /** `HostTensor[u8](Shape{_X: 3, _Y: 3})`: element type and shape, not data. */
+  override def toString: String = s"HostTensor[${elemType.name}]($shape)"
+
+end HostTensor
+
+object HostTensor:
+
+  /** The practical maximum length of a JVM array. */
+  private val MaxArrayLength: Long = Int.MaxValue - 8L
+
+  /** A zero-filled tensor of the given shape.
+    *
+    * The memory is allocated from a shared `Arena` when the `Resource` is acquired and freed
+    * when it is released, from whichever thread releases it.
+    *
+    * @note raises `ArithmeticException` if the size in bytes does not fit in a `Long`
+    */
+  def allocate[F[_], E](shape: Shape)(using et: ElemType[E], S: Sync[F]): Resource[F, HostTensor[E]] =
+    for
+      layout <- Resource.eval(S.delay(Layout(shape, et.byteSize)))
+      arena  <- Resource.make(S.delay(Arena.ofShared()))(a => S.delay(a.close()))
+      seg    <- Resource.eval(S.delay(arena.allocate(layout.byteSize, et.byteSize.toLong)))
+    yield new HostTensor(shape, seg, layout, et)
+
+  /** A tensor with every element set to `value`.
+    * @note raises `IllegalArgumentException` if `value` is not a valid element value
+    */
+  def fill[F[_], E](shape: Shape)(using et: ElemType[E], S: Sync[F])(value: et.Host): Resource[F, HostTensor[E]] =
+    allocate[F, E](shape).evalTap { t =>
+      S.delay {
+        val v    = et.check(value)
+        val step = et.byteSize.toLong
+        var off  = 0L
+        while off < t.layout.byteSize do
+          et.write(t.segment, off, v)
+          off += step
+      }
+    }
+
+  /** A tensor whose element at each index `i` is `f(i)`.
+    *
+    * `f` is called once per element, in [[Shape.indices]] order.
+    *
+    * @note raises `IllegalArgumentException` if `f` returns an invalid element value, and
+    *   any exception `f` throws; the memory is released in either case
+    */
+  def tabulate[F[_], E](shape: Shape)(using et: ElemType[E], S: Sync[F])(f: Index => et.Host): Resource[F, HostTensor[E]] =
+    allocate[F, E](shape).evalTap { t =>
+      S.delay {
+        val step = et.byteSize.toLong
+        var off  = 0L
+        val it   = shape.indices
+        while it.hasNext do
+          et.write(t.segment, off, et.check(f(it.next())))
+          off += step
+      }
+    }
+
+  /** A tensor holding `values`, given in layout order (`_X` varying fastest).
+    * @note raises `IllegalArgumentException` if `values` does not have exactly
+    *   `shape.elementCount` elements, or holds an invalid element value
+    */
+  def fromArray[F[_], E](shape: Shape)(using et: ElemType[E], S: Sync[F])(values: Array[et.Host]): Resource[F, HostTensor[E]] =
+    Resource.eval(S.delay {
+      require(
+        values.length.toLong == shape.elementCount,
+        s"$shape has ${shape.elementCount} elements, but ${values.length} values were given"
+      )
+    }).flatMap(_ => allocate[F, E](shape)).evalTap { t =>
+      S.delay {
+        val step = et.byteSize.toLong
+        var k    = 0
+        while k < values.length do
+          et.write(t.segment, k * step, et.check(values(k)))
+          k += 1
+      }
+    }
+
+end HostTensor

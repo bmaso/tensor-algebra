@@ -86,6 +86,41 @@ class ElemTypeSpec extends FunSuite:
     assertEquals(sorted.take(3), List(-1.0, 1.0, Double.PositiveInfinity))
     assert(sorted.last.isNaN)
 
+  // --- storage ----------------------------------------------------------------------------
+
+  test("write then read returns the same value, for every element type"):
+    val arena = java.lang.foreign.Arena.ofConfined()
+    try
+      val seg = arena.allocate(16L, 8L)
+
+      ElemType[U8].write(seg, 0L, 255)
+      assertEquals(ElemType[U8].read(seg, 0L), 255, "u8 255 must not read back as -1")
+      ElemType[U8].write(seg, 8L, 0)
+      assertEquals(ElemType[U8].read(seg, 8L), 0)
+
+      ElemType[I32].write(seg, 8L, Int.MinValue)
+      assertEquals(ElemType[I32].read(seg, 8L), Int.MinValue)
+
+      ElemType[I64].write(seg, 8L, Long.MinValue)
+      assertEquals(ElemType[I64].read(seg, 8L), Long.MinValue)
+
+      ElemType[F32].write(seg, 0L, Float.NaN)
+      assert(ElemType[F32].read(seg, 0L).isNaN)
+      ElemType[F32].write(seg, 8L, 1.5f)
+      assertEquals(ElemType[F32].read(seg, 8L), 1.5f)
+
+      ElemType[F64].write(seg, 8L, -0.0)
+      assertEquals(
+        java.lang.Double.doubleToRawLongBits(ElemType[F64].read(seg, 8L)),
+        java.lang.Double.doubleToRawLongBits(-0.0)
+      )
+    finally arena.close()
+
+  test("hostClassTag matches the host type"):
+    assertEquals(ElemType[U8].hostClassTag, scala.reflect.ClassTag.Int)
+    assertEquals(ElemType[I64].hostClassTag, scala.reflect.ClassTag.Long)
+    assertEquals(ElemType[F32].hostClassTag, scala.reflect.ClassTag.Float)
+
   // --- host types at compile time ---------------------------------------------------------
 
   test("host types are visible where the element type is known"):
