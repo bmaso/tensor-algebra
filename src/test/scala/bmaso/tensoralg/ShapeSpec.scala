@@ -50,10 +50,10 @@ class ShapeSpec extends FunSuite:
     assert(square.isCompact)
     assertEquals(square.elementCount, 9L)
 
-  test("{_X: 10, _P: 4}: support {_X, _P}, order 2, dimensionality 11, not compact"):
+  test("{_X: 10, _P: 4}: support {_X, _P}, order 2, dimensionality 20, not compact"):
     assertEquals(sparse.support.toList, List(_X, _P))
     assertEquals(sparse.order, 2)
-    assertEquals(sparse.dimensionality, 11L)
+    assertEquals(sparse.dimensionality, 20L)
     assert(!sparse.isCompact)
     assertEquals(sparse.elementCount, 40L)
 

@@ -42,10 +42,10 @@ elements. The tensor simply doesn't extend in that direction.
 
 ### Dimensions
 
-A `Dim` is an absolute dimension number. The first 52 have names, following the 2020
-convention: `_X` (0), `_Y` (1), `_Z` (2), then `_W` (3) backwards through the alphabet to
-`_A` (25), then the doubled letters `_XX` (26) to `_AA` (51). Any other dimension is
-`Dim(n)`, up to `Dim.MaxOrdinal`.
+A `Dim` is an absolute dimension number. The first 52 have names: `_X` (0), `_Y` (1),
+`_Z` (2), `_W` (3), then the rest of the alphabet in order, `_A` (4) to `_V` (25). The next
+26 repeat that sequence with doubled letters: `_XX` (26), `_YY`, `_ZZ`, `_WW`, then `_AA` (30)
+to `_VV` (51). Any other dimension is `Dim(n)`, up to `Dim.MaxOrdinal`.
 
 Because dimensions are absolute, a shape is a *map* from dimension to size, not a list of
 sizes. Transposing a tensor moves its data to different dimensions; it doesn't reorder
@@ -76,7 +76,7 @@ The vocabulary for describing a shape:
 |---|---|---|---|---|
 | `Shape.scalar` | {} | 0 | 0 | yes |
 | `Shape(_X := 3, _Y := 3)` | {`_X`, `_Y`} | 2 | 2 | yes |
-| `Shape(_X := 10, _P := 4)` | {`_X`, `_P`} | 2 | 11 | no |
+| `Shape(_X := 10, _P := 4)` | {`_X`, `_P`} | 2 | 20 | no |
 
 "2-D" in everyday speech means *order 2 and compact*. The second and third shapes above are
 both order 2, but only the second is 2-D in that sense. `compacted` moves a shape's sizes
@@ -88,8 +88,15 @@ varying fastest:
 
 ```scala
 Shape(_X := 2, _Y := 2).indices.toList
-// Index{}, Index{_X: 1}, Index{_Y: 1}, Index{_X: 1, _Y: 1}
+// List(
+//   Index(_X := 0, _Y := 0),
+//   Index(_X := 1, _Y := 0),
+//   Index(_X := 0, _Y := 1),
+//   Index(_X := 1, _Y := 1))
 ```
+
+Writing a coordinate of 0 is optional, since 0 is the default: `Index(_X := 1, _Y := 0)` and
+`Index(_X := 1)` are the same index, and `Index(_X := 0, _Y := 0)` is `Index.origin`.
 
 ### Indices
 

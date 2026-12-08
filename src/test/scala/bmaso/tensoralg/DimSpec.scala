@@ -4,15 +4,18 @@ import munit.FunSuite
 
 class DimSpec extends FunSuite:
 
-  test("named dimensions have the numbers from the 2020 naming scheme"):
+  test("named dimensions: _X, _Y, _Z, _W, then _A to _V, then the doubled letters"):
     assertEquals(_X.ordinal, 0L)
     assertEquals(_Y.ordinal, 1L)
     assertEquals(_Z.ordinal, 2L)
     assertEquals(_W.ordinal, 3L)
-    assertEquals(_P.ordinal, 10L)
-    assertEquals(_A.ordinal, 25L)
+    assertEquals(_A.ordinal, 4L)
+    assertEquals(_P.ordinal, 19L)
+    assertEquals(_V.ordinal, 25L)
     assertEquals(_XX.ordinal, 26L)
-    assertEquals(_AA.ordinal, 51L)
+    assertEquals(_WW.ordinal, 29L)
+    assertEquals(_AA.ordinal, 30L)
+    assertEquals(_VV.ordinal, 51L)
 
   test("names"):
     assertEquals(_X.name, "_X")
@@ -20,12 +23,13 @@ class DimSpec extends FunSuite:
     assertEquals(_A.name, "_A")
     assertEquals(_XX.name, "_XX")
     assertEquals(_AA.name, "_AA")
+    assertEquals(_VV.name, "_VV")
     assertEquals(Dim(52).name, "Dim(52)")
     assertEquals(Dim(1_000_000).name, "Dim(1000000)")
 
   test("Dim(n) equals the named constant with the same number"):
     assertEquals(Dim(0), _X)
-    assertEquals(Dim(10), _P)
+    assertEquals(Dim(19), _P)
 
   test("valid range is 0 to MaxOrdinal"):
     assertEquals(Dim(Dim.MaxOrdinal).ordinal, Long.MaxValue - 1)
