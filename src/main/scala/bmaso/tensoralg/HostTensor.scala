@@ -79,7 +79,7 @@ final class HostTensor[E] private (
     * @throws IllegalArgumentException if the shapes or element types differ
     */
   private[tensoralg] def copyFrom(src: HostTensor[?]): Unit =
-    require(
+    checkArg(
       shape == src.shape && elemType.kind == src.elemType.kind,
       s"cannot copy $src into $this"
     )
@@ -163,7 +163,7 @@ object HostTensor:
     */
   def fromArray[F[_], E](shape: Shape)(using et: ElemType[E], S: Sync[F])(values: Array[et.Host]): Resource[F, HostTensor[E]] =
     Resource.eval(S.delay {
-      require(
+      checkArg(
         values.length.toLong == shape.elementCount,
         s"$shape has ${shape.elementCount} elements, but ${values.length} values were given"
       )

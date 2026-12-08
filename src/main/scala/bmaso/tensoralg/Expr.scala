@@ -13,8 +13,8 @@ import java.util.concurrent.atomic.AtomicLong
   * with nine uses.
   *
   * The kinds of node are [[Input]] and [[Const]] (the leaves), and operations such as
-  * [[Translate]] and [[Slice]], which are built with methods on `Expr`: `g.translate(…)`,
-  * `g.slice(…)`.
+  * [[Translate]], [[Slice]], [[Broadcast]], [[Reshape]] and [[Pivot]], which are built with
+  * methods on `Expr`: `g.translate(…)`, `g.slice(…)`, and so on.
   */
 sealed abstract class Expr[E]:
 
@@ -73,6 +73,65 @@ sealed abstract class Expr[E]:
     Slice.misfitIn(from, size, knownSize).foreach(message => throw new IllegalArgumentException(message))
     new Slice[E](this, from, size)
 
+  /** Repeats this tensor along the given dimensions, out to the given sizes.
+    *
+    * Each target size must be a whole multiple of this tensor's size along that dimension.
+    * The result's element at `i` is this tensor's element at `i` with each broadcast
+    * dimension's coordinate taken modulo this tensor's size along it:
+    *
+    * {{{
+    * [1, 2, 3].broadcast(_Y := 2)   // 3×2: [1, 2, 3, 1, 2, 3]
+    * [1, 2, 3].broadcast(_X := 6)   // [1, 2, 3, 1, 2, 3]
+    * }}}
+    *
+    * Targets may be numbers or size variables. The multiple is checked here when both sizes
+    * are numbers, and when the program is compiled otherwise.
+    *
+    * @throws IllegalArgumentException if a target number is less than 1, a dimension appears
+    *   twice, or a target is known not to be a multiple of this tensor's size
+    */
+  final def broadcast(targets: (DimEntry | SizeEntry)*): Expr[E] =
+    val pairs: List[(Dim, SizeTerm)] = targets.toList.map {
+      case DimEntry(d, n) =>
+        if n < 1 then throw new IllegalArgumentException(s"broadcast size along ${d.name} must be >= 1, got $n")
+        (d, SizeTerm.Fixed(n))
+      case SizeEntry(d, sz) => (d, SizeTerm.Variable(sz))
+    }
+    pairs.groupBy(_._1).find(_._2.size > 1).foreach { (d, _) =>
+      throw new IllegalArgumentException(s"dimension ${d.name} is given more than once")
+    }
+    val sorted = pairs.sortBy(_._1.ordinal)
+    sorted.foreach { (d, target) =>
+      (shape(d), target) match
+        case (SizeTerm.Fixed(n), SizeTerm.Fixed(m)) if m % n != 0 =>
+          throw new IllegalArgumentException(Broadcast.notMultiple(sorted, d, n))
+        case _ => ()
+    }
+    new Broadcast[E](this, sorted)
+
+  /** The same elements, in the same layout order (`_X` varying fastest), with shape `to`.
+    *
+    * This tensor's shape must be concrete, and have the same number of elements as `to`.
+    *
+    * @throws IllegalArgumentException if this tensor's shape involves size variables, or the
+    *   element counts differ
+    */
+  final def reshape(to: Shape): Expr[E] =
+    val inShape = shape
+      .bind(Map.empty)
+      .getOrElse(throw new IllegalArgumentException(s"reshape needs an input of concrete shape, got ${shape.render}"))
+    if inShape.elementCount != to.elementCount then
+      throw new IllegalArgumentException(
+        s"reshape to ${to.toExpr.render} has ${to.elementCount} elements, but its input has ${inShape.elementCount}"
+      )
+    new Reshape[E](this, to)
+
+  /** Exchanges dimensions `d1` and `d2`: the result's element at `i` is this tensor's element
+    * at `i` with the coordinates of `d1` and `d2` swapped. Pivoting `_X` and `_Y` transposes
+    * a matrix; `pivot(d, d)` changes nothing.
+    */
+  final def pivot(d1: Dim, d2: Dim): Expr[E] = new Pivot[E](this, d1, d2)
+
   /** Checks that can only be made once every node's concrete shape is known.
     * @return a message describing the first problem found, if any
     */
@@ -106,7 +165,7 @@ object Input:
     * @throws IllegalArgumentException if `name` is empty
     */
   def apply[E](name: String, shape: ShapeExpr)(using et: ElemType[E]): Input[E] =
-    require(name.nonEmpty, "an input needs a non-empty name")
+    checkArg(name.nonEmpty, "an input needs a non-empty name")
     new Input(name, shape, et)
 
   /** An input with a concrete shape.
@@ -176,7 +235,7 @@ object Const:
     */
   def fromArray[E](shape: Shape)(using et: ElemType[E])(values: Array[et.Host]): Const[E] =
     checkSize(shape)
-    require(
+    checkArg(
       values.length.toLong == shape.elementCount,
       s"$shape has ${shape.elementCount} elements, but ${values.length} values were given"
     )
@@ -188,7 +247,7 @@ object Const:
     tabulate[E](Shape.scalar)(_ => value)
 
   private def checkSize(shape: Shape): Unit =
-    require(
+    checkArg(
       shape.elementCount <= MaxLength,
       s"a constant of $shape has more elements than a JVM array can hold"
     )
@@ -197,7 +256,7 @@ end Const
 
 /** A program output with a label, made with `expr.named("label")`. */
 final case class Named[E](label: String, expr: Expr[E]):
-  require(label.nonEmpty, "an output label must not be empty")
+  checkArg(label.nonEmpty, "an output label must not be empty")
 
 /** This tensor shifted by an offset; see [[Expr.translate]]. */
 final class Translate[E] private[tensoralg] (
@@ -255,3 +314,69 @@ private[tensoralg] object Slice:
     }.nextOption()
 
 end Slice
+
+/** This tensor repeated along some dimensions; see [[Expr.broadcast]]. */
+final class Broadcast[E] private[tensoralg] (
+    val input: Expr[E],
+    val targets: List[(Dim, SizeTerm)] // ascending by dimension
+) extends Expr[E]:
+
+  def elemType: ElemType[E]   = input.elemType
+  def children: List[Expr[?]] = List(input)
+
+  val shape: ShapeExpr =
+    val targetDims = targets.map(_._1).toSet
+    ShapeExpr.fromEntries(input.shape.entries.filterNot(e => targetDims(e._1)) ++ targets)
+
+  /** The broadcast dimensions. */
+  def dims: List[Dim] = targets.map(_._1)
+
+  /** `{_X: h, _Y: 2}`. */
+  private[tensoralg] def renderTargets: String = Broadcast.render(targets)
+
+  override private[tensoralg] def checkSizes(bound: Expr[?] => Shape): Option[String] =
+    val in  = bound(input)
+    val out = bound(this)
+    targets.iterator.collectFirst {
+      case (d, _) if out(d) % in(d) != 0 => Broadcast.notMultiple(targets, d, in(d))
+    }
+
+  override def toString: String = s"Broadcast(${elemType.name}${shape.render} to $renderTargets)"
+
+end Broadcast
+
+private[tensoralg] object Broadcast:
+
+  def render(targets: List[(Dim, SizeTerm)]): String =
+    targets.map((d, t) => s"${d.name}: $t").mkString("{", ", ", "}")
+
+  def notMultiple(targets: List[(Dim, SizeTerm)], d: Dim, inputSize: Long): String =
+    s"broadcast to ${render(targets)} needs a multiple of the input's size $inputSize along ${d.name}"
+
+end Broadcast
+
+/** The same elements with a different shape; see [[Expr.reshape]]. */
+final class Reshape[E] private[tensoralg] (val input: Expr[E], val to: Shape) extends Expr[E]:
+
+  def elemType: ElemType[E]   = input.elemType
+  val shape: ShapeExpr        = to.toExpr
+  def children: List[Expr[?]] = List(input)
+
+  override def toString: String = s"Reshape(${elemType.name}${shape.render})"
+
+end Reshape
+
+/** A tensor with two dimensions exchanged; see [[Expr.pivot]]. */
+final class Pivot[E] private[tensoralg] (val input: Expr[E], val d1: Dim, val d2: Dim) extends Expr[E]:
+
+  def elemType: ElemType[E]   = input.elemType
+  def children: List[Expr[?]] = List(input)
+
+  /** The dimension that `d` becomes. */
+  private[tensoralg] def swap(d: Dim): Dim = if d == d1 then d2 else if d == d2 then d1 else d
+
+  val shape: ShapeExpr = ShapeExpr.fromEntries(input.shape.entries.map((d, t) => (swap(d), t)))
+
+  override def toString: String = s"Pivot(${elemType.name}${shape.render}, ${d1.name} <-> ${d2.name})"
+
+end Pivot

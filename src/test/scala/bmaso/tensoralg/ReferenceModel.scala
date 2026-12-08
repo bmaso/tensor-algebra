@@ -19,6 +19,23 @@ object ReferenceModel:
       val dims = (i.support.toList ++ from.support.toList).distinct
       values(Index(dims.map(d => d := i(d) + from(d))*))
 
+  /** `values` of `inShape` repeated: each coordinate taken modulo the input's size. */
+  def broadcast[A](inShape: Shape, values: Index => A): Index => A =
+    i => values(Index(i.support.toList.map(d => d := i(d) % inShape(d))*))
+
+  /** `values` of `inShape` with shape `outShape`, keeping layout order. */
+  def reshape[A](inShape: Shape, values: Index => A, outShape: Shape): Index => A =
+    val inIndices = inShape.indices.toVector
+    val position  = outShape.indices.zipWithIndex.toMap
+    i => values(inIndices(position(i)))
+
+  /** `values` with dimensions `d1` and `d2` exchanged. */
+  def pivot[A](values: Index => A, d1: Dim, d2: Dim): Index => A =
+    def swap(d: Dim): Dim = if d == d1 then d2 else if d == d2 then d1 else d
+    i =>
+      val dims = (i.support.toList ++ List(d1, d2)).distinct
+      values(Index(dims.map(d => swap(d) := i(d))*))
+
   /** The values of `f` over `shape`, in layout order. */
   def toList[A](shape: Shape, f: Index => A): List[A] = shape.indices.map(f).toList
 

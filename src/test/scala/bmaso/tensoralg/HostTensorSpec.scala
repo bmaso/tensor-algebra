@@ -90,7 +90,7 @@ class HostTensorSpec extends CatsEffectSuite:
       .fromArray[IO, I64](s2x3)(Array(1L, 2L))
       .use_
       .intercept[IllegalArgumentException]
-      .map(e => assertEquals(e.getMessage, "requirement failed: Shape{_X: 2, _Y: 3} has 6 elements, but 2 values were given"))
+      .map(e => assertEquals(e.getMessage, "Shape{_X: 2, _Y: 3} has 6 elements, but 2 values were given"))
 
   test("tabulate rejects invalid values and propagates errors from its function"):
     HostTensor.tabulate[IO, U8](s2x2)(_ => 300).use_.intercept[IllegalArgumentException] *>

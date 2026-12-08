@@ -40,7 +40,7 @@ object Index:
     */
   def apply(entries: DimEntry*): Index =
     entries.foreach { e =>
-      require(e.value >= 0, s"coordinate along ${e.dim.name} must be >= 0, got ${e.value}")
+      checkArg(e.value >= 0, s"coordinate along ${e.dim.name} must be >= 0, got ${e.value}")
     }
     new Index(DimMap(0L, entries))
 

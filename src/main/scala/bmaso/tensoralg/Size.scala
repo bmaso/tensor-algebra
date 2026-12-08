@@ -25,7 +25,7 @@ object Size:
     * @throws IllegalArgumentException if `name` is empty
     */
   def apply(name: String): Size =
-    require(name.nonEmpty, "a size variable needs a non-empty name")
+    checkArg(name.nonEmpty, "a size variable needs a non-empty name")
     new Size(name)
 
 /** A size variable paired with a value, as in `H := 100`. See [[Sizing]]. */

@@ -383,6 +383,26 @@ released, or (for `runInto`) is used both as an input and an output, or as two o
 A compiled program holds no mutable state, so it can be run concurrently. Each node is
 evaluated as a separate step, so cancellation takes effect between nodes.
 
+### Views: index-only operations cost no memory
+
+On the CPU, operations that only rearrange elements (`slice`, `pivot`, `broadcast` from size
+1, and `reshape` of contiguous data) are *views*: they describe where their elements are in
+another node's tensor, with an offset and a stride per dimension, instead of copying them.
+Views of views collapse into a single view. `explain` shows which nodes are views:
+
+```
+compiled prep for h = 2, w = 2, on cpu
+  %0 = const : u8{_X: 3, _Y: 3}                                   new tensor per run, 9 B
+  %1 = reshape %0 to {_Z: 9} : u8{_Z: 9}                          view of %0, no memory
+  %2 = broadcast %1 to {_X: h, _Y: w} : u8{_X: 2, _Y: 2, _Z: 9}   view of %0, no memory
+  %3 = pivot %2 _Z <-> _W : u8{_X: 2, _Y: 2, _W: 9}               view of %0, no memory
+  out "out0" = %3                                                 copied into the output tensor, 36 B
+  memory per run: 9 B for constants, 0 B for intermediates, 36 B for outputs (run only)
+```
+
+`translate`, `broadcast` with repeats, and `reshape` of non-contiguous data still produce new
+tensors. Program outputs are always copied into their own tensors.
+
 ### Not here yet
 
 - A planner: fusing operations, reusing buffers, and keeping constants between runs. For
@@ -391,7 +411,8 @@ evaluated as a separate step, so cancellation takes effect between nodes.
 
 ## Operations
 
-Operations are methods on `Expr`, each building a new node: `g.translate(…)`, `g.slice(…)`.
+Operations are methods on `Expr`, each building a new node: `g.translate(…)`, `g.slice(…)`,
+`g.broadcast(…)`, `g.reshape(…)`, `g.pivot(…)`.
 Building a node checks shapes straight away, so a mistake is reported where it is written.
 Checks that depend on size variables happen when the program is compiled, and raise a
 `CompileException`.
@@ -433,6 +454,38 @@ A dimension sliced to size 1 leaves the result's support, so a row of a matrix i
 along `_X` only. The slice must fit inside its input; that is checked when the node is built
 for dimensions of known size, and when the program is compiled for dimensions whose size is a
 size variable. Slice sizes are concrete numbers.
+
+### `broadcast`
+
+`x.broadcast(targets…)` repeats a tensor along the given dimensions, out to the given sizes.
+Each target must be a whole multiple of the tensor's size along that dimension, and may be a
+number or a size variable:
+
+```
+input                                 [1, 2, 3]            (along _X)
+broadcast(_Y := 2)                    [1, 2, 3, 1, 2, 3]   (3×2)
+broadcast(_X := 6)                    [1, 2, 3, 1, 2, 3]   (6)
+```
+
+```scala
+val tiled = kernel.broadcast(_X := H, _Y := W)
+```
+
+The result's element at `i` is the input's element at `i` with each broadcast dimension's
+coordinate taken modulo the input's size. The multiple is checked when the node is built if
+both sizes are numbers, and when the program is compiled otherwise.
+
+### `reshape`
+
+`x.reshape(to)` gives the same elements, in the same layout order (`_X` varying fastest), a
+different shape with the same number of elements: 3×3 to 9, 2×6 to 3×4, and so on. For now
+both the input's shape and `to` must be concrete.
+
+### `pivot`
+
+`x.pivot(d1, d2)` exchanges two dimensions: the result's element at `i` is the input's
+element at `i` with the coordinates of `d1` and `d2` swapped. `m.pivot(_X, _Y)` transposes a
+matrix. Size variables are swapped along with the dimensions.
 
 ## Building
 

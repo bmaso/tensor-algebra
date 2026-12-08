@@ -28,7 +28,7 @@ object Dim:
     * @throws IllegalArgumentException if `n` is negative or greater than [[MaxOrdinal]]
     */
   def apply(n: Long): Dim =
-    require(n >= 0 && n <= MaxOrdinal, s"a dimension must be in 0..$MaxOrdinal, got $n")
+    checkArg(n >= 0 && n <= MaxOrdinal, s"a dimension must be in 0..$MaxOrdinal, got $n")
     n
 
   /** Dimensions are ordered by their numbers. */

@@ -70,7 +70,7 @@ private[tensoralg] object Layout:
     * @throws ArithmeticException if the total size in bytes does not fit in a `Long`
     */
   def apply(shape: Shape, elemByteSize: Int): Layout =
-    require(elemByteSize > 0, s"element size must be positive, got $elemByteSize")
+    checkArg(elemByteSize > 0, s"element size must be positive, got $elemByteSize")
     new Layout(shape, elemByteSize)
 
 end Layout

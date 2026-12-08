@@ -60,6 +60,10 @@ final class ShapeExpr private (
       k += 1
     error.toLeft(Shape(entries.toSeq*))
 
+  /** The declared support's dimensions with their sizes, in ascending order. */
+  private[tensoralg] def entries: List[(Dim, SizeTerm)] =
+    (0 until dims.length).map(k => (Dim(dims(k)), terms(k))).toList
+
   /** `{_X: h, _Y: 3}`; `{}` for a scalar. */
   private[tensoralg] def render: String =
     (0 until dims.length)
@@ -89,12 +93,20 @@ object ShapeExpr:
     * @throws IllegalArgumentException if a number is less than 1, or a dimension appears twice
     */
   def apply(entries: (DimEntry | SizeEntry)*): ShapeExpr =
-    val pairs: Array[(Long, SizeTerm)] = entries.map {
-      case DimEntry(d, n) =>
-        require(n >= 1, s"size along ${d.name} must be >= 1, got $n")
-        (d.ordinal, SizeTerm.Fixed(n))
-      case SizeEntry(d, s) =>
-        (d.ordinal, SizeTerm.Variable(s))
+    fromEntries(entries.map {
+      case DimEntry(d, n)  => (d, SizeTerm.Fixed(n))
+      case SizeEntry(d, s) => (d, SizeTerm.Variable(s))
+    })
+
+  /** A shape from dimension–size pairs.
+    * @throws IllegalArgumentException if a number is less than 1, or a dimension appears twice
+    */
+  private[tensoralg] def fromEntries(entries: Seq[(Dim, SizeTerm)]): ShapeExpr =
+    val pairs: Array[(Long, SizeTerm)] = entries.map { (d, t) =>
+      t match
+        case SizeTerm.Fixed(n) => checkArg(n >= 1, s"size along ${d.name} must be >= 1, got $n")
+        case _                 => ()
+      (d.ordinal, t)
     }.toArray
     val sorted = pairs.sortBy(_._1)
     var i = 1

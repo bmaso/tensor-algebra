@@ -119,7 +119,7 @@ object Shape:
     */
   def apply(entries: DimEntry*): Shape =
     entries.foreach { e =>
-      require(e.value >= 1, s"size along ${e.dim.name} must be >= 1, got ${e.value}")
+      checkArg(e.value >= 1, s"size along ${e.dim.name} must be >= 1, got ${e.value}")
     }
     new Shape(DimMap(1L, entries))
 
