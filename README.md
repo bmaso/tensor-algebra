@@ -226,6 +226,93 @@ must coordinate them.
 - Host tensors backed by memory-mapped files, for data larger than RAM.
 - Copying data between tensors, or to and from a GPU.
 
+## Programs
+
+A **program** describes a computation as a value: typed inputs, a graph of nodes, and typed
+outputs. Building a program runs nothing; an executor compiles it for particular sizes and
+runs it (coming in the next step of phase 1).
+
+### Size variables and symbolic shapes
+
+A program is usually written for any problem size. A `Size` is a size whose value is known
+only when the program is compiled, and a `ShapeExpr` is a shape whose sizes may be numbers or
+size variables:
+
+```scala
+val H = Size("h")
+val W = Size("w")
+
+val gridShape = ShapeExpr(_X := H, _Y := W)
+val mixed     = ShapeExpr(_X := H, _Y := 3)
+
+gridShape.bind(Map(H -> 100L, W -> 200L))  // Right(Shape(_X := 100, _Y := 200))
+gridShape.bind(Map(H -> 100L))             // Left("no value for size w")
+```
+
+Size variables are assumed to be at least 1. One bound to 1 simply drops out of the shape's
+support. Each `Size(...)` call creates a new variable; a program rejects two different
+variables with the same name, because sizes are given values by name.
+
+### Inputs and constants
+
+A program's data comes from two kinds of node:
+
+- an **`Input`** is a named, typed placeholder for data supplied when the program runs:
+  `Input[U8]("grid", ShapeExpr(_X := H, _Y := W))`;
+- a **`Const`** is a small tensor of fixed values that is part of the program, with a
+  concrete shape and range-checked values:
+
+```scala
+val weights = Const.tabulate[U8](Shape(_X := 3, _Y := 3)) { i =>
+  if i(_X) == 1 && i(_Y) == 1 then 1 else 2
+}
+val half = Const.scalar[F64](0.5)
+```
+
+Both are `Expr`s, the type of every node in a program graph. Each node carries its element
+type and its (possibly symbolic) shape. Using the same node twice shares it.
+
+### Defining a program
+
+A program is built from its inputs and a body that returns its outputs. The body receives
+the inputs themselves, and returns one expression or a tuple of them:
+
+```scala
+val grid = Input[U8]("grid", ShapeExpr(_X := H, _Y := W))
+val a    = Input[U8]("a", Shape.scalar)
+val b    = Input[F32]("b", Shape(_X := 4))
+
+val identity = Program("identity")(grid)(g => g)               // Program[Input[U8], Input[U8]]
+val swap     = Program("swap")((a, b)) { (x, y) => (y, x) }     // tuple in, tuple out
+val labelled = Program("labelled")(grid)(g => g.named("next"))
+```
+
+The program's type records its exact input and output types, so running it can check the
+data you supply and return correctly typed results. Outputs are labelled `out0`, `out1`, …
+unless named with `named`.
+
+When a program is built, it checks that its inputs are declared once each with distinct
+names, that every input the outputs depend on is one of its declared inputs, that output
+labels are distinct, and that size-variable names are unambiguous.
+
+### Printing a program
+
+`show` lists a program's nodes in dependency order:
+
+```
+program demo
+  %0 = input "grid" : u8{_X: h, _Y: w}
+  %1 = const : u8{_X: 3, _Y: 3} = [2, 2, 2, 2, 1, 2, 2, 2, 2]
+  out "next" = %0
+  out "out1" = %1
+```
+
+### Not here yet
+
+The only nodes so far are inputs and constants, so a program can only pass them through.
+Operations (`translate`, `join`, `reduce`, `gather`, and the rest) arrive in later steps of
+phase 1.
+
 ## Building
 
 Requirements:

@@ -48,6 +48,9 @@ object Dim:
     /** Pairs this dimension with a value, e.g. `_X := 3` for a size or a coordinate. */
     def :=(value: Long): DimEntry = DimEntry(d, value)
 
+    /** Pairs this dimension with a size variable, e.g. `_X := H`, for a [[ShapeExpr]]. */
+    def :=(size: Size): SizeEntry = SizeEntry(d, size)
+
   // X, Y, Z, W, then the rest of the alphabet in order; then the same letters doubled.
   private val Letters = "XYZWABCDEFGHIJKLMNOPQRSTUV"
   private val Names: IArray[String] =
