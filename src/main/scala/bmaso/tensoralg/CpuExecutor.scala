@@ -31,6 +31,9 @@ private final class CpuExecutor[F[_]](using S: Sync[F]) extends Executor[F]:
         program.nodes.iterator.map { e =>
           e -> e.shape.bind(sizing.values).fold(msg => throw new CompileException(msg), identity)
         }.toMap
+      program.nodes.foreach { e =>
+        e.checkSizes(shapes).foreach(message => throw new CompileException(message))
+      }
       new CpuCompiled[F, I, O](program, sizing, shapes)
     }
 
@@ -104,13 +107,23 @@ private final class CpuCompiled[F[_], I, O](
     * take effect between nodes. Tensors allocated here are released with the resource. */
   private def evaluate(inputs: Env): Resource[F, Env] =
     program.nodes.toList.foldLeft(Resource.pure[F, Env](Map.empty)) { (acc, node) =>
-      acc.flatMap(env => evaluateNode(node, inputs).map(t => env + (node -> t)))
+      acc.flatMap(env => evaluateNode(node, inputs, env).map(t => env + (node -> t)))
     }
 
-  private def evaluateNode(node: Expr[?], inputs: Env): Resource[F, HostTensor[?]] =
+  private def evaluateNode(node: Expr[?], inputs: Env, env: Env): Resource[F, HostTensor[?]] =
     node match
       case in: Input[?] => Resource.pure(inputs(in))
       case c: Const[?]  => constTensor(c)
+      case t: Translate[?] =>
+        unary(t, t.input, env)((src, dst) => CpuKernels.translate(src, dst, t.offset, t.fillAny))
+      case sl: Slice[?] =>
+        unary(sl, sl.input, env)((src, dst) => CpuKernels.slice(src, dst, sl.from))
+
+  /** A new tensor for `node`, computed from the tensor already evaluated for `input`. */
+  private def unary(node: Expr[?], input: Expr[?], env: Env)(
+      kernel: (HostTensor[?], HostTensor[?]) => Unit
+  ): Resource[F, HostTensor[?]] =
+    allocateFor(node).evalTap(dst => S.delay(kernel(env(input), dst)))
 
   private def constTensor[E](c: Const[E]): Resource[F, HostTensor[?]] =
     HostTensor.fromConst[F, E](c)
@@ -119,7 +132,9 @@ private final class CpuCompiled[F[_], I, O](
 
   def explain: String =
     val number = program.nodes.iterator.zipWithIndex.toMap
-    def bytes(e: Expr[?]): Long  = shapes(e).elementCount * e.elemType.byteSize
+    def ref(e: Expr[?]): String = s"%${number(e)}"
+    def bytes(e: Expr[?]): Long = shapes(e).elementCount * e.elemType.byteSize
+    def size(e: Expr[?]): String = CpuCompiled.formatBytes(bytes(e))
 
     val header =
       if sizing.values.isEmpty then s"compiled ${program.name} on cpu"
@@ -128,25 +143,27 @@ private final class CpuCompiled[F[_], I, O](
         s"compiled ${program.name} for ${bound.mkString(", ")}, on cpu"
 
     val nodeRows = program.nodes.toList.map { e =>
-      val description = e match
-        case in: Input[?] => s"input \"${in.name}\""
-        case _: Const[?]  => "const"
       val note = e match
-        case _: Input[?] => s"caller's tensor, ${CpuCompiled.formatBytes(bytes(e))}"
-        case _: Const[?] => s"new tensor per run, ${CpuCompiled.formatBytes(bytes(e))}"
-      (s"  %${number(e)} = $description : ${e.elemType.name}${shapes(e).toExpr.render}", note)
+        case _: Input[?] => s"caller's tensor, ${size(e)}"
+        case _           => s"new tensor per run, ${size(e)}"
+      val typed = s"${e.elemType.name}${shapes(e).toExpr.render}"
+      (s"  ${ref(e)} = ${Program.describe(e, ref)} : $typed", note)
     }
     val outputRows = program.outputs.map { (label, e) =>
-      (s"  out \"$label\" = %${number(e)}", s"copied into the output tensor, ${CpuCompiled.formatBytes(bytes(e))}")
+      (s"  out \"$label\" = ${ref(e)}", s"copied into the output tensor, ${size(e)}")
     }
     val rows  = nodeRows ++ outputRows
     val width = rows.map(_._1.length).max + 3
     val body  = rows.map((left, note) => left.padTo(width, ' ') + note)
 
-    val constBytes  = program.nodes.iterator.collect { case c: Const[?] => bytes(c) }.sum
+    val constBytes        = program.nodes.iterator.collect { case c: Const[?] => bytes(c) }.sum
+    val intermediateBytes = program.nodes.iterator.collect {
+      case e if !e.isInstanceOf[Input[?]] && !e.isInstanceOf[Const[?]] => bytes(e)
+    }.sum
     val outputBytes = program.outputs.map((_, e) => bytes(e)).sum
     val memory =
       s"  memory per run: ${CpuCompiled.formatBytes(constBytes)} for constants, " +
+        s"${CpuCompiled.formatBytes(intermediateBytes)} for intermediates, " +
         s"${CpuCompiled.formatBytes(outputBytes)} for outputs (run only)"
 
     (header :: body ::: List(memory)).mkString("\n")

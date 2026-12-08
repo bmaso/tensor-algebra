@@ -30,8 +30,8 @@ import scala.reflect.ClassTag
   */
 final class HostTensor[E] private (
     val shape: Shape,
-    private val segment: MemorySegment,
-    private val layout: Layout,
+    private[tensoralg] val segment: MemorySegment,
+    private[tensoralg] val layout: Layout,
     val elemType: ElemType[E]
 ):
 

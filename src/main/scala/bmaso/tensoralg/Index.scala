@@ -22,6 +22,9 @@ final class Index private (private val coords: DimMap):
 
   override def hashCode: Int = coords.hashCode
 
+  /** `{_X: 2, _W: 1}`; `{}` for the origin. */
+  private[tensoralg] def render: String = coords.render
+
   /** `Index{_X: 2, _W: 1}`; `Index{}` for the origin. */
   override def toString: String = s"Index${coords.render}"
 

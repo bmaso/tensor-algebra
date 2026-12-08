@@ -347,7 +347,7 @@ program will run, with concrete shapes and memory use:
 compiled identity for h = 100, w = 100, on cpu
   %0 = input "grid" : u8{_X: 100, _Y: 100}   caller's tensor, 9.8 KiB
   out "out0" = %0                            copied into the output tensor, 9.8 KiB
-  memory per run: 0 B for constants, 9.8 KiB for outputs (run only)
+  memory per run: 0 B for constants, 0 B for intermediates, 9.8 KiB for outputs (run only)
 ```
 
 ### Running
@@ -385,9 +385,54 @@ evaluated as a separate step, so cancellation takes effect between nodes.
 
 ### Not here yet
 
-- Operations, so far: programs can only pass inputs and constants through.
-- A planner: fusing operations, reusing buffers, and keeping constants between runs.
+- A planner: fusing operations, reusing buffers, and keeping constants between runs. For
+  now every operation produces a new intermediate tensor, held until the run ends.
 - GPU execution.
+
+## Operations
+
+Operations are methods on `Expr`, each building a new node: `g.translate(…)`, `g.slice(…)`.
+Building a node checks shapes straight away, so a mistake is reported where it is written.
+Checks that depend on size variables happen when the program is compiled, and raise a
+`CompileException`.
+
+### `translate`
+
+`x.translate(offset, fill)` shifts a tensor's contents by an `Offset`, keeping its shape.
+The result's element at index `i` is the input's element at `i - offset`, or `fill` where
+that falls outside the input. A positive offset moves data towards higher coordinates:
+
+```
+input                           [1, 2, 3]
+translate(Offset(_X := 1))      [0, 1, 2]
+translate(Offset(_X := -1))     [2, 3, 0]
+translate(Offset(_X := 1), 9)   [9, 1, 2]
+```
+
+```scala
+val shifted = grid.translate(Offset(_X := 1, _Y := -1))          // fill defaults to zero
+val padded  = grid.translate(Offset(_X := 1, _Y := -1), fill = 7)
+```
+
+Offsets may be negative, and any offset is allowed: one at least as large as the size, or a
+non-zero offset along a dimension where the tensor has size 1, gives a result of nothing but
+`fill`. The fill value is range-checked when the node is built.
+
+### `slice`
+
+`x.slice(from, size)` is the rectangular part of a tensor starting at index `from`, with
+shape `size`, re-based so that its coordinates start at 0:
+
+```scala
+val m        = Input[I32]("m", Shape(_X := 4, _Y := 4))
+val interior = m.slice(from = Index(_X := 1, _Y := 1), size = Shape(_X := 2, _Y := 2))
+val row      = m.slice(from = Index(_Y := 2), size = Shape(_X := 4))   // shape {_X: 4}
+```
+
+A dimension sliced to size 1 leaves the result's support, so a row of a matrix is a tensor
+along `_X` only. The slice must fit inside its input; that is checked when the node is built
+for dimensions of known size, and when the program is compiled for dimensions whose size is a
+size variable. Slice sizes are concrete numbers.
 
 ## Building
 

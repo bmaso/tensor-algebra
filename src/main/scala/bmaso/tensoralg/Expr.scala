@@ -12,8 +12,9 @@ import java.util.concurrent.atomic.AtomicLong
   * Using the same Scala value twice shares the node, so a grid used nine times is one node
   * with nine uses.
   *
-  * The kinds of node are [[Input]] and [[Const]] (the leaves), and the operations added in
-  * later slices.
+  * The kinds of node are [[Input]] and [[Const]] (the leaves), and operations such as
+  * [[Translate]] and [[Slice]], which are built with methods on `Expr`: `g.translate(…)`,
+  * `g.slice(…)`.
   */
 sealed abstract class Expr[E]:
 
@@ -31,6 +32,51 @@ sealed abstract class Expr[E]:
 
   /** Labels this node for use as a program output, e.g. `next.named("next")`. */
   final def named(label: String): Named[E] = Named(label, this)
+
+  // --- operations -------------------------------------------------------------------------
+
+  /** Shifts this tensor's contents by `offset`, keeping its shape.
+    *
+    * The result's element at index `i` is this tensor's element at `i - offset`, or `fill`
+    * where that index lies outside this tensor. A positive offset moves data towards higher
+    * coordinates: `[1, 2, 3]` translated by `_X := 1` is `[0, 1, 2]`.
+    *
+    * Any offset is allowed. One at least as large as the size, or a non-zero offset along a
+    * dimension where this tensor has size 1, gives a result of nothing but `fill`.
+    *
+    * @param fill the value for cells shifted in from outside; the element type's zero by
+    *   default
+    * @throws IllegalArgumentException if `fill` is not a valid element value
+    */
+  final def translate(using et: ElemType[E])(offset: Offset, fill: et.Host = et.zero): Expr[E] =
+    new Translate[E](this, offset, et.check(fill))
+
+  /** The part of this tensor starting at `from` with shape `size`, re-based so that its
+    * coordinates start at 0.
+    *
+    * The result's element at index `i` is this tensor's element at `from + i`. A dimension
+    * sliced to size 1 is not in the result's support, so slicing one row out of a matrix
+    * gives a tensor along `_X` only.
+    *
+    * The slice must fit inside this tensor: `from(d) + size(d) <= size of this tensor along
+    * d` for every dimension `d`. Where this tensor's size is a number, that is checked here;
+    * where it is a size variable, it is checked when the program is compiled.
+    *
+    * @throws IllegalArgumentException if the slice does not fit along a dimension of known size
+    */
+  final def slice(from: Index, size: Shape): Expr[E] =
+    val knownSize: Dim => Option[Long] = d =>
+      shape(d) match {
+        case SizeTerm.Fixed(n)    => Some(n)
+        case SizeTerm.Variable(_) => None
+      }
+    Slice.misfitIn(from, size, knownSize).foreach(message => throw new IllegalArgumentException(message))
+    new Slice[E](this, from, size)
+
+  /** Checks that can only be made once every node's concrete shape is known.
+    * @return a message describing the first problem found, if any
+    */
+  private[tensoralg] def checkSizes(bound: Expr[?] => Shape): Option[String] = None
 
 end Expr
 
@@ -152,3 +198,60 @@ end Const
 /** A program output with a label, made with `expr.named("label")`. */
 final case class Named[E](label: String, expr: Expr[E]):
   require(label.nonEmpty, "an output label must not be empty")
+
+/** This tensor shifted by an offset; see [[Expr.translate]]. */
+final class Translate[E] private[tensoralg] (
+    val input: Expr[E],
+    val offset: Offset,
+    private val fillValue: Any // a valid host value of the element type
+) extends Expr[E]:
+
+  def elemType: ElemType[E]    = input.elemType
+  def shape: ShapeExpr         = input.shape
+  def children: List[Expr[?]]  = List(input)
+
+  /** The value for cells shifted in from outside. */
+  def fill(using et: ElemType[E]): et.Host = fillValue.asInstanceOf[et.Host]
+
+  /** The fill value, untyped, for printing and kernels. */
+  private[tensoralg] def fillAny: Any = fillValue
+
+  override def toString: String = s"Translate(${elemType.name}${shape.render} by ${offset.render})"
+
+end Translate
+
+/** A rectangular part of a tensor; see [[Expr.slice]]. */
+final class Slice[E] private[tensoralg] (
+    val input: Expr[E],
+    val from: Index,
+    val size: Shape
+) extends Expr[E]:
+
+  def elemType: ElemType[E]   = input.elemType
+  val shape: ShapeExpr        = size.toExpr
+  def children: List[Expr[?]] = List(input)
+
+  override private[tensoralg] def checkSizes(bound: Expr[?] => Shape): Option[String] =
+    val inputShape = bound(input)
+    Slice.misfitIn(from, size, d => Some(inputShape(d)))
+
+  override def toString: String = s"Slice(${elemType.name}${shape.render} from ${from.render})"
+
+end Slice
+
+private[tensoralg] object Slice:
+
+  /** The first dimension along which a slice does not fit inside its input, as a message.
+    *
+    * @param inputSize the input's size along a dimension, if known
+    */
+  def misfitIn(from: Index, size: Shape, inputSize: Dim => Option[Long]): Option[String] =
+    val dims = (from.support.toList ++ size.support.toList).distinct.sortBy(_.ordinal)
+    dims.iterator.flatMap { d =>
+      inputSize(d).filterNot(n => size(d) <= n && from(d) <= n - size(d)).map { n =>
+        s"slice from ${from.render} size ${size.toExpr.render} does not fit inside its input, " +
+          s"which has size $n along ${d.name}"
+      }
+    }.nextOption()
+
+end Slice

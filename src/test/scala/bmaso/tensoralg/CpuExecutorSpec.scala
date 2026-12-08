@@ -194,7 +194,7 @@ class CpuExecutorSpec extends CatsEffectSuite:
         """compiled identity for h = 100, w = 100, on cpu
           |  %0 = input "grid" : u8{_X: 100, _Y: 100}   caller's tensor, 9.8 KiB
           |  out "out0" = %0                            copied into the output tensor, 9.8 KiB
-          |  memory per run: 0 B for constants, 9.8 KiB for outputs (run only)""".stripMargin
+          |  memory per run: 0 B for constants, 0 B for intermediates, 9.8 KiB for outputs (run only)""".stripMargin
       )
     }
 
@@ -205,7 +205,7 @@ class CpuExecutorSpec extends CatsEffectSuite:
         """compiled constant on cpu
           |  %0 = const : u8{_X: 3, _Y: 3}   new tensor per run, 9 B
           |  out "out0" = %0                 copied into the output tensor, 9 B
-          |  memory per run: 9 B for constants, 9 B for outputs (run only)""".stripMargin
+          |  memory per run: 9 B for constants, 0 B for intermediates, 9 B for outputs (run only)""".stripMargin
       )
     }
 

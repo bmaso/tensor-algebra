@@ -57,10 +57,10 @@ final class Program[I, O] private (
 
     val lines = mutable.ArrayBuffer(s"program $name")
     nodes.foreach { e =>
-      val (description, suffix) = e match
-        case in: Input[?] => (s"input \"${in.name}\"", "")
-        case c: Const[?]  => ("const", s" = ${Program.renderValues(c.valuesInLayoutOrder)}")
-      lines += s"  ${ref(e)} = $description : ${typeOf(e)}$suffix"
+      val suffix = e match
+        case c: Const[?] => s" = ${Program.renderValues(c.valuesInLayoutOrder)}"
+        case _           => ""
+      lines += s"  ${ref(e)} = ${Program.describe(e, ref)} : ${typeOf(e)}$suffix"
     }
     outputs.foreach((label, e) => lines += s"  out \"$label\" = ${ref(e)}")
     lines.mkString("\n")
@@ -133,6 +133,18 @@ object Program:
       .foreach { (n, _) => fail(s"program $name uses two different size variables named \"$n\"") }
 
     new Program[I, O](name, declared, outputs, IArray.from(seen), ip, op)
+
+  /** What a node is, e.g. `input "grid"` or `translate %0 by {_X: 1} fill 0`, for printouts.
+    *
+    * @param ref how to refer to another node, e.g. `%0`
+    */
+  private[tensoralg] def describe(e: Expr[?], ref: Expr[?] => String): String =
+    e match
+      case in: Input[?]    => s"input \"${in.name}\""
+      case _: Const[?]     => "const"
+      case t: Translate[?] => s"translate ${ref(t.input)} by ${t.offset.render} fill ${t.fillAny}"
+      case sl: Slice[?] =>
+        s"slice ${ref(sl.input)} from ${sl.from.render} size ${sl.size.toExpr.render}"
 
   /** At most this many values of a constant are printed in full. */
   private val MaxPrintedValues = 16
