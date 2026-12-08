@@ -313,6 +313,82 @@ The only nodes so far are inputs and constants, so a program can only pass them 
 Operations (`translate`, `join`, `reduce`, `gather`, and the rest) arrive in later steps of
 phase 1.
 
+## Running programs
+
+An **executor** compiles a program for particular sizes and runs it. The CPU executor is the
+reference implementation: it computes each node in full, in dependency order, into host
+tensors.
+
+### Compiling
+
+Executors are acquired as `Resource`s, so that executors holding devices or caches are used
+the same way. Compiling binds the program's size variables, by `Size` object, using a
+`Sizing`:
+
+```scala
+val H = Size("h")
+val W = Size("w")
+val grid     = Input[U8]("grid", ShapeExpr(_X := H, _Y := W))
+val identity = Program("identity")(grid)(g => g)
+
+CpuExecutor.resource[IO].use { executor =>
+  executor.compile(identity, Sizing(H := 100, W := 100)).flatMap { compiled =>
+    IO.println(compiled.explain)
+    // ...
+  }
+}
+```
+
+`compile` raises a `CompileException` if a size variable the program uses has no value, or if
+the `Sizing` gives a value for one it doesn't use. `explain` describes how the compiled
+program will run, with concrete shapes and memory use:
+
+```
+compiled identity for h = 100, w = 100, on cpu
+  %0 = input "grid" : u8{_X: 100, _Y: 100}   caller's tensor, 9.8 KiB
+  out "out0" = %0                            copied into the output tensor, 9.8 KiB
+  memory per run: 0 B for constants, 9.8 KiB for outputs (run only)
+```
+
+### Running
+
+Inputs are supplied positionally, typed by the program's input ports: one `HostTensor` for a
+single input, or a tuple of them. Outputs come back the same way. Passing a tensor of the
+wrong element type, or the wrong number of tensors, doesn't compile.
+
+`run` returns the outputs as new tensors, in a `Resource`; they are released when it is.
+Outputs are never the input tensors, and inputs are never modified.
+
+```scala
+HostTensor.tabulate[IO, U8](Shape(_X := 100, _Y := 100))(i => (i(_X) % 2).toInt).use { in =>
+  compiled.run(in).use { out =>      // out: HostTensor[U8]
+    IO(out.toArray)
+  }
+}
+```
+
+`runInto` writes the outputs into tensors you supply, which suits repeated runs that
+alternate between two buffers:
+
+```scala
+compiled.runInto(current)(next)
+```
+
+Each output tensor must have the output's shape, and must not be one of the inputs or another
+output.
+
+`run` and `runInto` raise a `RunException` if a tensor has the wrong shape, has already been
+released, or (for `runInto`) is used both as an input and an output, or as two outputs.
+
+A compiled program holds no mutable state, so it can be run concurrently. Each node is
+evaluated as a separate step, so cancellation takes effect between nodes.
+
+### Not here yet
+
+- Operations, so far: programs can only pass inputs and constants through.
+- A planner: fusing operations, reusing buffers, and keeping constants between runs.
+- GPU execution.
+
 ## Building
 
 Requirements:

@@ -13,6 +13,10 @@ package bmaso.tensoralg
   * of a shape's support when sizes are bound.
   */
 final class Size private (val name: String):
+
+  /** Gives this size variable a value, for a [[Sizing]]: `H := 100`. */
+  def :=(value: Long): SizeBinding = SizeBinding(this, value)
+
   override def toString: String = name
 
 object Size:
@@ -23,6 +27,10 @@ object Size:
   def apply(name: String): Size =
     require(name.nonEmpty, "a size variable needs a non-empty name")
     new Size(name)
+
+/** A size variable paired with a value, as in `H := 100`. See [[Sizing]]. */
+final case class SizeBinding(size: Size, value: Long):
+  override def toString: String = s"${size.name} = $value"
 
 /** A dimension paired with a size variable, as in `_X := H`. */
 final case class SizeEntry(dim: Dim, size: Size):

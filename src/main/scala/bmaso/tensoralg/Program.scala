@@ -30,7 +30,9 @@ final class Program[I, O] private (
     val name: String,
     val inputs: List[Input[?]],
     val outputs: List[(String, Expr[?])],
-    val nodes: IArray[Expr[?]]
+    val nodes: IArray[Expr[?]],
+    private[tensoralg] val inputPorts: InputPorts[I],
+    private[tensoralg] val outputPorts: OutputPorts[O]
 ):
 
   /** The size variables used anywhere in the program. */
@@ -130,7 +132,7 @@ object Program:
       .find(_._2.size > 1)
       .foreach { (n, _) => fail(s"program $name uses two different size variables named \"$n\"") }
 
-    new Program[I, O](name, declared, outputs, IArray.from(seen))
+    new Program[I, O](name, declared, outputs, IArray.from(seen), ip, op)
 
   /** At most this many values of a constant are printed in full. */
   private val MaxPrintedValues = 16
@@ -145,16 +147,25 @@ end Program
 trait InputPorts[I]:
   def list(inputs: I): List[Input[?]]
 
+  /** The tensors in a value of type `InputData[I]`, in port order. */
+  private[tensoralg] def tensors(data: Any): List[HostTensor[?]]
+
 object InputPorts:
 
   given single[E]: InputPorts[Input[E]] with
     def list(inputs: Input[E]): List[Input[?]] = List(inputs)
+    private[tensoralg] def tensors(data: Any): List[HostTensor[?]] =
+      List(data.asInstanceOf[HostTensor[?]])
 
   given empty: InputPorts[EmptyTuple] with
     def list(inputs: EmptyTuple): List[Input[?]] = Nil
+    private[tensoralg] def tensors(data: Any): List[HostTensor[?]] = Nil
 
   given cons[E, T <: Tuple](using tail: InputPorts[T]): InputPorts[Input[E] *: T] with
     def list(inputs: Input[E] *: T): List[Input[?]] = inputs.head :: tail.list(inputs.tail)
+    private[tensoralg] def tensors(data: Any): List[HostTensor[?]] =
+      val t = data.asInstanceOf[Any *: Tuple]
+      t.head.asInstanceOf[HostTensor[?]] :: tail.tensors(t.tail)
 
 end InputPorts
 
@@ -176,16 +187,32 @@ end OutputPort
 trait OutputPorts[O]:
   def list(outputs: O): List[(Option[String], Expr[?])]
 
+  /** The tensors in a value of type `OutputData[O]`, in port order. */
+  private[tensoralg] def tensors(data: Any): List[HostTensor[?]]
+
+  /** A value of type `OutputData[O]` holding `tensors`, in port order. */
+  private[tensoralg] def assemble(tensors: List[HostTensor[?]]): Any
+
 object OutputPorts:
 
   given single[X](using port: OutputPort[X]): OutputPorts[X] with
     def list(outputs: X): List[(Option[String], Expr[?])] = List(port.describe(outputs))
+    private[tensoralg] def tensors(data: Any): List[HostTensor[?]] =
+      List(data.asInstanceOf[HostTensor[?]])
+    private[tensoralg] def assemble(tensors: List[HostTensor[?]]): Any = tensors.head
 
   given empty: OutputPorts[EmptyTuple] with
     def list(outputs: EmptyTuple): List[(Option[String], Expr[?])] = Nil
+    private[tensoralg] def tensors(data: Any): List[HostTensor[?]] = Nil
+    private[tensoralg] def assemble(tensors: List[HostTensor[?]]): Any = EmptyTuple
 
   given cons[H, T <: Tuple](using head: OutputPort[H], tail: OutputPorts[T]): OutputPorts[H *: T] with
     def list(outputs: H *: T): List[(Option[String], Expr[?])] =
       head.describe(outputs.head) :: tail.list(outputs.tail)
+    private[tensoralg] def tensors(data: Any): List[HostTensor[?]] =
+      val t = data.asInstanceOf[Any *: Tuple]
+      t.head.asInstanceOf[HostTensor[?]] :: tail.tensors(t.tail)
+    private[tensoralg] def assemble(tensors: List[HostTensor[?]]): Any =
+      tensors.head *: tail.assemble(tensors.tail).asInstanceOf[Tuple]
 
 end OutputPorts

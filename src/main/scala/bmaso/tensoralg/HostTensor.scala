@@ -72,12 +72,39 @@ final class HostTensor[E] private (
       k += 1
     out
 
+  /** Whether the tensor's memory is still allocated (its `Resource` has not been released). */
+  private[tensoralg] def isAlive: Boolean = segment.scope().isAlive()
+
+  /** Copies every element of `src` into this tensor.
+    * @throws IllegalArgumentException if the shapes or element types differ
+    */
+  private[tensoralg] def copyFrom(src: HostTensor[?]): Unit =
+    require(
+      shape == src.shape && elemType.kind == src.elemType.kind,
+      s"cannot copy $src into $this"
+    )
+    MemorySegment.copy(src.segment, 0L, segment, 0L, layout.byteSize)
+
   /** `HostTensor[u8](Shape{_X: 3, _Y: 3})`: element type and shape, not data. */
   override def toString: String = s"HostTensor[${elemType.name}]($shape)"
 
 end HostTensor
 
 object HostTensor:
+
+  /** A new tensor holding the values of the constant `c`. */
+  private[tensoralg] def fromConst[F[_], E](c: Const[E])(using S: Sync[F]): Resource[F, HostTensor[E]] =
+    given ElemType[E] = c.elemType
+    allocate[F, E](c.concreteShape).evalTap { t =>
+      S.delay {
+        val values = c.valuesInLayoutOrder
+        val step   = c.elemType.byteSize.toLong
+        var k      = 0
+        while k < values.length do
+          c.elemType.write(t.segment, k * step, values(k).asInstanceOf[c.elemType.Host])
+          k += 1
+      }
+    }
 
   /** The practical maximum length of a JVM array. */
   private val MaxArrayLength: Long = Int.MaxValue - 8L
