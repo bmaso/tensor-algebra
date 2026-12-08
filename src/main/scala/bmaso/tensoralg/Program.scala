@@ -148,6 +148,7 @@ object Program:
       case b: Broadcast[?] => s"broadcast ${ref(b.input)} to ${b.renderTargets}"
       case r: Reshape[?]   => s"reshape ${ref(r.input)} to ${r.to.toExpr.render}"
       case p: Pivot[?]     => s"pivot ${ref(p.input)} ${p.d1.name} <-> ${p.d2.name}"
+      case j: Join[?]      => s"join ${j.parts.map(ref).mkString(", ")} along ${j.dim.name}"
 
   /** At most this many values of a constant are printed in full. */
   private val MaxPrintedValues = 16

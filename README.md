@@ -400,6 +400,20 @@ compiled prep for h = 2, w = 2, on cpu
   memory per run: 9 B for constants, 0 B for intermediates, 36 B for outputs (run only)
 ```
 
+A `join` is a view too: it is a list of its parts' views, so stacking tensors copies nothing.
+Its parts are copied only when a later `reshape` or a `broadcast` with repeats needs their
+elements in one contiguous run:
+
+```
+compiled three for h = 3, w = 3, on cpu
+  %0 = input "grid" : u8{_X: 3, _Y: 3}                      caller's tensor, 9 B
+  %1 = translate %0 by {_X: 1} fill 0 : u8{_X: 3, _Y: 3}    new tensor per run, 9 B
+  %2 = translate %0 by {_X: -1} fill 0 : u8{_X: 3, _Y: 3}   new tensor per run, 9 B
+  %3 = join %1, %0, %2 along _Z : u8{_X: 3, _Y: 3, _Z: 3}   view of %0, %1, %2, no memory
+  out "out0" = %3                                           copied into the output tensor, 27 B
+  memory per run: 0 B for constants, 18 B for intermediates, 27 B for outputs (run only)
+```
+
 `translate`, `broadcast` with repeats, and `reshape` of non-contiguous data still produce new
 tensors. Program outputs are always copied into their own tensors.
 
@@ -412,7 +426,7 @@ tensors. Program outputs are always copied into their own tensors.
 ## Operations
 
 Operations are methods on `Expr`, each building a new node: `g.translate(…)`, `g.slice(…)`,
-`g.broadcast(…)`, `g.reshape(…)`, `g.pivot(…)`.
+`g.broadcast(…)`, `g.reshape(…)`, `g.pivot(…)`, `g.join(…)`.
 Building a node checks shapes straight away, so a mistake is reported where it is written.
 Checks that depend on size variables happen when the program is compiled, and raise a
 `CompileException`.
@@ -486,6 +500,31 @@ both the input's shape and `to` must be concrete.
 `x.pivot(d1, d2)` exchanges two dimensions: the result's element at `i` is the input's
 element at `i` with the coordinates of `d1` and `d2` swapped. `m.pivot(_X, _Y)` transposes a
 matrix. Size variables are swapped along with the dimensions.
+
+### `join`
+
+`a.join(d, b, c, …)` places tensors one after another along dimension `d`: `a` first, then
+`b` starting where `a` ends, and so on. Along `d` the result's size is the sum of the parts'
+sizes; along every other dimension the parts must all have the same size.
+
+```scala
+val rows    = a.join(_Y, b)            // two 3-vectors along _X: a 3×2 matrix
+val stacked = m1.join(_Z, m2, m3)      // three matrices: a 3-deep stack along _Z
+val wider   = m.join(_X, column)       // a column added to the right of a matrix
+```
+
+Joining along a new dimension stacks; joining along a dimension the parts already have
+concatenates. Parts can have different sizes along `d`, but those sizes must be numbers, not
+size variables. Sizes along other dimensions may be size variables: different numbers are
+rejected when the join is built, and different variables are checked when the program is
+compiled. `a.join(d)` with no other parts is `a` itself.
+
+Together with `slice`, `join` builds other rearrangements, all of them views; a roll along
+`_X` by 2 of a 5-vector is
+
+```scala
+x.slice(Index(_X := 3), Shape(_X := 2)).join(_X, x.slice(Index.origin, Shape(_X := 3)))
+```
 
 ## Building
 

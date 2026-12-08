@@ -106,6 +106,24 @@ Stacking along a new dimension, and concatenating along an existing one.
   matches a plain nested-loop simulator cell for cell for 100 generations.
 - *Done when:* the 10,000 × 10,000 run completes. No speed target.
 
+### 12a. Views for translate and repeats
+
+Slices 7 and 8 made index-only operations views in the CPU executor, with a policy choosing
+between viewing and materializing each node. Two operations still have only a materialized
+implementation; this slice gives them views too:
+
+- `translate` as a **masked view**: elements outside a region read as the fill value.
+- `broadcast` with repeats as a **modular view**: coordinates along a dimension wrap around
+  (`i mod n`), which strides alone can't express.
+
+Each is a new kind of view tree node: row splitting (`pieces`) handles it (fill pieces and
+data pieces; repeated runs), with combination rules for `slice`, `pivot`, `join` and the
+rest, and tests under both the "view" and "materialize" policies.
+
+A mature implementation needs these, and a future planner/optimizer benefits from having
+both implementations to choose between. The slice 12 Life run on a 10,000 × 10,000 grid
+provides measurements to compare against: its nine translations are currently new tensors.
+
 ### 13. Documentation
 
 - README: concepts (support, order, dimensionality, compact shapes, programs vs.

@@ -130,4 +130,46 @@ class ViewSpec extends CatsEffectSuite:
         _.slice(Index(_X := 1, _Y := 1), Shape(_X := 2, _Y := 2)).translate(Offset(_Y := -1), fill = 9)
       ).map(assertEquals(_, List(9, 10, 9, 9))) // slice is [5, 6, 9, 10]; shifted down one row
 
+  // --- joins combined with other views ------------------------------------------------------
+
+  private val m3x2 = Shape(_X := 3, _Y := 2) // rows [0, 1, 2] and [3, 4, 5]
+  private val materializing = CpuExecutor.resourceWith[IO](StoragePolicy.materializeAll)
+
+  /** `op` on the 3×2 matrix 0 until 6, with views and with every view materialized. */
+  private def onM(op: Expr[U8] => Expr[U8], expected: List[Int]): IO[Unit] =
+    result[U8](m3x2)((0 until 6).toArray)(op).map(assertEquals(_, expected)) *>
+      result[U8](m3x2, materializing)((0 until 6).toArray)(op).map(assertEquals(_, expected))
+
+  private def row(y: Int)(m: Expr[U8]): Expr[U8] = m.slice(Index(_Y := y), Shape(_X := 3))
+  private def rejoined(m: Expr[U8]): Expr[U8]    = row(0)(m).join(_Y, row(1)(m))
+
+  test("rows sliced out and joined again are the matrix"):
+    onM(rejoined, (0 until 6).toList)
+
+  test("a reshape of a join is a copy"):
+    onM(m => rejoined(m).reshape(Shape(_X := 6)), (0 until 6).toList) *>
+      CpuExecutor.resource[IO].use(_.compile(Program("p")(Input[U8]("m", m3x2))(m => rejoined(m).reshape(Shape(_X := 6))), Sizing.empty)).map { c =>
+        val line = c.explain.linesIterator.find(_.contains(" = reshape ")).getOrElse("")
+        assert(line.endsWith("copy of %3 (not contiguous), 6 B"), line)
+      }
+
+  test("a pivot of a join"):
+    onM(m => rejoined(m).pivot(_X, _Y), List(0, 3, 1, 4, 2, 5))
+
+  test("a slice of a join, across its parts"):
+    onM(m => m.join(_Y, m).slice(Index(_Y := 1), Shape(_X := 3, _Y := 2)), List(3, 4, 5, 0, 1, 2)) *>
+      onM(m => m.join(_Y, m).slice(Index(_X := 1, _Y := 1), Shape(_X := 2, _Y := 2)), List(4, 5, 1, 2))
+
+  test("a repeat of a join"):
+    onM(m => rejoined(m).broadcast(_Y := 4), (0 until 6).toList ++ (0 until 6).toList)
+
+  test("a broadcast of a join from size 1"):
+    onM(m => rejoined(m).broadcast(_Z := 2), (0 until 6).toList ++ (0 until 6).toList)
+
+  test("a translate of a join along the row dimension reads across parts"):
+    onM(m => row(0)(m).join(_X, row(1)(m)).translate(Offset(_X := 1)), List(0, 0, 1, 2, 3, 4))
+
+  test("a join of pivots"):
+    onM(m => m.pivot(_X, _Y).join(_X, m.pivot(_X, _Y)), List(0, 3, 0, 3, 1, 4, 1, 4, 2, 5, 2, 5))
+
 end ViewSpec

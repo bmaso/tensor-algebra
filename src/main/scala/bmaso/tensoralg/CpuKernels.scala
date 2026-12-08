@@ -1,12 +1,15 @@
 package bmaso.tensoralg
 
 import java.lang.foreign.{MemorySegment, ValueLayout}
+import scala.collection.mutable.ArrayBuffer
 
 /** The CPU executor's loops.
   *
   * Kernels work directly on memory and element positions, the same way for every element
-  * type, so element values are never boxed. Sources are read through [[View]]s, so a kernel
-  * can read a slice, broadcast or pivot of a tensor without that view ever being copied.
+  * type, so element values are never boxed. Sources are read through [[ViewTree]]s, so a
+  * kernel can read a slice, broadcast, pivot or join of tensors where the elements are,
+  * without the view ever being copied. Each source row is split into [[Piece]]s, one per run
+  * of elements in one tensor.
   *
   * Most kernels walk their output row by row along its lowest dimension. How a row is
   * filled depends on the source's stride along that dimension (see [[copyRow]]): one bulk
@@ -75,52 +78,69 @@ private[tensoralg] object CpuKernels:
           else carry = false
         if carry then done = true
 
-  /** Copies every element of `src` into `dst`, which must have the same shape. */
-  def copyView(src: View, dst: View): Unit =
-    val shape = dst.layout.shape
-    val elem  = src.elemType.byteSize.toLong
-    val dims  = shape.support
-    val n     = dims.length
-    if n == 0 then
-      MemorySegment.copy(src.segment, src.layout.base * elem, dst.segment, dst.layout.base * elem, elem)
-    else
-      val srcStr = Array.tabulate(n)(k => src.layout.strideOf(dims(k)))
-      val dstStr = Array.tabulate(n)(k => dst.layout.strideOf(dims(k)))
-      val rowLen = shape(dims(0))
-      // rows along dims(0); walk the other dimensions
-      forEachCoords(Array.fill(n - 1)(0L), Array.tabulate(n - 1)(k => shape(dims(k + 1)))) { c =>
-        var srcPos = src.layout.base
-        var dstPos = dst.layout.base
-        var k      = 0
-        while k < c.length do
-          srcPos += c(k) * srcStr(k + 1)
-          dstPos += c(k) * dstStr(k + 1)
-          k += 1
-        copyRow(src.segment, srcPos, srcStr(0), dst.segment, dstPos, dstStr(0), rowLen, elem)
-      }
+  /** The dimension rows run along for `shape`: its lowest support dimension, or `_X` for a
+    * scalar (whose every stride is 0, so a row of length 1 at coordinate 0 is its element). */
+  private def rowDimOf(shape: Shape): Dim =
+    if shape.support.isEmpty then _X else shape.support(0)
+
+  /** Copies the pieces of a source row into consecutive positions of a destination row. */
+  private def copyPieces(
+      pieces: ArrayBuffer[Piece],
+      dst: MemorySegment, dstPos: Long, dstStride: Long,
+      elem: Long
+  ): Unit =
+    var offset = 0L
+    pieces.foreach { p =>
+      copyRow(p.segment, p.pos, p.stride, dst, dstPos + offset * dstStride, dstStride, p.length, elem)
+      offset += p.length
+    }
+
+  /** Copies every element described by `src` into `dst`, which has the same shape.
+    *
+    * @param memory each root node's memory
+    */
+  def copyView(src: ViewTree, memory: Expr[?] => MemorySegment, dst: View): Unit =
+    val shape  = dst.layout.shape
+    val elem   = dst.elemType.byteSize.toLong
+    val rowDim = rowDimOf(shape)
+    val rowLen = shape(rowDim)
+    val others = shape.support.filterNot(_ == rowDim)
+    val buf    = ArrayBuffer.empty[Piece]
+    forEachCoords(Array.fill(others.length)(0L), Array.tabulate(others.length)(k => shape(others(k)))) { c =>
+      var dstPos = dst.layout.base
+      var k      = 0
+      while k < c.length do
+        dstPos += c(k) * dst.layout.strideOf(others(k))
+        k += 1
+      buf.clear()
+      Piece.of(src, memory, rowDim, Coords(others, c), 0L, rowLen, buf)
+      copyPieces(buf, dst.segment, dstPos, dst.layout.strideOf(rowDim), elem)
+    }
 
   /** `dst` = `src` translated by `offset`, with `fill` for cells shifted in from outside.
     *
     * Precondition: `dst` is newly allocated, with `src`'s shape and element type.
     */
-  def translate(src: View, dst: HostTensor[?], offset: Offset, fill: Any): Unit =
+  def translate(src: ViewTree, memory: Expr[?] => MemorySegment, dst: HostTensor[?], offset: Offset, fill: Any): Unit =
     fillAll(dst, fill)
     val shape = dst.shape
     val elem  = dst.elemType.byteSize.toLong
     val dims  = shape.support
     val n     = dims.length
+    val buf   = ArrayBuffer.empty[Piece]
 
     // A non-zero offset along a dimension of size 1 shifts every element out: all fill.
     val shiftedOutEntirely = offset.support.exists(d => shape(d) == 1L)
 
     if !shiftedOutEntirely then
       if n == 0 then
-        MemorySegment.copy(src.segment, src.layout.base * elem, dst.segment, 0L, elem)
+        Piece.of(src, memory, _X, Coords.empty, 0L, 1L, buf)
+        copyPieces(buf, dst.segment, 0L, 1L, elem)
       else
         val sizes  = Array.tabulate(n)(k => shape(dims(k)))
         val offs   = Array.tabulate(n)(k => offset(dims(k)))
-        val srcStr = Array.tabulate(n)(k => src.layout.strideOf(dims(k)))
         val dstStr = Array.tabulate(n)(k => dst.layout.stride(dims(k)))
+        val others = dims.drop(1)
 
         // Output coordinates [lo, hi) whose source lies inside `src`, per dimension. Checked
         // for emptiness first, so extreme offsets cannot overflow.
@@ -130,13 +150,14 @@ private[tensoralg] object CpuKernels:
           val hi = Array.tabulate(n)(k => math.min(sizes(k), sizes(k) + offs(k)))
           forEachCoords(lo.tail, hi.tail) { c =>
             var dstPos = lo(0)
-            var srcPos = src.layout.base + (lo(0) - offs(0)) * srcStr(0)
             var k      = 0
             while k < c.length do
               dstPos += c(k) * dstStr(k + 1)
-              srcPos += (c(k) - offs(k + 1)) * srcStr(k + 1)
               k += 1
-            copyRow(src.segment, srcPos, srcStr(0), dst.segment, dstPos, 1L, hi(0) - lo(0), elem)
+            val srcCoords = Coords(others, Array.tabulate(c.length)(k => c(k) - offs(k + 1)))
+            buf.clear()
+            Piece.of(src, memory, dims(0), srcCoords, lo(0) - offs(0), hi(0) - lo(0), buf)
+            copyPieces(buf, dst.segment, dstPos, 1L, elem)
           }
 
   /** `dst` = `src` repeated along each dimension, out to `dst`'s shape (each of whose sizes is
@@ -147,9 +168,9 @@ private[tensoralg] object CpuKernels:
     * lower dimension is already full at that point, each region being doubled is one
     * contiguous block of `dst`.
     */
-  def repeat(src: View, dst: HostTensor[?]): Unit =
+  def repeat(src: ViewTree, memory: Expr[?] => MemorySegment, dst: HostTensor[?]): Unit =
     val out  = dst.shape
-    val in   = src.layout.shape
+    val in   = src.shape
     val elem = dst.elemType.byteSize.toLong
     val dims = out.support
     val n    = dims.length
@@ -157,7 +178,7 @@ private[tensoralg] object CpuKernels:
 
     // 1. the source, once, into the corner
     val corner = View(dst.segment, dst.elemType, new ViewShape(in, 0L, in.support.map(dst.layout.stride)))
-    copyView(src, corner)
+    copyView(src, memory, corner)
 
     // 2. double along each repeated dimension, lowest first
     var k = 0

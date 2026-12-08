@@ -36,6 +36,16 @@ object ReferenceModel:
       val dims = (i.support.toList ++ List(d1, d2)).distinct
       values(Index(dims.map(d => swap(d) := i(d))*))
 
+  /** Parts placed one after another along `d`: each part given by its shape and values. */
+  def join[A](d: Dim, parts: List[(Shape, Index => A)]): Index => A =
+    val starts = parts.scanLeft(0L)((acc, p) => acc + p._1(d))
+    i =>
+      val c = i(d)
+      val k = starts.indexWhere(_ > c) - 1
+      val (_, values) = parts(k)
+      val dims = (i.support.toList :+ d).distinct
+      values(Index(dims.map(x => if x == d then x := c - starts(k) else x := i(x))*))
+
   /** The values of `f` over `shape`, in layout order. */
   def toList[A](shape: Shape, f: Index => A): List[A] = shape.indices.map(f).toList
 

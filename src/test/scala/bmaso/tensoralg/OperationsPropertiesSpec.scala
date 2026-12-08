@@ -1,13 +1,15 @@
 package bmaso.tensoralg
 
 import munit.ScalaCheckSuite
+import cats.effect.SyncIO
 import org.scalacheck.Gen
 import org.scalacheck.Prop.forAll
 
 import Generators.genShape
 import OperationTesting.resultSync
 
-/** The CPU kernels agree with [[ReferenceModel]] on random shapes and arguments. */
+/** The CPU kernels agree with [[ReferenceModel]] on random shapes and arguments. Chains of
+  * operations are run twice: with views wherever possible, and with every view materialized. */
 class OperationsPropertiesSpec extends ScalaCheckSuite:
 
   /** A distinctive value for every index of a shape. */
@@ -95,13 +97,29 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
     case PivotS(d1: Dim, d2: Dim)
     case ReshapeS(to: Shape)
     case TranslateS(offset: Offset)
+    /** Rotate along `d` by `cut`: the slice from `cut` joined with the slice before it. */
+    case RollS(d: Dim, cut: Long)
+    /** Join with a translation of itself along `d`. */
+    case StackS(d: Dim, offset: Offset)
 
-  private def applyExpr[E](e: Expr[E], step: Step)(using ElemType[E]): Expr[E] = step match
+  /** `s` with size `n` along `d`. */
+  private def withSize(s: Shape, d: Dim, n: Long): Shape =
+    Shape(((s.support.toList :+ d).distinct).map(x => x := (if x == d then n else s(x)))*)
+
+  /** `i` with coordinate `c` along `d`. */
+  private def withCoord(i: Index, d: Dim, c: Long): Index =
+    Index(((i.support.toList :+ d).distinct).map(x => x := (if x == d then c else i(x)))*)
+
+  /** `step` applied to `e`, whose shape is `s`. */
+  private def applyExpr[E](e: Expr[E], s: Shape, step: Step)(using ElemType[E]): Expr[E] = step match
     case Step.SliceS(from, size)  => e.slice(from, size)
     case Step.BroadcastS(targets) => e.broadcast(targets.map((d, n) => d := n)*)
     case Step.PivotS(d1, d2)      => e.pivot(d1, d2)
     case Step.ReshapeS(to)        => e.reshape(to)
     case Step.TranslateS(offset)  => e.translate(offset)
+    case Step.RollS(d, cut) =>
+      e.slice(Index(d := cut), withSize(s, d, s(d) - cut)).join(d, e.slice(Index.origin, withSize(s, d, cut)))
+    case Step.StackS(d, offset) => e.join(d, e.translate(offset))
 
   /** The shape after `step`. */
   private def nextShape(s: Shape, step: Step): Shape = step match
@@ -112,8 +130,10 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
     case Step.PivotS(d1, d2) =>
       def swap(d: Dim): Dim = if d == d1 then d2 else if d == d2 then d1 else d
       Shape(s.support.toList.map(d => swap(d) := s(d))*)
-    case Step.ReshapeS(to)  => to
-    case Step.TranslateS(_) => s
+    case Step.ReshapeS(to)      => to
+    case Step.TranslateS(_)     => s
+    case Step.RollS(_, _)       => s
+    case Step.StackS(d, _)      => withSize(s, d, s(d) * 2)
 
   private def applyReference[A](s: Shape, f: Index => A, step: Step, zero: A): Index => A = step match
     case Step.SliceS(from, _)    => ReferenceModel.slice(f, from)
@@ -121,6 +141,8 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
     case Step.PivotS(d1, d2)     => ReferenceModel.pivot(f, d1, d2)
     case Step.ReshapeS(to)       => ReferenceModel.reshape(s, f, to)
     case Step.TranslateS(offset) => ReferenceModel.translate(s, f, offset, zero)
+    case Step.RollS(d, cut)      => i => f(withCoord(i, d, (i(d) + cut) % s(d)))
+    case Step.StackS(d, offset)  => ReferenceModel.join(d, List((s, f), (s, ReferenceModel.translate(s, f, offset, zero))))
 
   private val smallDims = List(_X, _Y, _Z, _W)
 
@@ -153,7 +175,18 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
       Gen.listOfN(s.order, Gen.choose(-3L, 3L)).map { amounts =>
         Step.TranslateS(Offset(s.support.toList.zip(amounts).map((d, a) => d := a)*))
       }
-    Gen.oneOf(slice, broadcast, pivot, reshape, translate)
+    val rollable = s.support.toList.filter(d => s(d) >= 2)
+    val roll =
+      if rollable.isEmpty then translate
+      else for d <- Gen.oneOf(rollable); cut <- Gen.choose(1L, s(d) - 1) yield Step.RollS(d, cut)
+    val stack =
+      if s.elementCount * 2 > 600 then translate
+      else
+        for
+          d       <- Gen.oneOf((s.support.toList ++ smallDims).distinct)
+          amounts <- Gen.listOfN(s.order, Gen.choose(-2L, 2L))
+        yield Step.StackS(d, Offset(s.support.toList.zip(amounts).map((x, a) => x := a)*))
+    Gen.oneOf(slice, broadcast, pivot, reshape, translate, roll, stack)
 
   private def genChain(s: Shape, length: Int): Gen[List[Step]] =
     if length == 0 then Gen.const(Nil)
@@ -167,11 +200,16 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
     yield (s, steps)
 
   private def checkChain[E](s: Shape, steps: List[Step], zero: Any)(using et: ElemType[E])(values: Index => et.Host): Unit =
-    val actual = resultSync[E](s)(values)(e => steps.foldLeft(e)((acc, step) => applyExpr(acc, step)))
+    def program(e: Expr[E]): Expr[E] =
+      steps.foldLeft((e, s)) { case ((acc, shape), step) => (applyExpr(acc, shape, step), nextShape(shape, step)) }._1
     val (finalShape, reference) = steps.foldLeft((s, values)) { case ((shape, f), step) =>
       (nextShape(shape, step), applyReference(shape, f, step, zero.asInstanceOf[et.Host]))
     }
-    assertEquals(actual, ReferenceModel.toList(finalShape, reference), s"steps: $steps")
+    val expected = ReferenceModel.toList(finalShape, reference)
+    assertEquals(resultSync[E](s)(values)(program), expected, s"views, steps: $steps")
+    assertEquals(resultSync[E](s, materializing)(values)(program), expected, s"materialized, steps: $steps")
+
+  private val materializing = CpuExecutor.resourceWith[SyncIO](StoragePolicy.materializeAll)
 
   property("random chains of index operations (u8) agree with the reference model"):
     forAll(genStart) { (s, steps) =>
@@ -181,6 +219,50 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
   property("random chains of index operations (f64) agree with the reference model"):
     forAll(genStart) { (s, steps) =>
       checkChain[F64](s, steps, 0.0)(i => code(s, i).toDouble / 7.0)
+    }
+
+  // --- joins --------------------------------------------------------------------------------
+
+  /** Cut points splitting `n` into one or more non-empty pieces. */
+  private def genCuts(n: Long): Gen[List[Long]] =
+    Gen.someOf(1L until n).map(cs => (0L :: cs.toList.sorted) :+ n)
+
+  property("splitting along a dimension and joining the pieces again restores the tensor"):
+    val gen =
+      for
+        s    <- genShape.suchThat(_.order > 0)
+        d    <- Gen.oneOf(s.support.toList)
+        cuts <- genCuts(s(d))
+      yield (s, d, cuts)
+    forAll(gen) { (s, d, cuts) =>
+      val values = (i: Index) => code(s, i)
+      def split(e: Expr[I64]): Expr[I64] =
+        val pieces = cuts.zip(cuts.tail).map((a, b) => e.slice(Index(d := a), withSize(s, d, b - a)))
+        pieces.head.join(d, pieces.tail*)
+      val expected = ReferenceModel.toList(s, values)
+      assertEquals(resultSync[I64](s)(values)(split), expected)
+      assertEquals(resultSync[I64](s, materializing)(values)(split), expected)
+    }
+
+  property("random joins of translations agree with the reference model"):
+    val gen =
+      for
+        s       <- genShape
+        d       <- Gen.oneOf((s.support.toList ++ smallDims).distinct)
+        k       <- Gen.choose(1, 4)
+        offsets <- Gen.listOfN(k, Gen.listOfN(s.order, Gen.choose(-3L, 3L)))
+      yield (s, d, offsets.map(as => Offset(s.support.toList.zip(as).map((x, a) => x := a)*)))
+    forAll(gen) { (s, d, offsets) =>
+      val values = (i: Index) => (code(s, i) & 0xff).toInt
+      def joined(e: Expr[U8]): Expr[U8] =
+        val parts = offsets.map(o => e.translate(o))
+        parts.head.join(d, parts.tail*)
+      val expected = ReferenceModel.toList(
+        withSize(s, d, s(d) * offsets.size),
+        ReferenceModel.join(d, offsets.map(o => (s, ReferenceModel.translate(s, values, o, 0))))
+      )
+      assertEquals(resultSync[U8](s)(values)(joined), expected)
+      assertEquals(resultSync[U8](s, materializing)(values)(joined), expected)
     }
 
 end OperationsPropertiesSpec

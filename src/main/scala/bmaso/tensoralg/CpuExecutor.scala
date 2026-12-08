@@ -3,58 +3,74 @@ package bmaso.tensoralg
 import cats.effect.{Resource, Sync}
 import cats.syntax.all.*
 
+import java.lang.foreign.MemorySegment
 import java.util.Locale
 
 /** The reference executor: runs programs on the CPU, in dependency order, into host tensors.
   *
   * When a program is compiled, the executor decides how each node is stored (see
   * [[Storage]]): inputs, constants and value-producing operations get their own tensors,
-  * while index-only operations that can be described by a base and strides (slices, pivots,
-  * broadcasts from size 1, reshapes of contiguous data) are views of another node's tensor,
-  * costing no memory and no copying.
+  * while index-only operations (slices, pivots, joins, broadcasts from size 1, reshapes of
+  * contiguous data) are views of other nodes' tensors, costing no memory and no copying.
+  * Whether such a node is a view or is materialized into its own tensor is decided by a
+  * [[StoragePolicy]].
   */
 object CpuExecutor:
 
   /** A CPU executor. It holds no resources yet, but is acquired like any executor. */
   def resource[F[_]](using Sync[F]): Resource[F, Executor[F]] =
-    Resource.pure(new CpuExecutor[F])
+    resourceWith[F](StoragePolicy.viewWherePossible)
+
+  /** A CPU executor with a particular storage policy, for tests. */
+  private[tensoralg] def resourceWith[F[_]](policy: StoragePolicy)(using Sync[F]): Resource[F, Executor[F]] =
+    Resource.pure(new CpuExecutor[F](policy))
 
   /** How each node is stored, decided in dependency order from the concrete shapes. */
-  private def plan(program: Program[?, ?], shapes: Map[Expr[?], Shape]): Map[Expr[?], Placement] =
+  private def plan(
+      program: Program[?, ?],
+      shapes: Map[Expr[?], Shape],
+      policy: StoragePolicy
+  ): Map[Expr[?], Placement] =
     program.nodes.foldLeft(Map.empty[Expr[?], Placement]) { (placed, node) =>
-      def own: Placement = Placement(Storage.Own, ViewShape.dense(shapes(node)))
-      def rootOf(e: Expr[?]): Expr[?] = placed(e).storage match
-        case Storage.Own          => e
-        case Storage.ViewOf(root) => root
-      def viewOf(input: Expr[?], layout: ViewShape): Placement =
-        Placement(Storage.ViewOf(rootOf(input)), layout)
+      def tree(e: Expr[?]): ViewTree = placed(e).tree
 
-      val placement = node match
-        case _: Input[?] | _: Const[?] => own
-        // Translate is a new tensor. It could instead become a *masked* view -- a view whose
-        // elements outside a mask read as the fill value -- so that it costs no memory, at the
-        // price of every kernel reading a view having to check the mask.
-        case _: Translate[?] => own
-        case sl: Slice[?]    => viewOf(sl.input, placed(sl.input).layout.sliced(sl.from, sl.size))
+      // The node's elements as a view of other nodes' tensors, if it is index-only and its
+      // elements can be described that way.
+      val asView: Option[ViewTree] = node match
+        case _: Input[?] | _: Const[?] => None
+        // Translate is always a new tensor. It could instead become a *masked* view -- a view
+        // whose elements outside a mask read as the fill value -- so that it costs no memory,
+        // at the price of every kernel reading a view handling the mask (roadmap slice 12a).
+        case _: Translate[?] => None
+        case sl: Slice[?]    => Some(ViewTree.slice(tree(sl.input), sl.from, sl.size))
         // Pivot is a view with two strides exchanged. If a general `permute` operation is
         // added, pivot can be redefined as a permute of two dimensions.
-        case p: Pivot[?] => viewOf(p.input, placed(p.input).layout.pivoted(p.d1, p.d2, shapes(p)))
+        case p: Pivot[?] => Some(ViewTree.pivot(tree(p.input), p.d1, p.d2, shapes(p)))
         case b: Broadcast[?] =>
           val in  = shapes(b.input)
           val out = shapes(b)
+          // repeats of a size greater than 1 can't be described by strides (roadmap slice 12a)
           if b.dims.forall(d => in(d) == 1L || in(d) == out(d)) then
-            viewOf(b.input, placed(b.input).layout.broadcastFromOne(out))
-          else own // repeats of a size greater than 1 can't be described by strides
-        case r: Reshape[?] =>
-          placed(r.input).layout.reshaped(r.to) match
-            case Some(layout) => viewOf(r.input, layout)
-            case None         => own // not contiguous: copied
+            Some(ViewTree.broadcastFromOne(tree(b.input), out))
+          else None
+        case r: Reshape[?] => ViewTree.reshape(tree(r.input), r.to) // None if not contiguous
+        // A join is a view of its parts, wherever they are; they are copied only when a later
+        // reshape or repeat needs contiguous data, or the policy materializes the join.
+        case j: Join[?] => Some(ViewTree.join(j.dim, shapes(j), j.parts.map(tree)))
+
+      val own = Strided(node, ViewShape.dense(shapes(node)))
+      val placement = asView match
+        case Some(view) if policy.view(node) => Placement(Storage.Viewed, view)
+        case Some(view)                      => Placement(Storage.Materialized(view), own)
+        case None                            => Placement(Storage.Own, own)
 
       placed + (node -> placement)
     }
 
+end CpuExecutor
 
-private final class CpuExecutor[F[_]](using S: Sync[F]) extends Executor[F]:
+
+private final class CpuExecutor[F[_]](policy: StoragePolicy)(using S: Sync[F]) extends Executor[F]:
 
   def compile[I, O](program: Program[I, O], sizing: Sizing): F[Compiled[F, I, O]] =
     S.delay {
@@ -74,7 +90,7 @@ private final class CpuExecutor[F[_]](using S: Sync[F]) extends Executor[F]:
       program.nodes.foreach { e =>
         e.checkSizes(shapes).foreach(message => throw new CompileException(message))
       }
-      new CpuCompiled[F, I, O](program, sizing, shapes, CpuExecutor.plan(program, shapes))
+      new CpuCompiled[F, I, O](program, sizing, shapes, CpuExecutor.plan(program, shapes, policy))
     }
 
 end CpuExecutor
@@ -118,7 +134,7 @@ private final class CpuCompiled[F[_], I, O](
       evaluate(program.inputs.zip(ins).toMap).use { tensors =>
         S.delay {
           program.outputs.zip(outs).foreach { case ((_, e), out) =>
-            CpuKernels.copyView(viewOf(e, tensors), View.of(out))
+            CpuKernels.copyView(placements(e).tree, memoryOf(tensors), View.of(out))
           }
         }
       }
@@ -147,40 +163,39 @@ private final class CpuCompiled[F[_], I, O](
       case Nil => ()
     }
 
-  /** The node's elements: its root's tensor with its planned layout. */
-  private def viewOf(e: Expr[?], tensors: Env): View =
-    val placement = placements(e)
-    val root = placement.storage match
-      case Storage.Own          => e
-      case Storage.ViewOf(root) => root
-    val t = tensors(root)
-    View(t.segment, t.elemType, placement.layout)
+  /** Each root node's memory, from the tensors evaluated so far. */
+  private def memoryOf(tensors: Env): Expr[?] => MemorySegment = root => tensors(root).segment
 
-  /** Evaluates every node with its own storage, in dependency order, one node per step, so
+  /** Evaluates every node with its own tensor, in dependency order, one node per step, so
     * that cancellation can take effect between nodes. Nodes that are views need no work.
     * Tensors allocated here are released with the resource. */
   private def evaluate(inputs: Env): Resource[F, Env] =
     program.nodes.toList.foldLeft(Resource.pure[F, Env](Map.empty)) { (acc, node) =>
       placements(node).storage match
-        case Storage.ViewOf(_) => acc
-        case Storage.Own =>
-          acc.flatMap(tensors => evaluateNode(node, inputs, tensors).map(t => tensors + (node -> t)))
+        case Storage.Viewed => acc
+        case _ => acc.flatMap(tensors => evaluateNode(node, inputs, tensors).map(t => tensors + (node -> t)))
     }
 
-  /** A new tensor (or the caller's, for an input) for a node with its own storage. */
+  /** The tensor (the caller's, for an input) of a node with its own storage. */
   private def evaluateNode(node: Expr[?], inputs: Env, tensors: Env): Resource[F, HostTensor[?]] =
-    node match
-      case in: Input[?] => Resource.pure(inputs(in))
-      case c: Const[?]  => constTensor(c)
-      case t: Translate[?] =>
-        computed(t)(dst => CpuKernels.translate(viewOf(t.input, tensors), dst, t.offset, t.fillAny))
-      case b: Broadcast[?] =>
-        computed(b)(dst => CpuKernels.repeat(viewOf(b.input, tensors), dst))
-      case r: Reshape[?] =>
-        // a reshape of non-contiguous data: copy it, in layout order, into the new tensor
-        computed(r)(dst => CpuKernels.copyView(viewOf(r.input, tensors), View.asShape(dst, shapes(r.input))))
-      case _: Slice[?] | _: Pivot[?] =>
-        throw new IllegalStateException(s"$node is always a view")
+    def treeOf(e: Expr[?]): ViewTree = placements(e).tree
+    val memory = memoryOf(tensors)
+    placements(node).storage match
+      case Storage.Materialized(view) =>
+        computed(node)(dst => CpuKernels.copyView(view, memory, View.of(dst)))
+      case _ =>
+        node match
+          case in: Input[?] => Resource.pure(inputs(in))
+          case c: Const[?]  => constTensor(c)
+          case t: Translate[?] =>
+            computed(t)(dst => CpuKernels.translate(treeOf(t.input), memory, dst, t.offset, t.fillAny))
+          case b: Broadcast[?] =>
+            computed(b)(dst => CpuKernels.repeat(treeOf(b.input), memory, dst))
+          case r: Reshape[?] =>
+            // a reshape of data that isn't contiguous: copy it, in layout order, into the new tensor
+            computed(r)(dst => CpuKernels.copyView(treeOf(r.input), memory, View.asShape(dst, shapes(r.input))))
+          case _: Slice[?] | _: Pivot[?] | _: Join[?] =>
+            throw new IllegalStateException(s"$node is always a view or materialized")
 
   /** A new tensor for `node`, filled by `kernel`. */
   private def computed(node: Expr[?])(kernel: HostTensor[?] => Unit): Resource[F, HostTensor[?]] =
@@ -205,10 +220,13 @@ private final class CpuCompiled[F[_], I, O](
 
     val nodeRows = program.nodes.toList.map { e =>
       val note = (e, placements(e).storage) match
-        case (_, Storage.ViewOf(root)) => s"view of ${ref(root)}, no memory"
-        case (_: Input[?], _)          => s"caller's tensor, ${size(e)}"
-        case (r: Reshape[?], _)        => s"copy of ${ref(r.input)} (not contiguous), ${size(e)}"
-        case _                         => s"new tensor per run, ${size(e)}"
+        case (_, Storage.Viewed) =>
+          val roots = placements(e).tree.roots.sortBy(number).map(ref).mkString(", ")
+          s"view of $roots, no memory"
+        case (_, Storage.Materialized(_)) => s"materialized view, new tensor per run, ${size(e)}"
+        case (_: Input[?], _)             => s"caller's tensor, ${size(e)}"
+        case (r: Reshape[?], _)           => s"copy of ${ref(r.input)} (not contiguous), ${size(e)}"
+        case _                            => s"new tensor per run, ${size(e)}"
       val typed = s"${e.elemType.name}${shapes(e).toExpr.render}"
       (s"  ${ref(e)} = ${Program.describe(e, ref)} : $typed", note)
     }
@@ -222,7 +240,7 @@ private final class CpuCompiled[F[_], I, O](
     val constBytes        = program.nodes.iterator.collect { case c: Const[?] => bytes(c) }.sum
     val intermediateBytes = program.nodes.iterator.collect {
       case e
-          if placements(e).storage == Storage.Own && !e.isInstanceOf[Input[?]] && !e.isInstanceOf[Const[?]] =>
+          if placements(e).storage != Storage.Viewed && !e.isInstanceOf[Input[?]] && !e.isInstanceOf[Const[?]] =>
         bytes(e)
     }.sum
     val outputBytes = program.outputs.map((_, e) => bytes(e)).sum

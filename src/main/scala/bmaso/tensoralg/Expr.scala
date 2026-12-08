@@ -13,8 +13,8 @@ import java.util.concurrent.atomic.AtomicLong
   * with nine uses.
   *
   * The kinds of node are [[Input]] and [[Const]] (the leaves), and operations such as
-  * [[Translate]], [[Slice]], [[Broadcast]], [[Reshape]] and [[Pivot]], which are built with
-  * methods on `Expr`: `g.translate(…)`, `g.slice(…)`, and so on.
+  * [[Translate]], [[Slice]], [[Broadcast]], [[Reshape]], [[Pivot]] and [[Join]], which are
+  * built with methods on `Expr`: `g.translate(…)`, `g.slice(…)`, and so on.
   */
 sealed abstract class Expr[E]:
 
@@ -131,6 +131,45 @@ sealed abstract class Expr[E]:
     * a matrix; `pivot(d, d)` changes nothing.
     */
   final def pivot(d1: Dim, d2: Dim): Expr[E] = new Pivot[E](this, d1, d2)
+
+  /** Places this tensor and `others`, in order, one after another along dimension `d`.
+    *
+    * The result's element at `i` comes from the part whose range along `d` contains `i(d)`,
+    * with that coordinate re-based to the part. Joining along a dimension where every part has
+    * size 1 *stacks* them (two 3×2 tensors joined along `_Z` give 3×2×2); joining along a
+    * dimension where they are larger *concatenates* them (along `_X`, 6×2).
+    *
+    * Every part's size along `d` must be a number. Along every other dimension the parts must
+    * have the same size: checked here when the sizes are numbers, and when the program is
+    * compiled when size variables are involved. With no `others`, the result is this tensor.
+    *
+    * @throws IllegalArgumentException if a part's size along `d` is a size variable, or two
+    *   parts have different numeric sizes along another dimension
+    */
+  final def join(d: Dim, others: Expr[E]*): Expr[E] =
+    if others.isEmpty then this
+    else
+      val parts = this :: others.toList
+      parts.zipWithIndex.foreach { (p, k) =>
+        p.shape(d) match
+          case SizeTerm.Variable(sz) =>
+            throw new IllegalArgumentException(
+              s"join along ${d.name} needs a known size along ${d.name}, but part ${k + 1} has size ${sz.name}"
+            )
+          case _ => ()
+      }
+      Join.otherDims(parts, d).foreach { other =>
+        val fixed = parts.zipWithIndex.flatMap { (p, k) =>
+          p.shape(other) match {
+            case SizeTerm.Fixed(n)    => Some((k, n))
+            case SizeTerm.Variable(_) => None
+          }
+        }
+        fixed.find(_._2 != fixed.head._2).foreach { (k, n) =>
+          throw new IllegalArgumentException(Join.mismatch(d, other, fixed.head._1, fixed.head._2.toString, k, n.toString))
+        }
+      }
+      new Join[E](parts, d)
 
   /** Checks that can only be made once every node's concrete shape is known.
     * @return a message describing the first problem found, if any
@@ -380,3 +419,48 @@ final class Pivot[E] private[tensoralg] (val input: Expr[E], val d1: Dim, val d2
   override def toString: String = s"Pivot(${elemType.name}${shape.render}, ${d1.name} <-> ${d2.name})"
 
 end Pivot
+
+/** Tensors placed one after another along a dimension; see [[Expr.join]]. */
+final class Join[E] private[tensoralg] (val parts: List[Expr[E]], val dim: Dim) extends Expr[E]:
+
+  def elemType: ElemType[E]   = parts.head.elemType
+  def children: List[Expr[?]] = parts
+
+  val shape: ShapeExpr =
+    val total = parts.map { p =>
+      p.shape(dim) match {
+        case SizeTerm.Fixed(n)    => n
+        case SizeTerm.Variable(_) => 0L // excluded when the node is built
+      }
+    }.sum
+    val others = Join.otherDims(parts, dim).map(d => (d, parts.head.shape(d)))
+    ShapeExpr.fromEntries(others :+ (dim, SizeTerm.Fixed(total)))
+
+  override private[tensoralg] def checkSizes(bound: Expr[?] => Shape): Option[String] =
+    val first = bound(parts.head)
+    def describe(p: Expr[?], d: Dim, n: Long): String = p.shape(d) match
+      case SizeTerm.Variable(sz) => s"${sz.name} = $n"
+      case SizeTerm.Fixed(_)     => n.toString
+    Join.otherDims(parts, dim).iterator.flatMap { d =>
+      parts.zipWithIndex.tail.iterator.collect {
+        case (p, k) if bound(p)(d) != first(d) =>
+          Join.mismatch(dim, d, 0, describe(parts.head, d, first(d)), k, describe(p, d, bound(p)(d)))
+      }
+    }.nextOption()
+
+  override def toString: String = s"Join(${elemType.name}${shape.render} along ${dim.name})"
+
+end Join
+
+private[tensoralg] object Join:
+
+  /** Every dimension other than `d` in any part's declared support, ascending. */
+  def otherDims(parts: List[Expr[?]], d: Dim): List[Dim] =
+    parts.flatMap(_.shape.declaredSupport.toList).distinct.filterNot(_ == d).sortBy(_.ordinal)
+
+  /** The message for parts `a` and `b` (numbered from 0 here, from 1 in the message). */
+  def mismatch(d: Dim, other: Dim, a: Int, aSize: String, b: Int, bSize: String): String =
+    s"join along ${d.name} needs every part to have the same size along ${other.name}, " +
+      s"but part ${a + 1} has $aSize and part ${b + 1} has $bSize"
+
+end Join
