@@ -53,4 +53,47 @@ object OperationTesting:
       }
       .unsafeRunSync()
 
+  /** Like [[result]], for an operation whose output element type `B` differs from its input's. */
+  def resultAs[A, B](inShape: Shape, executor: Resource[IO, Executor[IO]] = CpuExecutor.resource[IO])(
+      using ea: ElemType[A],
+      eb: ElemType[B]
+  )(values: Array[ea.Host])(
+      op: Expr[A] => Expr[B]
+  ): IO[List[eb.Host]] =
+    val in = Input[A]("in", inShape)
+    val p  = Program("p")(in)(x => op(x))
+    executor.use { ex =>
+      ex.compile(p, Sizing.empty).flatMap { c =>
+        HostTensor.fromArray[IO, A](inShape)(values).use { t =>
+          c.run(t).use(out => IO(out.toArray.toList))
+        }
+      }
+    }
+
+  /** Like [[resultAs]], synchronously, with input values given by a function of the index. */
+  def resultAsSync[A, B](
+      inShape: Shape,
+      executor: Resource[SyncIO, Executor[SyncIO]] = CpuExecutor.resource[SyncIO]
+  )(using ea: ElemType[A], eb: ElemType[B])(values: Index => ea.Host)(
+      op: Expr[A] => Expr[B]
+  ): List[eb.Host] =
+    val in = Input[A]("in", inShape)
+    val p  = Program("p")(in)(x => op(x))
+    executor
+      .use { ex =>
+        ex.compile(p, Sizing.empty).flatMap { c =>
+          HostTensor.tabulate[SyncIO, A](inShape)(values).use { t =>
+            c.run(t).use(out => SyncIO(out.toArray.toList))
+          }
+        }
+      }
+      .unsafeRunSync()
+
+  /** Floating-point values as their bits, so that NaN equals NaN and -0.0 differs from 0.0. */
+  def bits(values: List[Any]): List[Any] = values.map {
+    case f: Float  => java.lang.Float.floatToIntBits(f)
+    case d: Double => java.lang.Double.doubleToLongBits(d)
+    case other     => other
+  }
+
 end OperationTesting

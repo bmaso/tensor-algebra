@@ -1,0 +1,99 @@
+package bmaso.tensoralg
+
+import cats.effect.IO
+import munit.CatsEffectSuite
+
+/** Matrix multiplication built from pivot, broadcast, join and reduce, against the 2020 test
+  * vectors (docs/2020-test-vectors.md). */
+class MatmulSpec extends CatsEffectSuite:
+  import MatmulSpec.matmul
+
+  /** Runs `matmul` on `a` (sizes `ka` along _X, `n` along _Y) and `b` (`m` along _X, `ka` along _Y). */
+  private def product[E](using et: ElemType[E])(
+      aShape: Shape, aValues: Array[et.Host],
+      bShape: Shape, bValues: Array[et.Host]
+  ): IO[List[et.Host]] =
+    val p = Program("matmul")((Input[E]("a", aShape), Input[E]("b", bShape)))((a, b) => matmul(a, b))
+    CpuExecutor.resource[IO].use(_.compile(p, Sizing.empty)).flatMap { c =>
+      HostTensor.fromArray[IO, E](aShape)(aValues).use { ta =>
+        HostTensor.fromArray[IO, E](bShape)(bValues).use { tb =>
+          c.run((ta, tb)).use(out => IO(out.toArray.toList))
+        }
+      }
+    }
+
+  private def case1[E](using et: ElemType[E])(conv: Int => et.Host): IO[Unit] =
+    product[E](
+      Shape(_X := 3, _Y := 2), Array.tabulate(6)(conv)(using et.hostClassTag),
+      Shape(_X := 2, _Y := 3), Array.tabulate(6)(conv)(using et.hostClassTag)
+    ).map(assertEquals(_, List(10, 13, 28, 40).map(conv), et.name))
+
+  private def case2[E](using et: ElemType[E])(conv: Int => et.Host): IO[Unit] =
+    product[E](
+      Shape(_X := 4, _Y := 3), Array.tabulate(12)(conv)(using et.hostClassTag),
+      Shape(_X := 2, _Y := 4), Array.tabulate(8)(conv)(using et.hostClassTag)
+    ).map(assertEquals(_, List(28, 34, 76, 98, 124, 162).map(conv), et.name))
+
+  test("case 1: (3, 2) · (2, 3), every element type"):
+    case1[U8](identity) *> case1[I32](identity) *> case1[I64](_.toLong) *> case1[F32](_.toFloat) *>
+      case1[F64](_.toDouble)
+
+  test("case 2: (4, 3) · (2, 4), every element type"):
+    case2[U8](identity) *> case2[I32](identity) *> case2[I64](_.toLong) *> case2[F32](_.toFloat) *>
+      case2[F64](_.toDouble)
+
+  // --- with size variables -------------------------------------------------------------------
+
+  private val K       = Size("k")
+  private val M       = Size("m")
+  private val N       = Size("n")
+  private val general = Program("matmul")(
+    (Input[I32]("a", ShapeExpr(_X := K, _Y := N)), Input[I32]("b", ShapeExpr(_X := M, _Y := K)))
+  )((a, b) => matmul(a, b))
+
+  test("one program with size variables, compiled for both cases"):
+    def run(sizing: Sizing, aShape: Shape, bShape: Shape): IO[List[Int]] =
+      CpuExecutor.resource[IO].use(_.compile(general, sizing)).flatMap { c =>
+        HostTensor.fromArray[IO, I32](aShape)((0 until aShape.elementCount.toInt).toArray).use { ta =>
+          HostTensor.fromArray[IO, I32](bShape)((0 until bShape.elementCount.toInt).toArray).use { tb =>
+            c.run((ta, tb)).use(out => IO(out.toArray.toList))
+          }
+        }
+      }
+    run(Sizing(K := 3, M := 2, N := 2), Shape(_X := 3, _Y := 2), Shape(_X := 2, _Y := 3))
+      .map(assertEquals(_, List(10, 13, 28, 40))) *>
+      run(Sizing(K := 4, M := 2, N := 3), Shape(_X := 4, _Y := 3), Shape(_X := 2, _Y := 4))
+        .map(assertEquals(_, List(28, 34, 76, 98, 124, 162)))
+
+  test("explain: only the product and the sum are new tensors"):
+    CpuExecutor.resource[IO].use(_.compile(general, Sizing(K := 4, M := 2, N := 3))).map { c =>
+      val nodes = c.explain.linesIterator.filter(_.contains(" = ")).filterNot(_.contains(" = input ")).toList
+      def note(op: String) = nodes.filter(_.contains(s" = $op "))
+      assertEquals(note("pivot").size, 2)
+      assertEquals(note("broadcast").size, 2)
+      assertEquals(note("join").size, 1)
+      assertEquals(note("reduce").size, 2)
+      (note("pivot") ++ note("broadcast") ++ note("join")).foreach(l => assert(l.endsWith("no memory"), l))
+      note("reduce").foreach(l => assert(l.contains("new tensor per run"), l))
+    }
+
+end MatmulSpec
+
+object MatmulSpec:
+
+  /** The matrix product `a · b`, with rows along _Y and columns along _X: `a`'s size along _X
+    * must equal `b`'s size along _Y.
+    *
+    * Built from primitives: both matrices are pivoted so the shared dimension lies along _Z,
+    * broadcast to the result's size, joined along _W, multiplied by reducing _W with
+    * `Product`, and summed along _Z.
+    */
+  def matmul[E](a: Expr[E], b: Expr[E]): Expr[E] =
+    def target(d: Dim, t: SizeTerm): DimEntry | SizeEntry = t match
+      case SizeTerm.Fixed(n)     => d := n
+      case SizeTerm.Variable(sz) => d := sz
+    val a2 = a.pivot(_X, _Z).broadcast(target(_X, b.shape(_X)))
+    val b2 = b.pivot(_Y, _Z).broadcast(target(_Y, a.shape(_Y)))
+    a2.join(_W, b2).reduce(_W)(Product).reduce(_Z)(Sum)
+
+end MatmulSpec

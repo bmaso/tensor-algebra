@@ -414,6 +414,20 @@ compiled three for h = 3, w = 3, on cpu
   memory per run: 0 B for constants, 18 B for intermediates, 27 B for outputs (run only)
 ```
 
+Operations that compute new values, such as `reduce`, read their inputs through views, so
+summing a stack of translations along `_Z` reads each translation where it is:
+
+```
+compiled neighbours for h = 3, w = 3, on cpu
+  %0 = input "grid" : u8{_X: 3, _Y: 3}                      caller's tensor, 9 B
+  %1 = translate %0 by {_X: 1} fill 0 : u8{_X: 3, _Y: 3}    new tensor per run, 9 B
+  %2 = translate %0 by {_X: -1} fill 0 : u8{_X: 3, _Y: 3}   new tensor per run, 9 B
+  %3 = join %1, %0, %2 along _Z : u8{_X: 3, _Y: 3, _Z: 3}   view of %0, %1, %2, no memory
+  %4 = reduce %3 over _Z with sum : u8{_X: 3, _Y: 3}        new tensor per run, 9 B
+  out "out0" = %4                                           copied into the output tensor, 9 B
+  memory per run: 0 B for constants, 27 B for intermediates, 9 B for outputs (run only)
+```
+
 `translate`, `broadcast` with repeats, and `reshape` of non-contiguous data still produce new
 tensors. Program outputs are always copied into their own tensors.
 
@@ -426,7 +440,7 @@ tensors. Program outputs are always copied into their own tensors.
 ## Operations
 
 Operations are methods on `Expr`, each building a new node: `g.translate(…)`, `g.slice(…)`,
-`g.broadcast(…)`, `g.reshape(…)`, `g.pivot(…)`, `g.join(…)`.
+`g.broadcast(…)`, `g.reshape(…)`, `g.pivot(…)`, `g.join(…)`, `g.reduce(…)(…)`, `g.cast[…]`.
 Building a node checks shapes straight away, so a mistake is reported where it is written.
 Checks that depend on size variables happen when the program is compiled, and raise a
 `CompileException`.
@@ -525,6 +539,71 @@ Together with `slice`, `join` builds other rearrangements, all of them views; a 
 ```scala
 x.slice(Index(_X := 3), Shape(_X := 2)).join(_X, x.slice(Index.origin, Shape(_X := 3)))
 ```
+
+### `reduce`
+
+`x.reduce(d1, d2, …)(op)` combines elements along the named dimensions with one of four
+reductions: `Sum`, `Product`, `Max` or `Min`. The result's element at `i` combines every
+element of `x` whose coordinates agree with `i` outside the reduced dimensions.
+
+```scala
+val rowSums = m.reduce(_X)(Sum)        // a 3×2 matrix gives a vector along _Y
+val total   = m.reduce(_X, _Y)(Sum)    // every dimension: a scalar
+val counts  = stack.reduce(_Z)(Sum)    // Life: the nine translations, summed
+```
+
+Each reduced dimension ends up with size 1, so it drops out of the support. Because size 1 is
+the default, the result already lines up with `x` for a later `broadcast`: there is no
+"keep dimensions" option to remember. Size variables along reduced dimensions simply
+disappear. Reducing a dimension where `x` has size 1 changes nothing, and `x.reduce()(Sum)`
+is `x`.
+
+Elements are combined in the element type, so integer sums and products wrap around: cast
+to a wider type first when you need room. `Max` and `Min` on floating point follow
+`java.lang.Math` (NaN wins). The CPU executor combines each result element's inputs as a
+left fold in layout order; other executors may combine in a different order, which can
+change floating-point results by rounding.
+
+The reductions are a closed set for now. Custom reductions need a way to write the
+combining function that every executor can translate, including a GPU's; that comes with
+the scalar-function language, after phase 1.
+
+### `cast`
+
+`x.cast[T]` converts every element to element type `T`. Casting to `x`'s own type gives `x`.
+
+| From | To | Rule | Examples |
+|---|---|---|---|
+| integer | wider integer | exact (`U8` is unsigned) | 200 (u8) → 200 (i32) |
+| integer | narrower integer | keeps the low bits: wraps around | 300 → 44 (u8); -1 → 255 (u8) |
+| integer | floating point | nearest value | 2⁵³ + 1 (i64) → 2⁵³ (f64) |
+| `F32` | `F64` | exact | |
+| `F64` | `F32` | nearest value; ±∞ out of range | 1e40 → ∞ |
+| floating point | integer | truncates towards zero, then saturates; NaN → 0 | 300.7 → 255 (u8); -2.9 → -2 (i32) |
+
+The integer rules match how integer arithmetic already wraps, and how C and GPUs convert.
+The floating-point rules match Java's conversions and GPUs' saturating, round-towards-zero
+conversions.
+
+### Element-wise arithmetic from `join` and `reduce`
+
+There is no element-wise multiply operation, and none is needed: join two tensors along a
+new dimension, then reduce that dimension. `a.join(_W, b).reduce(_W)(Product)` is the
+element-wise product of `a` and `b`; with `Sum`, their sum; with `Max`, their maximum.
+
+Matrix multiplication follows. With rows along `_Y` and columns along `_X`, move the shared
+dimension of `a` and `b` to `_Z`, broadcast each to the result's size, multiply, and sum
+along `_Z`:
+
+```scala
+def matmul[E](a: Expr[E], b: Expr[E]): Expr[E] =   // a: K × N, b: M × K
+  val a2 = a.pivot(_X, _Z).broadcast(_X := M)        // N × K, repeated for each of M columns
+  val b2 = b.pivot(_Y, _Z).broadcast(_Y := N)        // M × K, repeated for each of N rows
+  a2.join(_W, b2).reduce(_W)(Product).reduce(_Z)(Sum)
+```
+
+On the CPU the pivots, broadcasts and join are views, so the only tensors computed are the
+products and the result.
 
 ## Building
 

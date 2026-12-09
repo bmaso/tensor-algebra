@@ -12,6 +12,8 @@ describable and testable, and leaves the build green.
 - data larger than memory, and streaming from disk
 - `iterate`/`scan` as in-program operations (Life loops in Scala over a compiled step)
 - `map`/`explode` and the scalar-function language
+- custom reductions, whose combining functions need that scalar-function language (phase 1
+  has the closed set `Sum`, `Product`, `Max`, `Min`)
 - `scatter`, `reverse`, and wrap-around (`Wrap`) boundaries
 
 ## Foundations
@@ -79,7 +81,10 @@ Stacking along a new dimension, and concatenating along an existing one.
 
 ### 9. `reduce` and `cast`
 
-- `reduce` over a set of named dimensions with a monoid (sum, product, max, min).
+- `reduce` over a set of named dimensions with a reduction (`Sum`, `Product`, `Max`, `Min`),
+  written `x.reduce(_Z, _W)(Sum)`.
+- `cast` between element types: integers wrap when narrowed; floating point to integer
+  truncates and saturates.
 - Test: matrix multiplication built from slices 7–9 reproduces the two 2020 matmul test
   vectors in [`2020-test-vectors.md`](2020-test-vectors.md).
 
@@ -127,7 +132,8 @@ provides measurements to compare against: its nine translations are currently ne
 ### 13. Documentation
 
 - README: concepts (support, order, dimensionality, compact shapes, programs vs.
-  executors), an API tour, an operations reference, and a Life walkthrough.
+  executors), an API tour, an operations reference (including the reductions and the
+  `cast` conversion rules), and a Life walkthrough.
 - Scaladoc pass over the public API.
 
 Each slice adds the README section for what it introduces; this slice assembles and

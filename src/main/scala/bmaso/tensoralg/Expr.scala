@@ -13,8 +13,8 @@ import java.util.concurrent.atomic.AtomicLong
   * with nine uses.
   *
   * The kinds of node are [[Input]] and [[Const]] (the leaves), and operations such as
-  * [[Translate]], [[Slice]], [[Broadcast]], [[Reshape]], [[Pivot]] and [[Join]], which are
-  * built with methods on `Expr`: `g.translate(…)`, `g.slice(…)`, and so on.
+  * [[Translate]], [[Slice]], [[Broadcast]], [[Reshape]], [[Pivot]], [[Join]], [[Reduce]] and
+  * [[Cast]], which are built with methods on `Expr`: `g.translate(…)`, `g.slice(…)`, and so on.
   */
 sealed abstract class Expr[E]:
 
@@ -170,6 +170,48 @@ sealed abstract class Expr[E]:
         }
       }
       new Join[E](parts, d)
+
+  /** Combines this tensor's elements along each of `dims` with `op`: `stack.reduce(_Z)(Sum)`.
+    *
+    * The result's element at `i` combines every element of this tensor whose coordinates
+    * agree with `i` outside `dims`. Each reduced dimension has size 1 in the result, so it
+    * drops out of the support, and the result lines up with this tensor for a later
+    * `broadcast`. Reducing every dimension gives a scalar.
+    *
+    * Elements are combined in the element type, so integer sums and products wrap around;
+    * [[cast]] to a wider type first for room. The CPU executor combines each result element's
+    * inputs as a left fold, in layout order; other executors may combine them in a different
+    * order, which can change floating-point results by rounding.
+    *
+    * Reducing a dimension where this tensor has size 1 changes nothing along it. With no
+    * `dims`, the result is this tensor.
+    *
+    * @throws IllegalArgumentException if a dimension is named twice
+    */
+  final def reduce(dims: Dim*)(op: Reduction): Expr[E] =
+    if dims.isEmpty then this
+    else
+      dims.diff(dims.distinct).headOption.foreach { d =>
+        checkArg(false, s"reduce names ${d.name} twice")
+      }
+      new Reduce[E](this, dims.toList, op)
+
+  /** This tensor's elements converted to element type `T`: `counts.cast[I32]`.
+    *
+    *  - Widening an integer (`U8` to `I32` or `I64`, `I32` to `I64`) is exact.
+    *  - Narrowing an integer keeps its low bits, wrapping around: 300 becomes 44 as `U8`, and
+    *    -1 becomes 255.
+    *  - An integer becomes the nearest floating-point value.
+    *  - `F32` to `F64` is exact; `F64` to `F32` rounds to nearest, and is ±∞ out of range.
+    *  - A floating-point value becomes an integer by truncating towards zero and saturating:
+    *    NaN becomes 0, and values out of range become the type's minimum or maximum. As `U8`,
+    *    300.7 becomes 255 and -3.2 becomes 0.
+    *
+    * Casting to this tensor's own element type gives this tensor.
+    */
+  final def cast[T](using et: ElemType[T]): Expr[T] =
+    if et.kind == elemType.kind then this.asInstanceOf[Expr[T]] // one ElemType per kind
+    else new Cast[T](this, et)
 
   /** Checks that can only be made once every node's concrete shape is known.
     * @return a message describing the first problem found, if any
@@ -464,3 +506,51 @@ private[tensoralg] object Join:
       s"but part ${a + 1} has $aSize and part ${b + 1} has $bSize"
 
 end Join
+
+/** This tensor's elements combined along some dimensions; see [[Expr.reduce]]. */
+final class Reduce[E] private[tensoralg] (val input: Expr[E], val dims: List[Dim], val op: Reduction)
+    extends Expr[E]:
+
+  def elemType: ElemType[E]   = input.elemType
+  def children: List[Expr[?]] = List(input)
+
+  val shape: ShapeExpr = ShapeExpr.fromEntries(input.shape.entries.filterNot((d, _) => dims.contains(d)))
+
+  override def toString: String =
+    s"Reduce(${elemType.name}${shape.render} over ${dims.map(_.name).mkString(", ")} with ${op.name})"
+
+end Reduce
+
+/** This tensor's elements converted to another element type; see [[Expr.cast]]. */
+final class Cast[T] private[tensoralg] (val input: Expr[?], val elemType: ElemType[T]) extends Expr[T]:
+
+  def shape: ShapeExpr        = input.shape
+  def children: List[Expr[?]] = List(input)
+
+  override def toString: String = s"Cast(${elemType.name}${shape.render} from ${input.elemType.name})"
+
+end Cast
+
+private[tensoralg] object Cast:
+
+  /** The conversion of one host value of kind `from` to one of kind `to`; see [[Expr.cast]]. */
+  def converter(from: ElemKind, to: ElemKind): Any => Any =
+    def fromInteger(v: Long): Any = to match
+      case ElemKind.U8  => (v & 0xffL).toInt
+      case ElemKind.I32 => v.toInt
+      case ElemKind.I64 => v
+      case ElemKind.F32 => v.toFloat // nearest, also for an Int: int to long is exact
+      case ElemKind.F64 => v.toDouble
+    def fromFloating(v: Double): Any = to match
+      case ElemKind.U8  => if v.isNaN then 0 else math.max(0.0, math.min(255.0, v)).toInt
+      case ElemKind.I32 => v.toInt // truncates, saturates, NaN to 0
+      case ElemKind.I64 => v.toLong
+      case ElemKind.F32 => v.toFloat
+      case ElemKind.F64 => v
+    from match
+      case ElemKind.U8 | ElemKind.I32 => x => fromInteger(x.asInstanceOf[Int].toLong)
+      case ElemKind.I64               => x => fromInteger(x.asInstanceOf[Long])
+      case ElemKind.F32               => x => fromFloating(x.asInstanceOf[Float].toDouble) // exact
+      case ElemKind.F64               => x => fromFloating(x.asInstanceOf[Double])
+
+end Cast

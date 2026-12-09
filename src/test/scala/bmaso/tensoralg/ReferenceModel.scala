@@ -46,6 +46,60 @@ object ReferenceModel:
       val dims = (i.support.toList :+ d).distinct
       values(Index(dims.map(x => if x == d then x := c - starts(k) else x := i(x))*))
 
+  /** `values` of `inShape` combined along `dims` with `combine`: each result element is a left
+    * fold of its inputs in layout order. */
+  def reduce[A](inShape: Shape, values: Index => A, dims: Set[Dim], combine: (A, A) => A): Index => A =
+    val reduced = Shape(inShape.support.toList.filter(dims).map(d => d := inShape(d))*)
+    i =>
+      reduced.indices
+        .map { j =>
+          val all = (i.support.toList ++ j.support.toList).distinct
+          values(Index(all.map(d => d := (if dims(d) then j(d) else i(d)))*))
+        }
+        .reduceLeft(combine)
+
+  /** A host value of kind `from` converted to kind `to`, worked out with exact arithmetic
+    * (`BigInt`, `BigDecimal`) rather than with Scala's conversions. */
+  def cast(from: ElemKind, to: ElemKind, v: Any): Any =
+    def range(k: ElemKind): (BigInt, BigInt) = k match
+      case ElemKind.U8  => (BigInt(0), BigInt(255))
+      case ElemKind.I32 => (BigInt(Int.MinValue), BigInt(Int.MaxValue))
+      case _            => (BigInt(Long.MinValue), BigInt(Long.MaxValue))
+    def integer(b: BigInt): Any = to match
+      case ElemKind.U8  => b.toInt // b is in range
+      case ElemKind.I32 => b.toInt
+      case _            => b.toLong
+    def wrap(b: BigInt): Any =
+      val (lo, hi) = range(to)
+      val m        = hi - lo + 1
+      integer(((b - lo) mod m) + lo)
+    from match
+      case ElemKind.U8 | ElemKind.I32 | ElemKind.I64 =>
+        val b = v match
+          case n: Int  => BigInt(n)
+          case n: Long => BigInt(n)
+          case _       => throw new IllegalArgumentException(s"not an integer: $v")
+        to match
+          case ElemKind.F32 => new java.math.BigDecimal(b.bigInteger).floatValue // correctly rounded
+          case ElemKind.F64 => new java.math.BigDecimal(b.bigInteger).doubleValue
+          case _            => wrap(b)
+      case ElemKind.F32 | ElemKind.F64 =>
+        val d = v match
+          case f: Float  => f.toDouble
+          case x: Double => x
+          case _         => throw new IllegalArgumentException(s"not floating point: $v")
+        to match
+          case ElemKind.F32 => d.toFloat
+          case ElemKind.F64 => d
+          case _ =>
+            val (lo, hi) = range(to)
+            if d.isNaN then integer(BigInt(0))
+            else if d.isPosInfinity then integer(hi)
+            else if d.isNegInfinity then integer(lo)
+            else
+              val t = BigDecimal(new java.math.BigDecimal(d)).setScale(0, BigDecimal.RoundingMode.DOWN).toBigInt // exact
+              integer(t.max(lo).min(hi))
+
   /** The values of `f` over `shape`, in layout order. */
   def toList[A](shape: Shape, f: Index => A): List[A] = shape.indices.map(f).toList
 

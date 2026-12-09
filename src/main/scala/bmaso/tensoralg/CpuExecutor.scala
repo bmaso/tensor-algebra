@@ -38,6 +38,10 @@ object CpuExecutor:
       // elements can be described that way.
       val asView: Option[ViewTree] = node match
         case _: Input[?] | _: Const[?] => None
+        // Reduce and cast compute new values. A reduce of a join or of translations could
+        // later be fused, reading the translations' sources directly with no intermediates:
+        // a job for a planner, after phase 1.
+        case _: Reduce[?] | _: Cast[?] => None
         // Translate is always a new tensor. It could instead become a *masked* view -- a view
         // whose elements outside a mask read as the fill value -- so that it costs no memory,
         // at the price of every kernel reading a view handling the mask (roadmap slice 12a).
@@ -194,6 +198,11 @@ private final class CpuCompiled[F[_], I, O](
           case r: Reshape[?] =>
             // a reshape of data that isn't contiguous: copy it, in layout order, into the new tensor
             computed(r)(dst => CpuKernels.copyView(treeOf(r.input), memory, View.asShape(dst, shapes(r.input))))
+          case r: Reduce[?] =>
+            computed(r)(dst => CpuKernels.reduce(treeOf(r.input), memory, dst, r.dims.toSet, r.op))
+          case c: Cast[?] =>
+            val convert = Cast.converter(c.input.elemType.kind, c.elemType.kind)
+            computed(c)(dst => CpuKernels.cast(treeOf(c.input), memory, c.input.elemType, dst, convert))
           case _: Slice[?] | _: Pivot[?] | _: Join[?] =>
             throw new IllegalStateException(s"$node is always a view or materialized")
 

@@ -2,11 +2,11 @@ package bmaso.tensoralg
 
 import munit.ScalaCheckSuite
 import cats.effect.SyncIO
-import org.scalacheck.Gen
+import org.scalacheck.{Gen, Prop}
 import org.scalacheck.Prop.forAll
 
 import Generators.genShape
-import OperationTesting.resultSync
+import OperationTesting.{bits, resultAsSync, resultSync}
 
 /** The CPU kernels agree with [[ReferenceModel]] on random shapes and arguments. Chains of
   * operations are run twice: with views wherever possible, and with every view materialized. */
@@ -101,6 +101,7 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
     case RollS(d: Dim, cut: Long)
     /** Join with a translation of itself along `d`. */
     case StackS(d: Dim, offset: Offset)
+    case ReduceS(dims: List[Dim], op: Reduction)
 
   /** `s` with size `n` along `d`. */
   private def withSize(s: Shape, d: Dim, n: Long): Shape =
@@ -120,6 +121,7 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
     case Step.RollS(d, cut) =>
       e.slice(Index(d := cut), withSize(s, d, s(d) - cut)).join(d, e.slice(Index.origin, withSize(s, d, cut)))
     case Step.StackS(d, offset) => e.join(d, e.translate(offset))
+    case Step.ReduceS(dims, op) => e.reduce(dims*)(op)
 
   /** The shape after `step`. */
   private def nextShape(s: Shape, step: Step): Shape = step match
@@ -134,15 +136,25 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
     case Step.TranslateS(_)     => s
     case Step.RollS(_, _)       => s
     case Step.StackS(d, _)      => withSize(s, d, s(d) * 2)
+    case Step.ReduceS(dims, _)  => Shape(s.support.toList.filterNot(dims.contains).map(d => d := s(d))*)
 
-  private def applyReference[A](s: Shape, f: Index => A, step: Step, zero: A): Index => A = step match
-    case Step.SliceS(from, _)    => ReferenceModel.slice(f, from)
-    case Step.BroadcastS(_)      => ReferenceModel.broadcast(s, f)
-    case Step.PivotS(d1, d2)     => ReferenceModel.pivot(f, d1, d2)
-    case Step.ReshapeS(to)       => ReferenceModel.reshape(s, f, to)
-    case Step.TranslateS(offset) => ReferenceModel.translate(s, f, offset, zero)
-    case Step.RollS(d, cut)      => i => f(withCoord(i, d, (i(d) + cut) % s(d)))
-    case Step.StackS(d, offset)  => ReferenceModel.join(d, List((s, f), (s, ReferenceModel.translate(s, f, offset, zero))))
+  /** The element type's arithmetic for `op`, on host values. */
+  private def combiner[E](op: Reduction)(using et: ElemType[E]): (et.Host, et.Host) => et.Host = op match
+    case Reduction.Sum     => et.add
+    case Reduction.Product => et.mul
+    case Reduction.Max     => et.max
+    case Reduction.Min     => et.min
+
+  private def applyReference[E](using et: ElemType[E])(s: Shape, f: Index => et.Host, step: Step, zero: et.Host): Index => et.Host =
+    step match
+      case Step.SliceS(from, _)    => ReferenceModel.slice(f, from)
+      case Step.BroadcastS(_)      => ReferenceModel.broadcast(s, f)
+      case Step.PivotS(d1, d2)     => ReferenceModel.pivot(f, d1, d2)
+      case Step.ReshapeS(to)       => ReferenceModel.reshape(s, f, to)
+      case Step.TranslateS(offset) => ReferenceModel.translate(s, f, offset, zero)
+      case Step.RollS(d, cut)      => i => f(withCoord(i, d, (i(d) + cut) % s(d)))
+      case Step.StackS(d, offset)  => ReferenceModel.join(d, List((s, f), (s, ReferenceModel.translate(s, f, offset, zero))))
+      case Step.ReduceS(dims, op)  => ReferenceModel.reduce(s, f, dims.toSet, combiner[E](op))
 
   private val smallDims = List(_X, _Y, _Z, _W)
 
@@ -186,7 +198,12 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
           d       <- Gen.oneOf((s.support.toList ++ smallDims).distinct)
           amounts <- Gen.listOfN(s.order, Gen.choose(-2L, 2L))
         yield Step.StackS(d, Offset(s.support.toList.zip(amounts).map((x, a) => x := a)*))
-    Gen.oneOf(slice, broadcast, pivot, reshape, translate, roll, stack)
+    val reduce =
+      for
+        dims <- Gen.someOf((s.support.toList ++ smallDims).distinct).map(_.toList)
+        op   <- Gen.oneOf(Reduction.values.toList)
+      yield Step.ReduceS(dims, op)
+    Gen.oneOf(slice, broadcast, pivot, reshape, translate, roll, stack, reduce)
 
   private def genChain(s: Shape, length: Int): Gen[List[Step]] =
     if length == 0 then Gen.const(Nil)
@@ -199,26 +216,26 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
       steps <- genChain(s, n)
     yield (s, steps)
 
-  private def checkChain[E](s: Shape, steps: List[Step], zero: Any)(using et: ElemType[E])(values: Index => et.Host): Unit =
+  private def checkChain[E](s: Shape, steps: List[Step])(using et: ElemType[E])(values: Index => et.Host): Unit =
     def program(e: Expr[E]): Expr[E] =
       steps.foldLeft((e, s)) { case ((acc, shape), step) => (applyExpr(acc, shape, step), nextShape(shape, step)) }._1
     val (finalShape, reference) = steps.foldLeft((s, values)) { case ((shape, f), step) =>
-      (nextShape(shape, step), applyReference(shape, f, step, zero.asInstanceOf[et.Host]))
+      (nextShape(shape, step), applyReference[E](shape, f, step, et.zero))
     }
     val expected = ReferenceModel.toList(finalShape, reference)
-    assertEquals(resultSync[E](s)(values)(program), expected, s"views, steps: $steps")
-    assertEquals(resultSync[E](s, materializing)(values)(program), expected, s"materialized, steps: $steps")
+    assertEquals(bits(resultSync[E](s)(values)(program)), bits(expected), s"views, steps: $steps")
+    assertEquals(bits(resultSync[E](s, materializing)(values)(program)), bits(expected), s"materialized, steps: $steps")
 
   private val materializing = CpuExecutor.resourceWith[SyncIO](StoragePolicy.materializeAll)
 
   property("random chains of index operations (u8) agree with the reference model"):
     forAll(genStart) { (s, steps) =>
-      checkChain[U8](s, steps, 0)(i => (code(s, i) & 0xff).toInt)
+      checkChain[U8](s, steps)(i => (code(s, i) & 0xff).toInt)
     }
 
   property("random chains of index operations (f64) agree with the reference model"):
     forAll(genStart) { (s, steps) =>
-      checkChain[F64](s, steps, 0.0)(i => code(s, i).toDouble / 7.0)
+      checkChain[F64](s, steps)(i => code(s, i).toDouble / 7.0)
     }
 
   // --- joins --------------------------------------------------------------------------------
@@ -263,6 +280,96 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
       )
       assertEquals(resultSync[U8](s)(values)(joined), expected)
       assertEquals(resultSync[U8](s, materializing)(values)(joined), expected)
+    }
+
+  // --- reduce -------------------------------------------------------------------------------
+
+  /** A shape and some dimensions to reduce: in its support, outside it, or none. */
+  private val genReduce: Gen[(Shape, List[Dim], Reduction)] =
+    for
+      s    <- genShape
+      dims <- Gen.someOf((s.support.toList ++ smallDims).distinct).map(_.toList)
+      op   <- Gen.oneOf(Reduction.values.toList)
+    yield (s, dims, op)
+
+  property("reduce (u8, f64) agrees with the reference model"):
+    forAll(genReduce) { (s, dims, op) =>
+      val u8: Index => Int     = i => (code(s, i) & 0xff).toInt
+      val f64: Index => Double = i => code(s, i).toDouble / 7.0
+      val out                  = nextShape(s, Step.ReduceS(dims, op))
+      for (executor, how) <- List((CpuExecutor.resource[SyncIO], "views"), (materializing, "materialized")) do
+        assertEquals(
+          resultSync[U8](s, executor)(u8)(_.reduce(dims*)(op)),
+          ReferenceModel.toList(out, ReferenceModel.reduce(s, u8, dims.toSet, combiner[U8](op))),
+          how
+        )
+        assertEquals(
+          bits(resultSync[F64](s, executor)(f64)(_.reduce(dims*)(op))),
+          bits(ReferenceModel.toList(out, ReferenceModel.reduce(s, f64, dims.toSet, combiner[F64](op)))),
+          how
+        )
+    }
+
+  property("reducing some dimensions and then the rest equals reducing them all at once (i64)"):
+    val gen =
+      for
+        (s, dims, op) <- genReduce
+        firstCount    <- Gen.choose(0, dims.size)
+      yield (s, dims.take(firstCount), dims.drop(firstCount), op)
+    forAll(gen) { (s, first, rest, op) =>
+      val values = (i: Index) => code(s, i) * 1000003L
+      assertEquals(
+        resultSync[I64](s)(values)(_.reduce(first*)(op).reduce(rest*)(op)),
+        resultSync[I64](s)(values)(_.reduce((first ++ rest)*)(op))
+      )
+    }
+
+  property("the sum of a join is the sum of its parts' sums (i64)"):
+    val gen =
+      for
+        s <- genShape.suchThat(_.order > 0)
+        d <- Gen.oneOf(s.support.toList)
+        cuts <- Gen.someOf(1L until s(d)).map(cs => (0L :: cs.toList.sorted) :+ s(d))
+      yield (s, d, cuts)
+    forAll(gen) { (s, d, cuts) =>
+      val values = (i: Index) => code(s, i) * 7919L
+      val all    = s.support.toList
+      def sumOfSums(e: Expr[I64]): Expr[I64] =
+        val pieces = cuts.zip(cuts.tail).map((a, b) => e.slice(Index(d := a), withSize(s, d, b - a)).reduce(all*)(Sum))
+        pieces.head.join(_P, pieces.tail*).reduce(_P)(Sum)
+      assertEquals(resultSync[I64](s)(values)(sumOfSums), resultSync[I64](s)(values)(_.reduce(all*)(Sum)))
+    }
+
+  // --- cast ---------------------------------------------------------------------------------
+
+  /** Values of every element type, including edge cases, for casting. */
+  private val genU8: Gen[Int]     = Gen.choose(0, 255)
+  private val genI32: Gen[Int]    = Gen.oneOf(Gen.choose(Int.MinValue, Int.MaxValue), Gen.oneOf(0, -1, 255, 256, Int.MinValue, Int.MaxValue))
+  private val genI64: Gen[Long]   = Gen.oneOf(Gen.choose(Long.MinValue, Long.MaxValue), Gen.oneOf(0L, -1L, 1L << 53, (1L << 53) + 1, Long.MinValue, Long.MaxValue))
+  private val specials            = List(0.0, -0.0, 0.5, -0.5, 255.5, 256.0, -1.0, 1e10, -1e10, 3e9, 1e19, -1e19, 1e40, -1e40)
+  private val genF64: Gen[Double] =
+    Gen.oneOf(Gen.choose(-1e20, 1e20), Gen.choose(-300.0, 300.0), Gen.oneOf(specials ++ List(Double.NaN, Double.PositiveInfinity, Double.NegativeInfinity)))
+  private val genF32: Gen[Float]  = genF64.map(_.toFloat)
+
+  /** Casting values of `A` drawn from `gen` to every element type agrees with the reference. */
+  private def castsFrom[A](using ea: ElemType[A])(gen: Gen[ea.Host]): Prop =
+    def to[B](using eb: ElemType[B]): Prop =
+      forAll(Gen.listOfN(8, gen)) { xs =>
+        val actual   = resultAsSync[A, B](Shape(_X := 8))(i => xs(i(_X).toInt))(_.cast[B])
+        val expected = xs.map(x => ReferenceModel.cast(ea.kind, eb.kind, x))
+        assertEquals(bits(actual), bits(expected), s"${ea.name} to ${eb.name}: $xs")
+      }
+    Prop.all(to[U8], to[I32], to[I64], to[F32], to[F64])
+
+  property("cast agrees with the reference model, for every pair of element types"):
+    Prop.all(castsFrom[U8](genU8), castsFrom[I32](genI32), castsFrom[I64](genI64), castsFrom[F32](genF32), castsFrom[F64](genF64))
+
+  property("widening an integer and narrowing it back gives the original"):
+    forAll(genU8, genI32) { (u, i) =>
+      val one = Shape(_X := 1)
+      assertEquals(resultAsSync[U8, U8](one)(_ => u)(_.cast[I32].cast[U8]), List(u))
+      assertEquals(resultAsSync[U8, U8](one)(_ => u)(_.cast[I64].cast[U8]), List(u))
+      assertEquals(resultAsSync[I32, I32](one)(_ => i)(_.cast[I64].cast[I32]), List(i))
     }
 
 end OperationsPropertiesSpec

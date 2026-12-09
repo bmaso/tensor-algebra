@@ -6,7 +6,8 @@ import scala.collection.mutable.ArrayBuffer
 /** The CPU executor's loops.
   *
   * Kernels work directly on memory and element positions, the same way for every element
-  * type, so element values are never boxed. Sources are read through [[ViewTree]]s, so a
+  * type, so element values are never boxed (except by `cast`, which converts each element
+  * through its host value; `reduce`'s arithmetic runs on primitives in [[ReduceLoops]]). Sources are read through [[ViewTree]]s, so a
   * kernel can read a slice, broadcast, pivot or join of tensors where the elements are,
   * without the view ever being copied. Each source row is split into [[Piece]]s, one per run
   * of elements in one tensor.
@@ -203,4 +204,183 @@ private[tensoralg] object CpuKernels:
         }
       k += 1
 
+  /** `dst` = `src` reduced with `op` along `dims`.
+    *
+    * `dst` is treated as a view over `src`'s whole shape, with stride 0 along every reduced
+    * dimension, so every source row has a destination row and the reduced dimensions collapse
+    * onto it. Source rows are visited in layout order: a row whose reduced coordinates are all
+    * 0 is copied into place, and every later row is combined into it. When the row dimension
+    * is itself reduced, the row's elements are combined into one destination element in
+    * order. Either way, each result element is a left fold of its inputs in layout order.
+    *
+    * Precondition: `dst` is newly allocated, with `src`'s shape less `dims`.
+    */
+  def reduce(src: ViewTree, memory: Expr[?] => MemorySegment, dst: HostTensor[?], dims: Set[Dim], op: Reduction): Unit =
+    val in     = src.shape
+    val kind   = dst.elemType.kind
+    val elem   = kind.byteSize.toLong
+    val rowDim = rowDimOf(in)
+    val rowLen = in(rowDim)
+    val others = in.support.filterNot(_ == rowDim)
+    def dstStride(d: Dim): Long = if dims.contains(d) || !dst.shape.support.contains(d) then 0L else dst.layout.stride(d)
+    val rowStride = dstStride(rowDim)
+    val otherStr  = others.map(dstStride)
+    val otherRed  = others.map(dims.contains)
+    val seg       = dst.segment
+    val buf       = ArrayBuffer.empty[Piece]
+    forEachCoords(Array.fill(others.length)(0L), Array.tabulate(others.length)(k => in(others(k)))) { c =>
+      var dstPos = 0L
+      var first  = true
+      var k      = 0
+      while k < c.length do
+        dstPos += c(k) * otherStr(k)
+        if otherRed(k) && c(k) != 0L then first = false
+        k += 1
+      buf.clear()
+      Piece.of(src, memory, rowDim, Coords(others, c), 0L, rowLen, buf)
+      var offset = 0L // elements of the row done so far
+      buf.foreach { p =>
+        var pos    = p.pos
+        var length = p.length
+        if first && rowStride == 0L && offset == 0L then
+          // the row folds into one element: its first element starts the fold
+          copyRow(p.segment, pos, 0L, seg, dstPos, 0L, 1L, elem)
+          pos += p.stride
+          length -= 1
+          offset += 1
+        if length > 0 then
+          val at = dstPos + offset * rowStride
+          if first && rowStride != 0L then copyRow(p.segment, pos, p.stride, seg, at, rowStride, length, elem)
+          else ReduceLoops.combine(kind, op, p.segment, pos, p.stride, seg, at, rowStride, length)
+          offset += length
+      }
+    }
+
+  /** `dst` = each element of `src`, of element type `from`, converted by `convert`.
+    *
+    * Precondition: `dst` is newly allocated, with `src`'s shape.
+    */
+  def cast(src: ViewTree, memory: Expr[?] => MemorySegment, from: ElemType[?], dst: HostTensor[?], convert: Any => Any): Unit =
+    val shape   = dst.shape
+    val to      = dst.elemType
+    val inElem  = from.byteSize.toLong
+    val outElem = to.byteSize.toLong
+    val rowDim  = rowDimOf(shape)
+    val rowLen  = shape(rowDim)
+    val others  = shape.support.filterNot(_ == rowDim)
+    val rowStr  = if shape.support.isEmpty then 0L else dst.layout.stride(rowDim)
+    val buf     = ArrayBuffer.empty[Piece]
+    forEachCoords(Array.fill(others.length)(0L), Array.tabulate(others.length)(k => shape(others(k)))) { c =>
+      var dstPos = 0L
+      var k      = 0
+      while k < c.length do
+        dstPos += c(k) * dst.layout.stride(others(k))
+        k += 1
+      buf.clear()
+      Piece.of(src, memory, rowDim, Coords(others, c), 0L, rowLen, buf)
+      buf.foreach { p =>
+        var x = 0L
+        while x < p.length do
+          val v = from.read(p.segment, (p.pos + x * p.stride) * inElem)
+          to.write(dst.segment, dstPos * outElem, convert(v).asInstanceOf[to.Host])
+          dstPos += rowStr
+          x += 1
+      }
+    }
+
 end CpuKernels
+
+/** The element-wise loops of [[CpuKernels.reduce]], one per element kind and reduction, on
+  * primitive values: `dst(i) = op(dst(i), src(i))` for `length` elements. Positions and strides
+  * are counted in elements. The arithmetic matches [[ElemType]]'s. */
+private object ReduceLoops:
+  import java.lang.foreign.ValueLayout.{JAVA_BYTE, JAVA_DOUBLE, JAVA_FLOAT, JAVA_INT, JAVA_LONG}
+
+  def combine(
+      kind: ElemKind, op: Reduction,
+      src: MemorySegment, srcPos: Long, srcStride: Long,
+      dst: MemorySegment, dstPos: Long, dstStride: Long,
+      length: Long
+  ): Unit =
+    kind match
+      case ElemKind.U8 =>
+        op match
+          case Reduction.Sum     => u8Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(_ + _)
+          case Reduction.Product => u8Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(_ * _)
+          case Reduction.Max     => u8Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(math.max(_, _))
+          case Reduction.Min     => u8Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(math.min(_, _))
+      case ElemKind.I32 =>
+        op match
+          case Reduction.Sum     => i32Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(_ + _)
+          case Reduction.Product => i32Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(_ * _)
+          case Reduction.Max     => i32Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(math.max(_, _))
+          case Reduction.Min     => i32Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(math.min(_, _))
+      case ElemKind.I64 =>
+        op match
+          case Reduction.Sum     => i64Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(_ + _)
+          case Reduction.Product => i64Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(_ * _)
+          case Reduction.Max     => i64Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(math.max(_, _))
+          case Reduction.Min     => i64Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(math.min(_, _))
+      case ElemKind.F32 =>
+        op match
+          case Reduction.Sum     => f32Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(_ + _)
+          case Reduction.Product => f32Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(_ * _)
+          case Reduction.Max     => f32Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(java.lang.Math.max(_, _))
+          case Reduction.Min     => f32Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(java.lang.Math.min(_, _))
+      case ElemKind.F64 =>
+        op match
+          case Reduction.Sum     => f64Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(_ + _)
+          case Reduction.Product => f64Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(_ * _)
+          case Reduction.Max     => f64Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(java.lang.Math.max(_, _))
+          case Reduction.Min     => f64Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(java.lang.Math.min(_, _))
+
+  // Each loop is inlined with its function, so the arithmetic runs on unboxed values.
+
+  private inline def u8Loop(src: MemorySegment, sp: Long, ss: Long, dst: MemorySegment, dp: Long, ds: Long, n: Long)(
+      inline f: (Int, Int) => Int
+  ): Unit =
+    var i = 0L
+    while i < n do
+      val at = dp + i * ds
+      val a  = dst.get(JAVA_BYTE, at) & 0xff
+      val b  = src.get(JAVA_BYTE, sp + i * ss) & 0xff
+      dst.set(JAVA_BYTE, at, f(a, b).toByte) // keeps the low 8 bits: wraps
+      i += 1
+
+  private inline def i32Loop(src: MemorySegment, sp: Long, ss: Long, dst: MemorySegment, dp: Long, ds: Long, n: Long)(
+      inline f: (Int, Int) => Int
+  ): Unit =
+    var i = 0L
+    while i < n do
+      val at = (dp + i * ds) * 4L
+      dst.set(JAVA_INT, at, f(dst.get(JAVA_INT, at), src.get(JAVA_INT, (sp + i * ss) * 4L)))
+      i += 1
+
+  private inline def i64Loop(src: MemorySegment, sp: Long, ss: Long, dst: MemorySegment, dp: Long, ds: Long, n: Long)(
+      inline f: (Long, Long) => Long
+  ): Unit =
+    var i = 0L
+    while i < n do
+      val at = (dp + i * ds) * 8L
+      dst.set(JAVA_LONG, at, f(dst.get(JAVA_LONG, at), src.get(JAVA_LONG, (sp + i * ss) * 8L)))
+      i += 1
+
+  private inline def f32Loop(src: MemorySegment, sp: Long, ss: Long, dst: MemorySegment, dp: Long, ds: Long, n: Long)(
+      inline f: (Float, Float) => Float
+  ): Unit =
+    var i = 0L
+    while i < n do
+      val at = (dp + i * ds) * 4L
+      dst.set(JAVA_FLOAT, at, f(dst.get(JAVA_FLOAT, at), src.get(JAVA_FLOAT, (sp + i * ss) * 4L)))
+      i += 1
+
+  private inline def f64Loop(src: MemorySegment, sp: Long, ss: Long, dst: MemorySegment, dp: Long, ds: Long, n: Long)(
+      inline f: (Double, Double) => Double
+  ): Unit =
+    var i = 0L
+    while i < n do
+      val at = (dp + i * ds) * 8L
+      dst.set(JAVA_DOUBLE, at, f(dst.get(JAVA_DOUBLE, at), src.get(JAVA_DOUBLE, (sp + i * ss) * 8L)))
+      i += 1
+
+end ReduceLoops
