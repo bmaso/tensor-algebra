@@ -1,8 +1,10 @@
 package bmaso.tensoralg
 
-import cats.effect.IO
+import cats.effect.{IO, Ref}
 import cats.syntax.all.*
 import munit.CatsEffectSuite
+
+import scala.concurrent.duration.*
 
 class CpuExecutorSpec extends CatsEffectSuite:
   import CpuExecutorSpec.*
@@ -184,6 +186,28 @@ class CpuExecutorSpec extends CatsEffectSuite:
     assert(compileErrors("CpuExecutorSpec.compiledIdentity.run(CpuExecutorSpec.f32Tensor)").nonEmpty)
     assert(compileErrors("CpuExecutorSpec.compiledSwap.run(CpuExecutorSpec.u8Tensor)").nonEmpty)
     assert(compileErrors("CpuExecutorSpec.compiledIdentity.run(CpuExecutorSpec.u8Tensor)").isEmpty)
+
+  // --- chunks and cancellation -------------------------------------------------------------
+
+  test("a long run can be cancelled while a node is being computed"):
+    // 2000 × 2000 cells, each summed over 1000 copies: billions of additions, in chunks
+    val s = Shape(_X := 2000, _Y := 2000)
+    val p = Program("long")(Input[U8]("g", s))(g => g.broadcast(_Z := 1000).reduce(_Z)(Sum))
+    withCpu(_.compile(p, Sizing.empty)).flatMap { c =>
+      HostTensor.allocate[IO, U8](s).use { g =>
+        for
+          finished <- Ref[IO].of(false)
+          fiber    <- (c.run(g).use_ *> finished.set(true)).start
+          _        <- IO.sleep(50.millis)
+          t0       <- IO.monotonic
+          _        <- fiber.cancel
+          t1       <- IO.monotonic
+          done     <- finished.get
+        yield
+          assert(!done, "the run finished before it was cancelled")
+          assert(t1 - t0 < 1.second, s"cancelling took ${(t1 - t0).toMillis} ms")
+      }
+    }
 
   // --- explain ------------------------------------------------------------------------------
 

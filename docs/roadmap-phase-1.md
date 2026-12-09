@@ -176,17 +176,43 @@ implementation, and speed is not its goal. A plain Java loop over a `byte[]` wou
 likely be several times faster; closing that gap (fusion, loop order, tiling, dividing the
 work) is a planner's job.
 
-### 12b. Kernels on the cats-effect compute pool
+### 12b. Executor performance and scheduling
 
-The slice 12 run printed cats-effect "CPU is probably starving" warnings: each node's kernel
-runs as one long, uninterrupted step on the compute pool (the reduce and gather take
-hundreds of milliseconds each at 10,000 × 10,000), holding up anything else the program
-does.
+The slice 12 and 12a runs showed two problems: each kernel ran as one long, uninterrupted
+step on the cats-effect compute pool (triggering "CPU is probably starving" warnings), and
+each generation took far longer than a plain loop would, mostly because of how the kernels
+moved through memory. The CPU executor stays a simple, single-threaded reference; this
+slice fixes the scheduling and makes three local changes, none of which changes a result:
 
-- Compare: yielding (`cede`) partway through a kernel, splitting kernels into chunks of
-  rows, and running kernels on a dedicated pool.
-- *Done when:* the 10,000 × 10,000 Life run prints no starvation warnings, at no worse time
-  than its 12a measurement.
+- **Chunks.** Each kernel is a job over ranges of output rows, run in chunks of about a
+  million source elements with `cede` between them. The CPU executor now requires `Async[F]`
+  (host tensors still need only `Sync[F]`).
+- **Reduce, output row by output row.** Each output row combines the matching row of every
+  reduced combination while it is in cache, instead of one pass over the whole tensor per
+  combination. Each element still folds its inputs in layout order.
+- **Gather with primitive reads and writes**, instead of one `MemorySegment.copy` per element.
+- **Fill values in native memory**, allocated once per run, so the hot loops see one kind of
+  memory segment.
+
+*Done when:* the 10,000 × 10,000 Life run prints no starvation warnings and is faster than
+both earlier runs (1,343 ms and 1,604 ms per generation).
+
+**After slice 12b (2026-12-09).** Same command and machine:
+
+| Measure | Slice 12 | 12a | 12b |
+|---|---|---|---|
+| Intermediates per run | 953.7 MiB | 190.7 MiB | 190.7 MiB |
+| Time per generation (average) | 1,343 ms | 1,604 ms | 1,296 ms |
+| Range after the first | 1,276–1,406 ms | 1,566–1,729 ms | 1,271–1,327 ms |
+| Starvation warnings | 9 | 1 | 0 |
+
+Both goals are met: no starvation warnings, and the fastest of the three runs. The speed-up
+is modest, though, about 19% over 12a and 4% over the baseline, far short of the several-fold
+gain expected from the reduce reordering. So memory traffic was not the main cost; the
+per-element work in the kernels (`MemorySegment` access with its checks, row pieces built
+for each of 17 parts of every row) dominates. Finding out exactly where the time goes would
+take profiling, which isn't worth it for the reference implementation: speed is not its goal,
+and a planner (fusion, tiling, dividing the work) is where performance belongs.
 
 ### 13. Documentation
 

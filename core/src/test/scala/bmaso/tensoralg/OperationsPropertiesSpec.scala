@@ -1,7 +1,7 @@
 package bmaso.tensoralg
 
 import munit.ScalaCheckSuite
-import cats.effect.SyncIO
+import cats.effect.IO
 import org.scalacheck.{Gen, Prop}
 import org.scalacheck.Prop.forAll
 
@@ -225,8 +225,12 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
     val expected = ReferenceModel.toList(finalShape, reference)
     assertEquals(bits(resultSync[E](s)(values)(program)), bits(expected), s"views, steps: $steps")
     assertEquals(bits(resultSync[E](s, materializing)(values)(program)), bits(expected), s"materialized, steps: $steps")
+    assertEquals(bits(resultSync[E](s, chunked)(values)(program)), bits(expected), s"chunked, steps: $steps")
 
-  private val materializing = CpuExecutor.resourceWith[SyncIO](StoragePolicy.materializeAll)
+  private val materializing = CpuExecutor.resourceWith[IO](StoragePolicy.materializeAll)
+
+  /** Views, computed in chunks of 7 elements, so that most tensors span many chunks. */
+  private val chunked = CpuExecutor.resourceWith[IO](StoragePolicy.viewWherePossible, chunkElements = 7L)
 
   property("random chains of index operations (u8) agree with the reference model"):
     forAll(genStart) { (s, steps) =>
@@ -297,7 +301,7 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
       val u8: Index => Int     = i => (code(s, i) & 0xff).toInt
       val f64: Index => Double = i => code(s, i).toDouble / 7.0
       val out                  = nextShape(s, Step.ReduceS(dims, op))
-      for (executor, how) <- List((CpuExecutor.resource[SyncIO], "views"), (materializing, "materialized")) do
+      for (executor, how) <- List((CpuExecutor.resource[IO], "views"), (materializing, "materialized"), (chunked, "chunked")) do
         assertEquals(
           resultSync[U8](s, executor)(u8)(_.reduce(dims*)(op)),
           ReferenceModel.toList(out, ReferenceModel.reduce(s, u8, dims.toSet, combiner[U8](op))),
@@ -370,7 +374,7 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
       )
       val i64Kernel = Const.tabulate[I64](ks)(kernel)
       val f64Kernel = Const.tabulate[F64](ks)(j => kernel(j) / 3.0)
-      for (executor, how) <- List((CpuExecutor.resource[SyncIO], "views"), (materializing, "materialized")) do
+      for (executor, how) <- List((CpuExecutor.resource[IO], "views"), (materializing, "materialized"), (chunked, "chunked")) do
         assertEquals(
           resultSync[I64](s, executor)(values)(_.crossCorrelate(i64Kernel, Some(anchor), fill)),
           i64Expected,
@@ -411,7 +415,7 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
       val span     = n + 3 - lowest + 1
       val indices  = (i: Index) => lowest + Math.floorMod(code(s, i), span)
       val expected = ReferenceModel.toList(s, ReferenceModel.gather(indices, n, entry, policy))
-      for (executor, how) <- List((CpuExecutor.resource[SyncIO], "views"), (materializing, "materialized")) do
+      for (executor, how) <- List((CpuExecutor.resource[IO], "views"), (materializing, "materialized"), (chunked, "chunked")) do
         assertEquals(
           resultAsSync[I, I32](s, executor)(i => toHost(indices(i)))(ix => table.gather(ix, policy)),
           expected,

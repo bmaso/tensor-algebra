@@ -1,6 +1,6 @@
 package bmaso.tensoralg
 
-import java.lang.foreign.{MemorySegment, ValueLayout}
+import java.lang.foreign.MemorySegment
 import scala.collection.mutable.ArrayBuffer
 
 /** The CPU executor's loops.
@@ -14,10 +14,11 @@ import scala.collection.mutable.ArrayBuffer
   * copied. Each source row is split into [[Piece]]s, one per run of elements in one tensor;
   * a run of a translate's fill value is a piece with stride 0 over a single stored element.
   *
-  * Most kernels walk their output row by row along its lowest dimension. How a row is
-  * filled depends on the source's stride along that dimension (see [[copyRow]]): one bulk
-  * copy for stride 1, one element doubled with bulk copies for stride 0, element by element
-  * otherwise.
+  * Each kernel returns a [[Job]] that walks its output row by row along the output's lowest
+  * dimension; the executor runs a job in chunks of rows, so chunk boundaries never change a
+  * result. How a row is copied depends on the source's stride along that dimension (see
+  * [[copyRow]]): one bulk copy for stride 1, one element doubled with bulk copies for stride
+  * 0, element by element otherwise.
   */
 private[tensoralg] object CpuKernels:
 
@@ -42,27 +43,52 @@ private[tensoralg] object CpuKernels:
         MemorySegment.copy(src, (srcPos + x * srcStride) * elem, dst, (dstPos + x * dstStride) * elem, elem)
         x += 1
 
-  /** Calls `f` with every combination of coordinates in `[lo(k), hi(k))`, the first
-    * coordinate varying fastest. Calls `f` once when there are no coordinates. */
-  private def forEachCoords(lo: Array[Long], hi: Array[Long])(f: Array[Long] => Unit): Unit =
-    val n = lo.length
-    if (0 until n).forall(k => lo(k) < hi(k)) then
-      val coords = lo.clone()
-      var done   = false
-      while !done do
-        f(coords)
-        var k     = 0
-        var carry = true
-        while carry && k < n do
-          coords(k) += 1
-          if coords(k) == hi(k) then
-            coords(k) = lo(k)
-            k += 1
-          else carry = false
-        if carry then done = true
+  /** The rows of a shape: runs along its lowest dimension (`rowDim`, `rowLen` long), one for
+    * each combination of coordinates in its other dimensions (`others`, sizes `sizes`), in
+    * layout order. A scalar is one row of length 1 along `_X`. */
+  private final class Rows(shape: Shape):
+    val rowDim: Dim          = rowDimOf(shape)
+    val rowLen: Long         = shape(rowDim)
+    val others: IArray[Dim]  = shape.support.filterNot(_ == rowDim)
+    val sizes: Array[Long]   = Array.tabulate(others.length)(k => shape(others(k)))
+    val count: Long          = sizes.product
 
-  /** The dimension rows run along for `shape`: its lowest support dimension, or `_X` for a
-    * scalar (whose every stride is 0, so a row of length 1 at coordinate 0 is its element). */
+  /** Calls `f` with the coordinates (along `Rows.others`) of rows `from` until `until`, in
+    * layout order: the first coordinate varies fastest. */
+  private def forEachRow(sizes: Array[Long], from: Long, until: Long)(f: Array[Long] => Unit): Unit =
+    val n = sizes.length
+    val c = new Array[Long](n)
+    var r = from
+    var k = 0
+    while k < n do
+      c(k) = r % sizes(k)
+      r /= sizes(k)
+      k += 1
+    var row = from
+    while row < until do
+      f(c)
+      row += 1
+      var j     = 0
+      var carry = true
+      while carry && j < n do
+        c(j) += 1
+        if c(j) == sizes(j) then
+          c(j) = 0L
+          j += 1
+        else carry = false
+
+  /** Calls `f` with every combination of coordinates below `sizes`, the first varying
+    * fastest, and whether it is the first combination. Calls `f` once when there are none. */
+  private def forEachCombination(sizes: Array[Long])(f: (Array[Long], Boolean) => Unit): Unit =
+    val total = sizes.product
+    var first = true
+    forEachRow(sizes, 0L, total) { c =>
+      f(c, first)
+      first = false
+    }
+
+  /** The lowest support dimension of `shape`, or `_X` for a scalar (whose every stride is 0, so
+    * a row of length 1 at coordinate 0 is its element). */
   private def rowDimOf(shape: Shape): Dim =
     if shape.support.isEmpty then _X else shape.support(0)
 
@@ -78,109 +104,143 @@ private[tensoralg] object CpuKernels:
       offset += p.length
     }
 
-  /** Copies every element described by `src` into `dst`, which has the same shape.
-    *
-    * @param memory each root node's memory
-    */
-  def copyView(src: ViewTree, memory: Expr[?] => MemorySegment, dst: View): Unit =
-    val shape  = dst.layout.shape
-    val elem   = dst.elemType.byteSize.toLong
-    val rowDim = rowDimOf(shape)
-    val rowLen = shape(rowDim)
-    val others = shape.support.filterNot(_ == rowDim)
-    val buf    = ArrayBuffer.empty[Piece]
-    forEachCoords(Array.fill(others.length)(0L), Array.tabulate(others.length)(k => shape(others(k)))) { c =>
-      var dstPos = dst.layout.base
-      var k      = 0
-      while k < c.length do
-        dstPos += c(k) * dst.layout.strideOf(others(k))
-        k += 1
-      buf.clear()
-      Piece.of(src, memory, rowDim, Coords(others, c), 0L, rowLen, buf)
-      copyPieces(buf, dst.segment, dstPos, dst.layout.strideOf(rowDim), elem)
+  /** Coordinates along `dims` (in that order) from several arrays, concatenated. */
+  private def coordsOf(dims: IArray[Dim], parts: Array[Long]*): Coords =
+    Coords(dims, parts.flatten.toArray)
+
+  /** Copies every element described by `src` into `dst`, which has the same shape. */
+  def copyView(src: ViewTree, memory: Memory, dst: View): Job =
+    val rows      = new Rows(dst.layout.shape)
+    val elem      = dst.elemType.byteSize.toLong
+    val otherStr  = rows.others.map(dst.layout.strideOf)
+    val rowStride = dst.layout.strideOf(rows.rowDim)
+    val buf       = ArrayBuffer.empty[Piece]
+    Job(rows.count, rows.rowLen) { (from, until) =>
+      forEachRow(rows.sizes, from, until) { c =>
+        var dstPos = dst.layout.base
+        var k      = 0
+        while k < c.length do
+          dstPos += c(k) * otherStr(k)
+          k += 1
+        buf.clear()
+        Piece.of(src, memory, rows.rowDim, Coords(rows.others, c), 0L, rows.rowLen, buf)
+        copyPieces(buf, dst.segment, dstPos, rowStride, elem)
+      }
     }
 
   /** `dst` = `src` reduced with `op` along `dims`.
     *
-    * `dst` is treated as a view over `src`'s whole shape, with stride 0 along every reduced
-    * dimension, so every source row has a destination row and the reduced dimensions collapse
-    * onto it. Source rows are visited in layout order: a row whose reduced coordinates are all
-    * 0 is copied into place, and every later row is combined into it. When the row dimension
-    * is itself reduced, the row's elements are combined into one destination element in
-    * order. Either way, each result element is a left fold of its inputs in layout order.
+    * The job walks the *output* row by row. Each output element combines its inputs as a left
+    * fold in layout order (the lowest reduced dimension fastest):
+    *
+    *  - When the source's row dimension is kept, it is also the output's. For each output
+    *    row, the matching source row of every combination of reduced coordinates is combined
+    *    into it in turn (the first is copied), so the output row stays in cache.
+    *  - When the source's row dimension is reduced, each output element folds the source rows
+    *    of every combination of the other reduced coordinates in turn, element by element.
     *
     * Precondition: `dst` is newly allocated, with `src`'s shape less `dims`.
     */
-  def reduce(src: ViewTree, memory: Expr[?] => MemorySegment, dst: HostTensor[?], dims: Set[Dim], op: Reduction): Unit =
-    val in     = src.shape
-    val kind   = dst.elemType.kind
-    val elem   = kind.byteSize.toLong
-    val rowDim = rowDimOf(in)
-    val rowLen = in(rowDim)
-    val others = in.support.filterNot(_ == rowDim)
-    def dstStride(d: Dim): Long = if dims.contains(d) || !dst.shape.support.contains(d) then 0L else dst.layout.stride(d)
-    val rowStride = dstStride(rowDim)
-    val otherStr  = others.map(dstStride)
-    val otherRed  = others.map(dims.contains)
-    val seg       = dst.segment
-    val buf       = ArrayBuffer.empty[Piece]
-    forEachCoords(Array.fill(others.length)(0L), Array.tabulate(others.length)(k => in(others(k)))) { c =>
-      var dstPos = 0L
-      var first  = true
-      var k      = 0
-      while k < c.length do
-        dstPos += c(k) * otherStr(k)
-        if otherRed(k) && c(k) != 0L then first = false
-        k += 1
-      buf.clear()
-      Piece.of(src, memory, rowDim, Coords(others, c), 0L, rowLen, buf)
-      var offset = 0L // elements of the row done so far
-      buf.foreach { p =>
-        var pos    = p.pos
-        var length = p.length
-        if first && rowStride == 0L && offset == 0L then
-          // the row folds into one element: its first element starts the fold
-          copyRow(p.segment, pos, 0L, seg, dstPos, 0L, 1L, elem)
-          pos += p.stride
-          length -= 1
-          offset += 1
-        if length > 0 then
-          val at = dstPos + offset * rowStride
-          if first && rowStride != 0L then copyRow(p.segment, pos, p.stride, seg, at, rowStride, length, elem)
-          else ReduceLoops.combine(kind, op, p.segment, pos, p.stride, seg, at, rowStride, length)
-          offset += length
+  def reduce(src: ViewTree, memory: Memory, dst: HostTensor[?], dims: Set[Dim], op: Reduction): Job =
+    val in      = src.shape
+    val kind    = dst.elemType.kind
+    val elem    = kind.byteSize.toLong
+    val inRow   = rowDimOf(in)
+    val out     = new Rows(dst.shape)
+    val outStr  = out.others.map(dst.layout.stride)
+    val reduced = in.support.filter(d => dims.contains(d) && d != inRow) // in layout order
+    val redSize = Array.tabulate(reduced.length)(k => in(reduced(k)))
+    val buf     = ArrayBuffer.empty[Piece]
+    val seg     = dst.segment
+
+    if !dims.contains(inRow) then
+      // the row dimension is kept: out.rowDim == inRow, and out's rows are dense (stride 1)
+      val dimsIn = out.others ++ reduced
+      Job(out.count, out.rowLen * redSize.product) { (from, until) =>
+        forEachRow(out.sizes, from, until) { c =>
+          var dstPos = 0L
+          var k      = 0
+          while k < c.length do
+            dstPos += c(k) * outStr(k)
+            k += 1
+          forEachCombination(redSize) { (r, first) =>
+            buf.clear()
+            Piece.of(src, memory, inRow, coordsOf(dimsIn, c, r), 0L, out.rowLen, buf)
+            var offset = 0L
+            buf.foreach { p =>
+              if first then copyRow(p.segment, p.pos, p.stride, seg, dstPos + offset, 1L, p.length, elem)
+              else ReduceLoops.combine(kind, op, p.segment, p.pos, p.stride, seg, dstPos + offset, 1L, p.length)
+              offset += p.length
+            }
+          }
+        }
       }
-    }
+    else
+      // the row dimension is reduced: each output element folds whole source rows
+      val inRowLen = in(inRow)
+      val outRowStr = if dst.shape.support.isEmpty then 0L else dst.layout.stride(out.rowDim)
+      val outRowIn  = !dims.contains(out.rowDim) && out.rowDim != inRow // the output's row dim, if real
+      val dimsIn    = if outRowIn then (out.others :+ out.rowDim) ++ reduced else out.others ++ reduced
+      Job(out.count, out.rowLen * inRowLen * redSize.product) { (from, until) =>
+        forEachRow(out.sizes, from, until) { c =>
+          var rowPos = 0L
+          var k      = 0
+          while k < c.length do
+            rowPos += c(k) * outStr(k)
+            k += 1
+          var x = 0L
+          while x < out.rowLen do
+            val dstPos = rowPos + x * outRowStr
+            val xs     = if outRowIn then Array(x) else Array.emptyLongArray
+            forEachCombination(redSize) { (r, first) =>
+              buf.clear()
+              Piece.of(src, memory, inRow, coordsOf(dimsIn, c, xs, r), 0L, inRowLen, buf)
+              var started = !first
+              buf.foreach { p =>
+                var pos    = p.pos
+                var length = p.length
+                if !started then
+                  // the fold's first element
+                  copyRow(p.segment, pos, 0L, seg, dstPos, 0L, 1L, elem)
+                  pos += p.stride
+                  length -= 1
+                  started = true
+                if length > 0 then ReduceLoops.combine(kind, op, p.segment, pos, p.stride, seg, dstPos, 0L, length)
+              }
+            }
+            x += 1
+        }
+      }
 
   /** `dst` = each element of `src`, of element type `from`, converted by `convert`.
     *
     * Precondition: `dst` is newly allocated, with `src`'s shape.
     */
-  def cast(src: ViewTree, memory: Expr[?] => MemorySegment, from: ElemType[?], dst: HostTensor[?], convert: Any => Any): Unit =
-    val shape   = dst.shape
+  def cast(src: ViewTree, memory: Memory, from: ElemType[?], dst: HostTensor[?], convert: Any => Any): Job =
+    val rows    = new Rows(dst.shape)
     val to      = dst.elemType
     val inElem  = from.byteSize.toLong
     val outElem = to.byteSize.toLong
-    val rowDim  = rowDimOf(shape)
-    val rowLen  = shape(rowDim)
-    val others  = shape.support.filterNot(_ == rowDim)
-    val rowStr  = if shape.support.isEmpty then 0L else dst.layout.stride(rowDim)
+    val rowStr  = if dst.shape.support.isEmpty then 0L else dst.layout.stride(rows.rowDim)
+    val otherStr = rows.others.map(dst.layout.stride)
     val buf     = ArrayBuffer.empty[Piece]
-    forEachCoords(Array.fill(others.length)(0L), Array.tabulate(others.length)(k => shape(others(k)))) { c =>
-      var dstPos = 0L
-      var k      = 0
-      while k < c.length do
-        dstPos += c(k) * dst.layout.stride(others(k))
-        k += 1
-      buf.clear()
-      Piece.of(src, memory, rowDim, Coords(others, c), 0L, rowLen, buf)
-      buf.foreach { p =>
-        var x = 0L
-        while x < p.length do
-          val v = from.read(p.segment, (p.pos + x * p.stride) * inElem)
-          to.write(dst.segment, dstPos * outElem, convert(v).asInstanceOf[to.Host])
-          dstPos += rowStr
-          x += 1
+    Job(rows.count, rows.rowLen) { (from0, until) =>
+      forEachRow(rows.sizes, from0, until) { c =>
+        var dstPos = 0L
+        var k      = 0
+        while k < c.length do
+          dstPos += c(k) * otherStr(k)
+          k += 1
+        buf.clear()
+        Piece.of(src, memory, rows.rowDim, Coords(rows.others, c), 0L, rows.rowLen, buf)
+        buf.foreach { p =>
+          var x = 0L
+          while x < p.length do
+            val v = from.read(p.segment, (p.pos + x * p.stride) * inElem)
+            to.write(dst.segment, dstPos * outElem, convert(v).asInstanceOf[to.Host])
+            dstPos += rowStr
+            x += 1
+        }
       }
     }
 
@@ -189,8 +249,7 @@ private[tensoralg] object CpuKernels:
     *
     * The table is one row along `tableDim`, so its pieces are found once; an index is located
     * by binary search over where the pieces start (directly, for the usual single piece).
-    * Indices are read from memory as primitive integers, and each element is copied byte for
-    * byte, so values are never boxed.
+    * Indices and elements are read and written as primitives (see [[GatherLoops]]).
     *
     * Precondition: `dst` is newly allocated, with the indices' shape and the table's element
     * type.
@@ -200,67 +259,32 @@ private[tensoralg] object CpuKernels:
       tableDim: Option[Dim],
       indices: ViewTree,
       indexKind: ElemKind,
-      memory: Expr[?] => MemorySegment,
+      memory: Memory,
       dst: HostTensor[?],
       outOfBounds: OutOfBounds[Any]
-  ): Unit =
-    val et   = dst.elemType
-    val elem = et.byteSize.toLong
-    val tDim = tableDim.getOrElse(_X)
-    val n    = table.shape(tDim)
-
+  ): Job =
+    val tDim        = tableDim.getOrElse(_X)
     val tablePieces = ArrayBuffer.empty[Piece]
-    Piece.of(table, memory, tDim, Coords.empty, 0L, n, tablePieces)
-    val starts = tablePieces.scanLeft(0L)(_ + _.length).toArray // starts(k) = first index of piece k
-
-    // the fill value's bytes, written once (into a long[], so aligned for any element type)
-    val fillSeg = MemorySegment.ofArray(new Array[Long](1))
-    outOfBounds match
-      case OutOfBounds.Fill(v) => et.write(fillSeg, 0L, v.asInstanceOf[et.Host])
-      case OutOfBounds.Clamp   => ()
-    val clamp = outOfBounds == OutOfBounds.Clamp
-
-    def readIndex(seg: MemorySegment, pos: Long): Long = indexKind match
-      case ElemKind.U8  => (seg.get(ValueLayout.JAVA_BYTE, pos) & 0xff).toLong
-      case ElemKind.I32 => seg.get(ValueLayout.JAVA_INT, pos * 4L).toLong
-      case _            => seg.get(ValueLayout.JAVA_LONG, pos * 8L)
-
-    def copyEntry(k: Long, dstPos: Long): Unit =
-      var p = 0
-      if tablePieces.length > 1 then
-        // the last piece starting at or before k
-        var lo = 0
-        var hi = tablePieces.length - 1
-        while lo < hi do
-          val mid = (lo + hi + 1) >>> 1
-          if starts(mid) <= k then lo = mid else hi = mid - 1
-        p = lo
-      val piece = tablePieces(p)
-      MemorySegment.copy(piece.segment, (piece.pos + (k - starts(p)) * piece.stride) * elem, dst.segment, dstPos * elem, elem)
-
-    val shape  = dst.shape
-    val rowDim = rowDimOf(shape)
-    val rowLen = shape(rowDim)
-    val others = shape.support.filterNot(_ == rowDim)
-    val rowStr = if shape.support.isEmpty then 0L else dst.layout.stride(rowDim)
+    Piece.of(table, memory, tDim, Coords.empty, 0L, table.shape(tDim), tablePieces)
+    val lookup = new TableLookup(tablePieces, table.shape(tDim), outOfBounds)
+    val kind   = dst.elemType.kind
+    val rows   = new Rows(dst.shape)
+    val rowStr = if dst.shape.support.isEmpty then 0L else dst.layout.stride(rows.rowDim)
+    val otherStr = rows.others.map(dst.layout.stride)
     val buf    = ArrayBuffer.empty[Piece]
-    forEachCoords(Array.fill(others.length)(0L), Array.tabulate(others.length)(k => shape(others(k)))) { c =>
-      var dstPos = 0L
-      var k      = 0
-      while k < c.length do
-        dstPos += c(k) * dst.layout.stride(others(k))
-        k += 1
-      buf.clear()
-      Piece.of(indices, memory, rowDim, Coords(others, c), 0L, rowLen, buf)
-      buf.foreach { p =>
-        var x = 0L
-        while x < p.length do
-          val i = readIndex(p.segment, p.pos + x * p.stride)
-          if i >= 0L && i < n then copyEntry(i, dstPos)
-          else if clamp then copyEntry(if i < 0L then 0L else n - 1, dstPos)
-          else MemorySegment.copy(fillSeg, 0L, dst.segment, dstPos * elem, elem)
-          dstPos += rowStr
-          x += 1
+    Job(rows.count, rows.rowLen) { (from, until) =>
+      forEachRow(rows.sizes, from, until) { c =>
+        var dstPos = 0L
+        var k      = 0
+        while k < c.length do
+          dstPos += c(k) * otherStr(k)
+          k += 1
+        buf.clear()
+        Piece.of(indices, memory, rows.rowDim, Coords(rows.others, c), 0L, rows.rowLen, buf)
+        buf.foreach { p =>
+          GatherLoops.run(kind, indexKind, lookup, p.segment, p.pos, p.stride, dst.segment, dstPos, rowStr, p.length)
+          dstPos += p.length * rowStr
+        }
       }
     }
 
@@ -360,3 +384,87 @@ private object ReduceLoops:
       i += 1
 
 end ReduceLoops
+
+/** A kernel's work, ready to run: `rows` output rows, computed in any order of ranges by
+  * `run(from, until)`, each range of whole rows. `elementsPerRow` (the source elements read
+  * per output row) lets the executor size chunks of roughly equal work. */
+private[tensoralg] final class Job(val rows: Long, val elementsPerRow: Long)(body: (Long, Long) => Unit):
+  def run(from: Long, until: Long): Unit = body(from, until)
+
+/** A gather's table: its pieces, where each starts, its size, and the out-of-bounds policy. */
+private final class TableLookup(pieces: ArrayBuffer[Piece], val size: Long, outOfBounds: OutOfBounds[Any]):
+  val segments: Array[MemorySegment] = pieces.map(_.segment).toArray
+  val positions: Array[Long]         = pieces.map(_.pos).toArray
+  val strides: Array[Long]           = pieces.map(_.stride).toArray
+  val starts: Array[Long]            = pieces.scanLeft(0L)(_ + _.length).toArray // starts(k) = first index of piece k
+  val clamp: Boolean                 = outOfBounds == OutOfBounds.Clamp
+  /** The fill value, for an index outside the table when not clamping. */
+  val fill: Any = outOfBounds match
+    case OutOfBounds.Fill(v) => v
+    case OutOfBounds.Clamp   => null
+
+  /** The index `k` (in range) as a position, counted in elements, in `segments(piece(k))`. */
+  inline def piece(k: Long): Int =
+    if segments.length == 1 then 0
+    else
+      var lo = 0
+      var hi = segments.length - 1
+      while lo < hi do
+        val mid = (lo + hi + 1) >>> 1
+        if starts(mid) <= k then lo = mid else hi = mid - 1
+      lo
+
+  /** The index actually looked up for `i`: `i` itself, clamped, or -1 for the fill value. */
+  inline def resolve(i: Long): Long =
+    if i >= 0L && i < size then i
+    else if clamp then (if i < 0L then 0L else size - 1)
+    else -1L
+
+/** The element-wise loops of [[CpuKernels.gather]], one per table element kind, on primitive
+  * values. Positions and strides are counted in elements. */
+private object GatherLoops:
+  import java.lang.foreign.ValueLayout.{JAVA_BYTE, JAVA_DOUBLE, JAVA_FLOAT, JAVA_INT, JAVA_LONG}
+
+  def run(
+      kind: ElemKind, indexKind: ElemKind, t: TableLookup,
+      idx: MemorySegment, ip: Long, is: Long,
+      dst: MemorySegment, dp: Long, ds: Long,
+      n: Long
+  ): Unit =
+    kind match
+      case ElemKind.U8 =>
+        val fill = if t.clamp then 0.toByte else t.fill.asInstanceOf[Int].toByte
+        loop(indexKind, t, idx, ip, is, n, fill)((s, k) => s.get(JAVA_BYTE, k))((x, v) => dst.set(JAVA_BYTE, dp + x * ds, v))
+      case ElemKind.I32 =>
+        val fill = if t.clamp then 0 else t.fill.asInstanceOf[Int]
+        loop(indexKind, t, idx, ip, is, n, fill)((s, k) => s.get(JAVA_INT, k * 4L))((x, v) => dst.set(JAVA_INT, (dp + x * ds) * 4L, v))
+      case ElemKind.I64 =>
+        val fill = if t.clamp then 0L else t.fill.asInstanceOf[Long]
+        loop(indexKind, t, idx, ip, is, n, fill)((s, k) => s.get(JAVA_LONG, k * 8L))((x, v) => dst.set(JAVA_LONG, (dp + x * ds) * 8L, v))
+      case ElemKind.F32 =>
+        val fill = if t.clamp then 0f else t.fill.asInstanceOf[Float]
+        loop(indexKind, t, idx, ip, is, n, fill)((s, k) => s.get(JAVA_FLOAT, k * 4L))((x, v) => dst.set(JAVA_FLOAT, (dp + x * ds) * 4L, v))
+      case ElemKind.F64 =>
+        val fill = if t.clamp then 0.0 else t.fill.asInstanceOf[Double]
+        loop(indexKind, t, idx, ip, is, n, fill)((s, k) => s.get(JAVA_DOUBLE, k * 8L))((x, v) => dst.set(JAVA_DOUBLE, (dp + x * ds) * 8L, v))
+
+  private inline def readIndex(indexKind: ElemKind, s: MemorySegment, pos: Long): Long = indexKind match
+    case ElemKind.U8  => (s.get(JAVA_BYTE, pos) & 0xff).toLong
+    case ElemKind.I32 => s.get(JAVA_INT, pos * 4L).toLong
+    case _            => s.get(JAVA_LONG, pos * 8L)
+
+  /** For each `x < n`: the index at `ip + x·is`, looked up in the table (or `fill`), written
+    * by `set(x, value)`. `get(segment, position)` reads one table element. */
+  private inline def loop[A](indexKind: ElemKind, t: TableLookup, idx: MemorySegment, ip: Long, is: Long, n: Long, fill: A)(
+      inline get: (MemorySegment, Long) => A
+  )(inline set: (Long, A) => Unit): Unit =
+    var x = 0L
+    while x < n do
+      val k = t.resolve(readIndex(indexKind, idx, ip + x * is))
+      if k < 0L then set(x, fill)
+      else
+        val p = t.piece(k)
+        set(x, get(t.segments(p), t.positions(p) + (k - t.starts(p)) * t.strides(p)))
+      x += 1
+
+end GatherLoops

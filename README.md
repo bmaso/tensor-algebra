@@ -328,7 +328,8 @@ tensors.
 ### Compiling
 
 Executors are acquired as `Resource`s, so that executors holding devices or caches are used
-the same way. Compiling binds the program's size variables, by `Size` object, using a
+the same way. The CPU executor needs an `Async` effect, such as `IO`:
+`CpuExecutor.resource[IO]`. Compiling binds the program's size variables, by `Size` object, using a
 `Sizing`:
 
 ```scala
@@ -386,8 +387,12 @@ output.
 `run` and `runInto` raise a `RunException` if a tensor has the wrong shape, has already been
 released, or (for `runInto`) is used both as an input and an output, or as two outputs.
 
-A compiled program holds no mutable state, so it can be run concurrently. Each node is
-evaluated as a separate step, so cancellation takes effect between nodes.
+A compiled program holds no mutable state, so it can be run concurrently.
+
+The CPU executor computes each node in chunks of about a million source elements, and yields
+to other work (`cede`) between chunks. A long run on a large grid therefore shares the
+cats-effect compute pool with the rest of your program instead of holding a thread for
+seconds, and cancelling a run takes effect within a chunk, not at the end of a node.
 
 ### Views: index-only operations cost no memory
 
@@ -770,7 +775,9 @@ Options: `--size N` (or `--width` and `--height`), `--generations`, `--every`, `
 `--density` (the share of live cells at the start) and `--out` (the snapshot directory,
 `snapshots` by default). The run prints the program's `explain`, which for a 10,000 × 10,000
 grid reports about 191 MiB of intermediate tensors per generation: the codes and the
-result. The eight translations and the join are views of the grid.
+result. The eight translations and the join are views of the grid, and the sum combines all
+17 parts of each row while that row is in the CPU's cache, so each generation reads the grid
+roughly once.
 
 ## Building
 

@@ -1,9 +1,9 @@
 package bmaso.tensoralg
 
-import cats.effect.{Resource, Sync}
+import cats.effect.{Async, Resource}
 import cats.syntax.all.*
 
-import java.lang.foreign.MemorySegment
+import java.lang.foreign.{Arena, MemorySegment}
 import java.util.Locale
 
 /** The reference executor: runs programs on the CPU, in dependency order, into host tensors.
@@ -14,16 +14,26 @@ import java.util.Locale
   * contiguous data) are views of other nodes' tensors, costing no memory and no copying.
   * Whether such a node is a view or is materialized into its own tensor is decided by a
   * [[StoragePolicy]].
+  *
+  * Each node with its own tensor is computed in chunks of about [[ChunkElements]] source
+  * elements, with a `cede` between chunks: a long run shares the compute pool with other work,
+  * and can be cancelled between chunks.
   */
 object CpuExecutor:
 
+  /** About how many source elements a kernel reads between yields to other work. */
+  val ChunkElements: Long = 1L << 20
+
   /** A CPU executor. It holds no resources yet, but is acquired like any executor. */
-  def resource[F[_]](using Sync[F]): Resource[F, Executor[F]] =
+  def resource[F[_]: Async]: Resource[F, Executor[F]] =
     resourceWith[F](StoragePolicy.viewWherePossible)
 
-  /** A CPU executor with a particular storage policy, for tests. */
-  private[tensoralg] def resourceWith[F[_]](policy: StoragePolicy)(using Sync[F]): Resource[F, Executor[F]] =
-    Resource.pure(new CpuExecutor[F](policy))
+  /** A CPU executor with a particular storage policy and chunk size, for tests. */
+  private[tensoralg] def resourceWith[F[_]: Async](
+      policy: StoragePolicy,
+      chunkElements: Long = ChunkElements
+  ): Resource[F, Executor[F]] =
+    Resource.pure(new CpuExecutor[F](policy, chunkElements))
 
   /** How each node is stored, decided in dependency order from the concrete shapes. */
   private def plan(
@@ -72,7 +82,7 @@ object CpuExecutor:
 end CpuExecutor
 
 
-private final class CpuExecutor[F[_]](policy: StoragePolicy)(using S: Sync[F]) extends Executor[F]:
+private final class CpuExecutor[F[_]](policy: StoragePolicy, chunkElements: Long)(using S: Async[F]) extends Executor[F]:
 
   def compile[I, O](program: Program[I, O], sizing: Sizing): F[Compiled[F, I, O]] =
     S.delay {
@@ -92,7 +102,7 @@ private final class CpuExecutor[F[_]](policy: StoragePolicy)(using S: Sync[F]) e
       program.nodes.foreach { e =>
         e.checkSizes(shapes).foreach(message => throw new CompileException(message))
       }
-      new CpuCompiled[F, I, O](program, sizing, shapes, CpuExecutor.plan(program, shapes, policy))
+      new CpuCompiled[F, I, O](program, sizing, shapes, CpuExecutor.plan(program, shapes, policy), chunkElements)
     }
 
 end CpuExecutor
@@ -102,11 +112,23 @@ private final class CpuCompiled[F[_], I, O](
     val program: Program[I, O],
     val sizing: Sizing,
     shapes: Map[Expr[?], Shape],
-    placements: Map[Expr[?], Placement]
-)(using S: Sync[F])
+    placements: Map[Expr[?], Placement],
+    chunkElements: Long
+)(using S: Async[F])
     extends Compiled[F, I, O]:
 
-  private type Env = Map[Expr[?], HostTensor[?]]
+  private type Env   = Map[Expr[?], HostTensor[?]]
+  private type Fills = Map[FillValue, MemorySegment]
+
+  /** Every fill value the program's views read, each once. */
+  private val fillValues: List[FillValue] =
+    program.nodes.toList.flatMap { e =>
+      val p = placements(e)
+      val materialized = p.storage match
+        case Storage.Materialized(view) => ViewTree.fills(view)
+        case _                          => Nil
+      ViewTree.fills(p.tree) ++ materialized
+    }.distinct
 
   def shapeOf(e: Expr[?]): Shape =
     shapes.getOrElse(e, throw new IllegalArgumentException(s"$e is not a node of program ${program.name}"))
@@ -133,11 +155,14 @@ private final class CpuCompiled[F[_], I, O](
     S.defer {
       val ins = program.inputPorts.tensors(inputs)
       validate(ins, outs)
-      evaluate(program.inputs.zip(ins).toMap).use { tensors =>
-        S.delay {
-          program.outputs.zip(outs).foreach { case ((_, e), out) =>
-            CpuKernels.copyView(placements(e).tree, memoryOf(tensors), View.of(out))
-          }
+      val evaluated =
+        for
+          fills   <- fillMemory
+          tensors <- evaluate(program.inputs.zip(ins).toMap, fills)
+        yield (fills, tensors)
+      evaluated.use { (fills, tensors) =>
+        program.outputs.zip(outs).traverse_ { case ((_, e), out) =>
+          runJob(S.delay(CpuKernels.copyView(placements(e).tree, memoryOf(tensors, fills), View.of(out))))
         }
       }
     }
@@ -165,23 +190,53 @@ private final class CpuCompiled[F[_], I, O](
       case Nil => ()
     }
 
-  /** Each root node's memory, from the tensors evaluated so far. */
-  private def memoryOf(tensors: Env): Expr[?] => MemorySegment = root => tensors(root).segment
+  /** The memory of the tensors evaluated so far, and of the run's fill values. */
+  private def memoryOf(tensors: Env, fills: Fills): Memory = new Memory:
+    def apply(root: Expr[?]): MemorySegment = tensors(root).segment
+    def fill(f: FillValue): MemorySegment   = fills(f)
 
-  /** Evaluates every node with its own tensor, in dependency order, one node per step, so
-    * that cancellation can take effect between nodes. Nodes that are views need no work.
-    * Tensors allocated here are released with the resource. */
-  private def evaluate(inputs: Env): Resource[F, Env] =
+  /** The run's fill values, each stored once in native memory (in its own 8-byte slot, so
+    * aligned for any element type), released with the run. */
+  private def fillMemory: Resource[F, Fills] =
+    if fillValues.isEmpty then Resource.pure(Map.empty)
+    else
+      Resource.make(S.delay(Arena.ofShared()))(a => S.delay(a.close())).evalMap { arena =>
+        S.delay {
+          val block = arena.allocate(8L * fillValues.size, 8L)
+          fillValues.zipWithIndex.map { (f, k) =>
+            val slot = block.asSlice(8L * k, 8L)
+            f.elemType.write(slot, 0L, f.value.asInstanceOf[f.elemType.Host])
+            f -> slot
+          }.toMap
+        }
+      }
+
+  /** Runs `job` in chunks of whole rows, each about `chunkElements` source elements, yielding
+    * between chunks so that other work gets a turn and cancellation can take effect. */
+  private def runJob(makeJob: F[Job]): F[Unit] =
+    makeJob.flatMap { job =>
+      val perChunk = math.max(1L, chunkElements / math.max(1L, job.elementsPerRow))
+      def loop(from: Long): F[Unit] =
+        if from >= job.rows then S.unit
+        else
+          val until = math.min(job.rows, from + perChunk)
+          S.delay(job.run(from, until)) *> S.cede *> loop(until)
+      loop(0L)
+    }
+
+  /** Evaluates every node with its own tensor, in dependency order. Nodes that are views
+    * need no work. Tensors allocated here are released with the resource. */
+  private def evaluate(inputs: Env, fills: Fills): Resource[F, Env] =
     program.nodes.toList.foldLeft(Resource.pure[F, Env](Map.empty)) { (acc, node) =>
       placements(node).storage match
         case Storage.Viewed => acc
-        case _ => acc.flatMap(tensors => evaluateNode(node, inputs, tensors).map(t => tensors + (node -> t)))
+        case _ => acc.flatMap(tensors => evaluateNode(node, inputs, tensors, fills).map(t => tensors + (node -> t)))
     }
 
   /** The tensor (the caller's, for an input) of a node with its own storage. */
-  private def evaluateNode(node: Expr[?], inputs: Env, tensors: Env): Resource[F, HostTensor[?]] =
+  private def evaluateNode(node: Expr[?], inputs: Env, tensors: Env, fills: Fills): Resource[F, HostTensor[?]] =
     def treeOf(e: Expr[?]): ViewTree = placements(e).tree
-    val memory = memoryOf(tensors)
+    val memory = memoryOf(tensors, fills)
     placements(node).storage match
       case Storage.Materialized(view) =>
         computed(node)(dst => CpuKernels.copyView(view, memory, View.of(dst)))
@@ -206,9 +261,9 @@ private final class CpuCompiled[F[_], I, O](
           case _: Translate[?] | _: Slice[?] | _: Broadcast[?] | _: Pivot[?] | _: Join[?] =>
             throw new IllegalStateException(s"$node is always a view or materialized")
 
-  /** A new tensor for `node`, filled by `kernel`. */
-  private def computed(node: Expr[?])(kernel: HostTensor[?] => Unit): Resource[F, HostTensor[?]] =
-    allocateFor(node).evalTap(dst => S.delay(kernel(dst)))
+  /** A new tensor for `node`, filled by the job `kernel` makes. */
+  private def computed(node: Expr[?])(kernel: HostTensor[?] => Job): Resource[F, HostTensor[?]] =
+    allocateFor(node).evalTap(dst => runJob(S.delay(kernel(dst))))
 
   private def constTensor[E](c: Const[E]): Resource[F, HostTensor[?]] =
     HostTensor.fromConst[F, E](c)

@@ -67,6 +67,27 @@ class GatherSpec extends CatsEffectSuite:
   test("a u8 index of 255 into a short table"):
     lookup[I64, U8](v(3), Array(1L, 2L, 3L), v(2), Array(255, 2), OutOfBounds.Fill(-1L)).map(assertEquals(_, List(-1L, 3L)))
 
+  test("every table element type, with both policies"):
+    val ix = Array(2, -1, 0, 5)
+    lookup[U8, I32](v(3), Array(7, 8, 255), v(4), ix).map(assertEquals(_, List(255, 0, 7, 0))) *>
+      lookup[U8, I32](v(3), Array(7, 8, 255), v(4), ix, OutOfBounds.Clamp).map(assertEquals(_, List(255, 7, 7, 255))) *>
+      lookup[I32, I32](v(3), Array(-7, 8, Int.MaxValue), v(4), ix, OutOfBounds.Fill(-1))
+        .map(assertEquals(_, List(Int.MaxValue, -1, -7, -1))) *>
+      lookup[I32, I32](v(3), Array(-7, 8, Int.MaxValue), v(4), ix, OutOfBounds.Clamp)
+        .map(assertEquals(_, List(Int.MaxValue, -7, -7, Int.MaxValue))) *>
+      lookup[I64, I32](v(3), Array(Long.MinValue, 8L, 9L), v(4), ix, OutOfBounds.Fill(42L))
+        .map(assertEquals(_, List(9L, 42L, Long.MinValue, 42L))) *>
+      lookup[I64, I32](v(3), Array(Long.MinValue, 8L, 9L), v(4), ix, OutOfBounds.Clamp)
+        .map(assertEquals(_, List(9L, Long.MinValue, Long.MinValue, 9L))) *>
+      lookup[F32, I32](v(3), Array(0.5f, -1.5f, 2.5f), v(4), ix, OutOfBounds.Fill(-0.25f))
+        .map(assertEquals(_, List(2.5f, -0.25f, 0.5f, -0.25f))) *>
+      lookup[F32, I32](v(3), Array(0.5f, -1.5f, 2.5f), v(4), ix, OutOfBounds.Clamp)
+        .map(assertEquals(_, List(2.5f, 0.5f, 0.5f, 2.5f))) *>
+      lookup[F64, I32](v(3), Array(0.5, -1.5, 2.5), v(4), ix)
+        .map(assertEquals(_, List(2.5, 0.0, 0.5, 0.0))) *>
+      lookup[F64, I32](v(3), Array(0.5, -1.5, 2.5), v(4), ix, OutOfBounds.Clamp)
+        .map(assertEquals(_, List(2.5, 0.5, 0.5, 2.5)))
+
   // --- size variables ------------------------------------------------------------------------
 
   test("a table whose size is a size variable, compiled at two sizes"):

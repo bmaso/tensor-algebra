@@ -116,18 +116,22 @@ private[tensoralg] final case class Strided(root: Expr[?], layout: ViewShape) ex
 private[tensoralg] final case class Joined(dim: Dim, shape: Shape, parts: List[(Long, ViewTree)]) extends ViewTree:
   def roots: List[Expr[?]] = parts.flatMap(_._2.roots).distinct
 
-/** One element value, stored once, so that a run of any length of it is a piece with stride
-  * 0. Held in a heap `long[]`, so aligned for every element type, and never released. */
-private[tensoralg] final class FillValue private (val segment: MemorySegment):
-  override def toString: String = "FillValue"
+/** A fill value of a view: `value`, a valid host value of `elemType`.
+  *
+  * It holds no memory itself. Each run stores every fill value of the program once, in native
+  * memory (see [[Memory.fill]]), so that a run of fill of any length is a piece with stride 0
+  * over that one element. Fill values are compared by identity. */
+private[tensoralg] final class FillValue private (val elemType: ElemType[?], val value: Any):
+  override def toString: String = s"FillValue($value)"
 
 private[tensoralg] object FillValue:
+  def of(et: ElemType[?], value: Any): FillValue = new FillValue(et, value)
 
-  /** `value`, a valid host value of `et`. */
-  def of(et: ElemType[?], value: Any): FillValue =
-    val seg = MemorySegment.ofArray(new Array[Long](1))
-    et.write(seg, 0L, value.asInstanceOf[et.Host])
-    new FillValue(seg)
+/** Where a running program's elements are: each root node's tensor, and each fill value's one
+  * stored element. Both are native memory, so the kernels' loops see one kind of segment. */
+private[tensoralg] trait Memory:
+  def apply(root: Expr[?]): MemorySegment
+  def fill(f: FillValue): MemorySegment
 
 /** `inner` placed at `offset` within `shape`, with `fill` everywhere else: element `i` is
   * `inner(i - offset)` where `0 <= i(d) - offset(d) < inner.shape(d)` along every dimension.
@@ -261,6 +265,14 @@ private[tensoralg] object ViewTree:
     }
     Joined(d, shape, parts)
 
+  /** Every fill value `t` reads, possibly with repeats. */
+  def fills(t: ViewTree): List[FillValue] = t match
+    case Strided(_, _)          => Nil
+    case Joined(_, _, parts)    => parts.flatMap(p => fills(p._2))
+    case Masked(inner, _, _, f) => f :: fills(inner)
+    case Tiled(inner, _, _)     => fills(inner)
+    case Filled(_, f)           => List(f)
+
   /** `t` (of `shape`) translated by `offset`, with `fill` for elements shifted in. An offset
     * at least as large as the size along some dimension leaves nothing of `t`. */
   def translate(t: ViewTree, shape: Shape, offset: Offset, fill: FillValue): ViewTree =
@@ -325,7 +337,7 @@ private[tensoralg] object Piece:
     * memory. */
   def of(
       tree: ViewTree,
-      memory: Expr[?] => java.lang.foreign.MemorySegment,
+      memory: Memory,
       rowDim: Dim,
       coords: Coords,
       x0: Long,
@@ -357,7 +369,7 @@ private[tensoralg] object Piece:
           if lo < hi then of(part, memory, rowDim, coords, lo - start, hi - lo, out)
         }
 
-      case Filled(_, fill) => out += Piece(fill.segment, 0L, 0L, length)
+      case Filled(_, fill) => out += Piece(memory.fill(fill), 0L, 0L, length)
 
       case m @ Masked(inner, _, offset, fill) =>
         // the row's coordinates in inner, unless the row misses inner entirely
@@ -373,11 +385,11 @@ private[tensoralg] object Piece:
         val o  = offset(rowDim)
         val lo = math.max(x0, o)
         val hi = math.min(x0 + length, o + inner.shape(rowDim))
-        if !inside || lo >= hi then out += Piece(fill.segment, 0L, 0L, length)
+        if !inside || lo >= hi then out += Piece(memory.fill(fill), 0L, 0L, length)
         else
-          if lo > x0 then out += Piece(fill.segment, 0L, 0L, lo - x0)
+          if lo > x0 then out += Piece(memory.fill(fill), 0L, 0L, lo - x0)
           of(inner, memory, rowDim, c, lo - o, hi - lo, out)
-          if hi < x0 + length then out += Piece(fill.segment, 0L, 0L, x0 + length - hi)
+          if hi < x0 + length then out += Piece(memory.fill(fill), 0L, 0L, x0 + length - hi)
 
       case t @ Tiled(inner, _, phase) =>
         var c = coords

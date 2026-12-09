@@ -1,6 +1,7 @@
 package bmaso.tensoralg
 
-import cats.effect.SyncIO
+import cats.effect.IO
+import cats.effect.unsafe.implicits.global
 import munit.ScalaCheckSuite
 import org.scalacheck.Gen
 import org.scalacheck.Prop.forAll
@@ -61,17 +62,17 @@ object ElementaryCASpec:
   def evolve(rule: Int, start: List[Int], generations: Int): List[List[Int]] =
     val shape = Shape(_X := start.size)
     CpuExecutor
-      .resource[SyncIO]
+      .resource[IO]
       .use { executor =>
         executor.compile(generation, Sizing(W := start.size)).flatMap { c =>
-          HostTensor.fromArray[SyncIO, U8](Shape(_X := 8))(Array.tabulate(8)(k => (rule >> k) & 1)).use { table =>
-            HostTensor.fromArray[SyncIO, U8](shape)(start.toArray).use { a =>
-              HostTensor.allocate[SyncIO, U8](shape).use { b =>
-                def loop(cur: HostTensor[U8], next: HostTensor[U8], n: Int, acc: List[List[Int]]): SyncIO[List[List[Int]]] =
-                  if n == 0 then SyncIO.pure(acc.reverse)
+          HostTensor.fromArray[IO, U8](Shape(_X := 8))(Array.tabulate(8)(k => (rule >> k) & 1)).use { table =>
+            HostTensor.fromArray[IO, U8](shape)(start.toArray).use { a =>
+              HostTensor.allocate[IO, U8](shape).use { b =>
+                def loop(cur: HostTensor[U8], next: HostTensor[U8], n: Int, acc: List[List[Int]]): IO[List[List[Int]]] =
+                  if n == 0 then IO.pure(acc.reverse)
                   else
                     c.runInto((table, cur))(next) *>
-                      SyncIO(next.toArray.toList).flatMap(row => loop(next, cur, n - 1, row :: acc))
+                      IO(next.toArray.toList).flatMap(row => loop(next, cur, n - 1, row :: acc))
                 loop(a, b, generations, List(start))
               }
             }

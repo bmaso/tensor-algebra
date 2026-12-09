@@ -1,6 +1,7 @@
 package bmaso.tensoralg
 
-import cats.effect.{IO, Resource, SyncIO}
+import cats.effect.{IO, Resource}
+import cats.effect.unsafe.implicits.global
 
 /** Helpers for running a one-input program through an executor in tests.
   *
@@ -47,10 +48,10 @@ object OperationTesting:
         throw new AssertionError(s"viewed $viewed, but materialized $materialized")
       viewed
 
-  /** Like [[result]], synchronously, with input values given by a function of the index. */
+  /** Like [[result]], synchronously (for ScalaCheck properties), with input values given by a function of the index. */
   def resultSync[E](
       inShape: Shape,
-      executor: Resource[SyncIO, Executor[SyncIO]] = CpuExecutor.resource[SyncIO]
+      executor: Resource[IO, Executor[IO]] = CpuExecutor.resource[IO]
   )(using et: ElemType[E])(values: Index => et.Host)(
       op: Expr[E] => Expr[E]
   ): List[et.Host] =
@@ -59,8 +60,8 @@ object OperationTesting:
     executor
       .use { ex =>
         ex.compile(p, Sizing.empty).flatMap { c =>
-          HostTensor.tabulate[SyncIO, E](inShape)(values).use { t =>
-            c.run(t).use(out => SyncIO(out.toArray.toList))
+          HostTensor.tabulate[IO, E](inShape)(values).use { t =>
+            c.run(t).use(out => IO(out.toArray.toList))
           }
         }
       }
@@ -83,10 +84,10 @@ object OperationTesting:
       }
     }
 
-  /** Like [[resultAs]], synchronously, with input values given by a function of the index. */
+  /** Like [[resultAs]], synchronously (for ScalaCheck properties), with input values given by a function of the index. */
   def resultAsSync[A, B](
       inShape: Shape,
-      executor: Resource[SyncIO, Executor[SyncIO]] = CpuExecutor.resource[SyncIO]
+      executor: Resource[IO, Executor[IO]] = CpuExecutor.resource[IO]
   )(using ea: ElemType[A], eb: ElemType[B])(values: Index => ea.Host)(
       op: Expr[A] => Expr[B]
   ): List[eb.Host] =
@@ -95,8 +96,8 @@ object OperationTesting:
     executor
       .use { ex =>
         ex.compile(p, Sizing.empty).flatMap { c =>
-          HostTensor.tabulate[SyncIO, A](inShape)(values).use { t =>
-            c.run(t).use(out => SyncIO(out.toArray.toList))
+          HostTensor.tabulate[IO, A](inShape)(values).use { t =>
+            c.run(t).use(out => IO(out.toArray.toList))
           }
         }
       }
