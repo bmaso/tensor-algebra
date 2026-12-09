@@ -288,6 +288,86 @@ private[tensoralg] object CpuKernels:
       }
     }
 
+  /** `dst` = the elements of `table` at the positions given by `indices`, with
+    * `outOfBounds` for positions outside the table.
+    *
+    * The table is one row along `tableDim`, so its pieces are found once; an index is located
+    * by binary search over where the pieces start (directly, for the usual single piece).
+    * Indices are read from memory as primitive integers, and each element is copied byte for
+    * byte, so values are never boxed.
+    *
+    * Precondition: `dst` is newly allocated, with the indices' shape and the table's element
+    * type.
+    */
+  def gather(
+      table: ViewTree,
+      tableDim: Option[Dim],
+      indices: ViewTree,
+      indexKind: ElemKind,
+      memory: Expr[?] => MemorySegment,
+      dst: HostTensor[?],
+      outOfBounds: OutOfBounds[Any]
+  ): Unit =
+    val et   = dst.elemType
+    val elem = et.byteSize.toLong
+    val tDim = tableDim.getOrElse(_X)
+    val n    = table.shape(tDim)
+
+    val tablePieces = ArrayBuffer.empty[Piece]
+    Piece.of(table, memory, tDim, Coords.empty, 0L, n, tablePieces)
+    val starts = tablePieces.scanLeft(0L)(_ + _.length).toArray // starts(k) = first index of piece k
+
+    // the fill value's bytes, written once (into a long[], so aligned for any element type)
+    val fillSeg = MemorySegment.ofArray(new Array[Long](1))
+    outOfBounds match
+      case OutOfBounds.Fill(v) => et.write(fillSeg, 0L, v.asInstanceOf[et.Host])
+      case OutOfBounds.Clamp   => ()
+    val clamp = outOfBounds == OutOfBounds.Clamp
+
+    def readIndex(seg: MemorySegment, pos: Long): Long = indexKind match
+      case ElemKind.U8  => (seg.get(ValueLayout.JAVA_BYTE, pos) & 0xff).toLong
+      case ElemKind.I32 => seg.get(ValueLayout.JAVA_INT, pos * 4L).toLong
+      case _            => seg.get(ValueLayout.JAVA_LONG, pos * 8L)
+
+    def copyEntry(k: Long, dstPos: Long): Unit =
+      var p = 0
+      if tablePieces.length > 1 then
+        // the last piece starting at or before k
+        var lo = 0
+        var hi = tablePieces.length - 1
+        while lo < hi do
+          val mid = (lo + hi + 1) >>> 1
+          if starts(mid) <= k then lo = mid else hi = mid - 1
+        p = lo
+      val piece = tablePieces(p)
+      MemorySegment.copy(piece.segment, (piece.pos + (k - starts(p)) * piece.stride) * elem, dst.segment, dstPos * elem, elem)
+
+    val shape  = dst.shape
+    val rowDim = rowDimOf(shape)
+    val rowLen = shape(rowDim)
+    val others = shape.support.filterNot(_ == rowDim)
+    val rowStr = if shape.support.isEmpty then 0L else dst.layout.stride(rowDim)
+    val buf    = ArrayBuffer.empty[Piece]
+    forEachCoords(Array.fill(others.length)(0L), Array.tabulate(others.length)(k => shape(others(k)))) { c =>
+      var dstPos = 0L
+      var k      = 0
+      while k < c.length do
+        dstPos += c(k) * dst.layout.stride(others(k))
+        k += 1
+      buf.clear()
+      Piece.of(indices, memory, rowDim, Coords(others, c), 0L, rowLen, buf)
+      buf.foreach { p =>
+        var x = 0L
+        while x < p.length do
+          val i = readIndex(p.segment, p.pos + x * p.stride)
+          if i >= 0L && i < n then copyEntry(i, dstPos)
+          else if clamp then copyEntry(if i < 0L then 0L else n - 1, dstPos)
+          else MemorySegment.copy(fillSeg, 0L, dst.segment, dstPos * elem, elem)
+          dstPos += rowStr
+          x += 1
+      }
+    }
+
 end CpuKernels
 
 /** The element-wise loops of [[CpuKernels.reduce]], one per element kind and reduction, on

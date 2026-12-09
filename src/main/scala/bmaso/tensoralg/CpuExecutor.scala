@@ -42,6 +42,8 @@ object CpuExecutor:
         // later be fused, reading the translations' sources directly with no intermediates:
         // a job for a planner, after phase 1.
         case _: Reduce[?] | _: Cast[?] => None
+        // A gather could later be fused with whatever computes its indices.
+        case _: Gather[?] => None
         // Translate is always a new tensor. It could instead become a *masked* view -- a view
         // whose elements outside a mask read as the fill value -- so that it costs no memory,
         // at the price of every kernel reading a view handling the mask (roadmap slice 12a).
@@ -203,6 +205,12 @@ private final class CpuCompiled[F[_], I, O](
           case c: Cast[?] =>
             val convert = Cast.converter(c.input.elemType.kind, c.elemType.kind)
             computed(c)(dst => CpuKernels.cast(treeOf(c.input), memory, c.input.elemType, dst, convert))
+          case g: Gather[?] =>
+            computed(g)(dst =>
+              CpuKernels.gather(
+                treeOf(g.table), g.tableDim, treeOf(g.indices), g.indices.elemType.kind, memory, dst, g.outOfBounds
+              )
+            )
           case _: Slice[?] | _: Pivot[?] | _: Join[?] =>
             throw new IllegalStateException(s"$node is always a view or materialized")
 

@@ -440,7 +440,7 @@ tensors. Program outputs are always copied into their own tensors.
 ## Operations
 
 Operations are methods on `Expr`, each building a new node: `g.translate(…)`, `g.slice(…)`,
-`g.broadcast(…)`, `g.reshape(…)`, `g.pivot(…)`, `g.join(…)`, `g.reduce(…)(…)`, `g.cast[…]`.
+`g.broadcast(…)`, `g.reshape(…)`, `g.pivot(…)`, `g.join(…)`, `g.reduce(…)(…)`, `g.cast[…]`, `table.gather(…)`.
 Building a node checks shapes straight away, so a mistake is reported where it is written.
 Checks that depend on size variables happen when the program is compiled, and raise a
 `CompileException`.
@@ -584,6 +584,72 @@ the scalar-function language, after phase 1.
 The integer rules match how integer arithmetic already wraps, and how C and GPUs convert.
 The floating-point rules match Java's conversions and GPUs' saturating, round-towards-zero
 conversions.
+
+### `gather`
+
+`table.gather(indices)` looks up each element of `indices` in `table`. Each element of
+`indices` is a position in the table, so the result has the indices' shape and the table's
+element type: its element at `i` is `table(indices(i))`.
+
+Here the table is the squares of 0 to 4, so entry `k` is `k²`, and the indices pick entries
+3, 0, 4 and 1:
+
+```scala
+val squares = Const.fromArray[I32](Shape(_X := 5))(Array(0, 1, 4, 9, 16))
+val picks   = Const.fromArray[U8](Shape(_X := 4))(Array(3, 0, 4, 1))
+
+squares.gather(picks)   // [9, 0, 16, 1]
+```
+
+The indices can have any shape, and the result has the same one. A 3×2 matrix of positions
+gives a 3×2 matrix of squares:
+
+```scala
+val positions = Const.fromArray[U8](Shape(_X := 3, _Y := 2))(Array(0, 1, 2,
+                                                                    4, 4, 3))
+squares.gather(positions)   // [ 0,  1, 4,
+                            //  16, 16, 9]
+```
+
+Positions outside the table (negative, or 5 and above here) follow an out-of-bounds policy:
+
+```scala
+val strays = Const.fromArray[I32](Shape(_X := 4))(Array(-1, 2, 5, 9))
+
+squares.gather(strays)                         // [ 0, 4,  0,  0]   zero, the default
+squares.gather(strays, OutOfBounds.Fill(-1))   // [-1, 4, -1, -1]   a value of your choice
+squares.gather(strays, OutOfBounds.Clamp)      // [ 0, 4, 16, 16]   the nearest end: entry 0 or 4
+```
+
+- The table lies along at most one dimension, any one; a scalar is a table of one entry. Its
+  size may be a size variable, and it may be an `Input`, so a rule can be chosen at run time.
+- Indices are `U8`, `I32` or `I64`. Floating-point indices don't compile; `cast` them first.
+- There is no policy that fails the run on a stray index: a GPU can't stop a kernel part
+  way, and `Fill` and `Clamp` behave the same on every executor.
+
+#### Encode, then look up
+
+`gather` applies any rule to small neighbourhoods, once each neighbourhood is encoded as one
+number, and `crossCorrelate` with a weighted kernel does the encoding. One generation of an
+elementary cellular automaton gives each cell the code `4·left + 2·centre + right`, from 0
+to 7, and looks it up in the rule's table, whose entry `k` is bit `k` of the rule number:
+
+```scala
+val rule30 = Const.fromArray[U8](Shape(_X := 8))(Array(0, 1, 1, 1, 1, 0, 0, 0)) // 30 = 0b00011110
+val k421   = Const.fromArray[U8](Shape(_X := 3))(Array(4, 2, 1))
+val cells  = Const.fromArray[U8](Shape(_X := 5))(Array(0, 0, 1, 0, 0))
+
+val codes = cells.crossCorrelate(k421)   // [0, 1, 2, 4, 0]
+rule30.gather(codes)                     // [0, 1, 1, 1, 0]
+```
+
+The live cell is the right-hand neighbour of cell 1 (code 1), the centre of cell 2
+(code 2), and the left-hand neighbour of cell 3 (code 4); rule 30's entries 1, 2 and 4 are
+all 1, so those three cells are alive in the next generation.
+
+Life works the same way in two dimensions. The kernel `[[1 1 1] [1 9 1] [1 1 1]]` gives each
+cell the code `9·alive + live neighbours`, from 0 to 17, and an 18-entry table is alive at
+codes 3 (a birth), 11 and 12 (survivals).
 
 ### Element-wise arithmetic from `join` and `reduce`
 

@@ -13,8 +13,8 @@ import java.util.concurrent.atomic.AtomicLong
   * with nine uses.
   *
   * The kinds of node are [[Input]] and [[Const]] (the leaves), and operations such as
-  * [[Translate]], [[Slice]], [[Broadcast]], [[Reshape]], [[Pivot]], [[Join]], [[Reduce]] and
-  * [[Cast]], which are built with methods on `Expr`: `g.translate(…)`, `g.slice(…)`, and so on.
+  * [[Translate]], [[Slice]], [[Broadcast]], [[Reshape]], [[Pivot]], [[Join]], [[Reduce]],
+  * [[Cast]] and [[Gather]], which are built with methods on `Expr`: `g.translate(…)`, `g.slice(…)`, and so on.
   */
 sealed abstract class Expr[E]:
 
@@ -212,6 +212,39 @@ sealed abstract class Expr[E]:
   final def cast[T](using et: ElemType[T]): Expr[T] =
     if et.kind == elemType.kind then this.asInstanceOf[Expr[T]] // one ElemType per kind
     else new Cast[T](this, et)
+
+  /** Looks up `indices` in this tensor, the *table*: the result has the indices' shape and
+    * this tensor's element type, and its element at `i` is this tensor's element at
+    * `indices(i)`.
+    *
+    * The table lies along at most one dimension, any one; a scalar is a table of one entry.
+    * Its size may be a size variable. Indices are integers (`U8`, `I32` or `I64`); an index
+    * that is negative or at least the table's size is handled by `outOfBounds`: the element
+    * type's zero by default, another value with `OutOfBounds.Fill(v)`, or the nearest end of
+    * the table with `OutOfBounds.Clamp`.
+    *
+    * With an encoding step first, a lookup applies any rule to small neighbourhoods. One
+    * generation of an elementary cellular automaton is
+    * {{{
+    * rule.gather(cells.crossCorrelate(Const.fromArray[U8](Shape(_X := 3))(Array(4, 2, 1))))
+    * }}}
+    * where each cell's code is `4·left + 2·centre + right`, and `rule` has 8 entries.
+    *
+    * @throws IllegalArgumentException if the table lies along more than one dimension, or a
+    *   fill value is not a valid element value
+    */
+  final def gather[I](using et: ElemType[E])(
+      indices: Expr[I],
+      outOfBounds: OutOfBounds[et.Host] = OutOfBounds.Fill(et.zero)
+  )(using IndexType[I]): Expr[E] =
+    checkArg(
+      shape.entries.size <= 1,
+      s"gather needs a table along at most one dimension, but its shape is ${shape.render}"
+    )
+    val policy = outOfBounds match
+      case OutOfBounds.Fill(v) => OutOfBounds.Fill(et.check(v))
+      case OutOfBounds.Clamp   => OutOfBounds.Clamp
+    new Gather[E](this, indices, policy)
 
   /** Checks that can only be made once every node's concrete shape is known.
     * @return a message describing the first problem found, if any
@@ -554,3 +587,21 @@ private[tensoralg] object Cast:
       case ElemKind.F64               => x => fromFloating(x.asInstanceOf[Double])
 
 end Cast
+
+/** A lookup of indices in a table; see [[Expr.gather]]. */
+final class Gather[E] private[tensoralg] (
+    val table: Expr[E],
+    val indices: Expr[?],
+    val outOfBounds: OutOfBounds[Any]
+) extends Expr[E]:
+
+  def elemType: ElemType[E]   = table.elemType
+  def shape: ShapeExpr        = indices.shape
+  def children: List[Expr[?]] = List(table, indices)
+
+  /** The dimension the table lies along, if it isn't a scalar. */
+  private[tensoralg] def tableDim: Option[Dim] = table.shape.entries.headOption.map(_._1)
+
+  override def toString: String = s"Gather(${elemType.name}${shape.render}, ${outOfBounds.render})"
+
+end Gather

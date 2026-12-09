@@ -152,6 +152,8 @@ object Program:
       case r: Reduce[?] =>
         s"reduce ${ref(r.input)} over ${r.dims.map(_.name).mkString(", ")} with ${r.op.name}"
       case c: Cast[?] => s"cast ${ref(c.input)} to ${c.elemType.name}"
+      case g: Gather[?] =>
+        s"gather ${ref(g.indices)} from ${ref(g.table)}, out of bounds ${g.outOfBounds.render}"
 
   /** At most this many values of a constant are printed in full. */
   private val MaxPrintedValues = 16

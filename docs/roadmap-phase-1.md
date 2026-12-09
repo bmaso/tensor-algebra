@@ -14,6 +14,7 @@ describable and testable, and leaves the build green.
 - `map`/`explode` and the scalar-function language
 - custom reductions, whose combining functions need that scalar-function language (phase 1
   has the closed set `Sum`, `Product`, `Max`, `Min`)
+- multi-dimensional and batched `gather`, and an out-of-bounds policy that fails the run
 - `scatter`, `reverse`, and wrap-around (`Wrap`) boundaries
 
 ## Foundations
@@ -98,9 +99,12 @@ Stacking along a new dimension, and concatenating along an existing one.
 
 ### 11. `gather`
 
-- Lookup into a 1-D table, with an out-of-bounds policy.
+- `table.gather(indices)`: lookup into a table along at most one dimension, with `U8`,
+  `I32` or `I64` indices (floating-point indices don't compile) and an out-of-bounds policy
+  (`OutOfBounds.Fill(v)`, zero by default, or `OutOfBounds.Clamp`).
 - Tests: elementary CA rules 30 and 90 from a single live cell (rule 90 against its
-  exact closed form).
+  exact closed form), and every rule against a simulator; each generation is
+  `rule.gather(cells.crossCorrelate(k421))`, run with `runInto` into alternating buffers.
 
 ## Life, end to end
 

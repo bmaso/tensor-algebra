@@ -121,6 +121,17 @@ object ReferenceModel:
         }
         .reduceLeft(add)
 
+  /** `table` (of `tableSize` entries, by position) looked up at `indices`, with
+    * `outOfBounds` for positions outside it. */
+  def gather[A](indices: Index => Long, tableSize: Long, table: Long => A, outOfBounds: OutOfBounds[A]): Index => A =
+    i =>
+      val k = indices(i)
+      if k >= 0 && k < tableSize then table(k)
+      else
+        outOfBounds match
+          case OutOfBounds.Fill(v) => v
+          case OutOfBounds.Clamp   => table(if k < 0 then 0L else tableSize - 1)
+
   /** The values of `f` over `shape`, in layout order. */
   def toList[A](shape: Shape, f: Index => A): List[A] = shape.indices.map(f).toList
 

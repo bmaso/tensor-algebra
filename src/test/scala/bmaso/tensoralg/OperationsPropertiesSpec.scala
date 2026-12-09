@@ -383,6 +383,49 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
         )
     }
 
+  // --- gather -------------------------------------------------------------------------------
+
+  /** An index shape, a table of 1 to 10 entries along some dimension (sometimes a join of two
+    * constants), and a policy. */
+  private val genGather: Gen[(Shape, Long, Dim, Boolean, OutOfBounds[Int])] =
+    for
+      s      <- genShape
+      n      <- Gen.choose(1L, 10L)
+      dim    <- Gen.oneOf(_X, _Y, _P)
+      joined <- Gen.oneOf(false, true)
+      policy <- Gen.oneOf(OutOfBounds.Fill(0), OutOfBounds.Fill(-7), OutOfBounds.Clamp)
+    yield (s, n, dim, joined, policy)
+
+  private def checkGather[I](using ei: ElemType[I], it: IndexType[I])(
+      lowest: Long,
+      toHost: Long => ei.Host
+  ): Prop =
+    forAll(genGather) { (s, n, dim, joined, policy) =>
+      val entry = (k: Long) => (k * 37 + 5).toInt
+      val table: Expr[I32] =
+        if joined && n > 1 then
+          val cut = n / 2
+          Const.tabulate[I32](Shape(dim := cut))(i => entry(i(dim)))
+            .join(dim, Const.tabulate[I32](Shape(dim := n - cut))(i => entry(cut + i(dim))))
+        else Const.tabulate[I32](Shape(dim := n))(i => entry(i(dim)))
+      val span     = n + 3 - lowest + 1
+      val indices  = (i: Index) => lowest + Math.floorMod(code(s, i), span)
+      val expected = ReferenceModel.toList(s, ReferenceModel.gather(indices, n, entry, policy))
+      for (executor, how) <- List((CpuExecutor.resource[SyncIO], "views"), (materializing, "materialized")) do
+        assertEquals(
+          resultAsSync[I, I32](s, executor)(i => toHost(indices(i)))(ix => table.gather(ix, policy)),
+          expected,
+          s"${ei.name} indices, $how"
+        )
+    }
+
+  property("gather agrees with the reference model, for every index type"):
+    Prop.all(
+      checkGather[U8](0L, _.toInt),
+      checkGather[I32](-3L, _.toInt),
+      checkGather[I64](-3L, identity)
+    )
+
   // --- cast ---------------------------------------------------------------------------------
 
   /** Values of every element type, including edge cases, for casting. */
