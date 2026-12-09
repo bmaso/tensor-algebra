@@ -143,7 +143,26 @@ rest, and tests under both the "view" and "materialize" policies.
 
 A mature implementation needs these, and a future planner/optimizer benefits from having
 both implementations to choose between. The slice 12 Life run on a 10,000 × 10,000 grid
-provides measurements to compare against: its nine translations are currently new tensors.
+provides measurements to compare against: its eight translations are currently new tensors.
+
+**Baseline (slice 12, 2026-12-09).** `LifeMain --size 10000 --generations 100 --every 25`
+on an Apple M3 Max with 48 GB, JDK 27, single-threaded CPU executor:
+
+| Measure | Value |
+|---|---|
+| Time per generation | 1,343 ms on average (100 generations in 134.3 s); 1,276–1,406 ms after the first |
+| First generation | 1,588 ms (JVM warm-up) |
+| Throughput | about 74 million cells per second (13.4 ns per cell) |
+| Intermediates per run (`explain`) | 953.7 MiB: 8 translations of 95.4 MiB, the codes and the looked-up result |
+| Other memory | 2 grid buffers of 95.4 MiB, one snapshot of 95.4 MiB on the heap when due |
+
+With translations as masked views, `explain` should drop the eight translations (763 MiB),
+leaving 191 MiB of intermediates per run.
+
+The run also printed cats-effect "CPU is probably starving" warnings: each node's kernel
+runs as one long step on the compute pool (the reduce and gather take hundreds of
+milliseconds each at this size). Whether kernels should `cede`, be split into chunks, or run
+on a separate pool is an open question for the executor.
 
 ### 13. Documentation
 
