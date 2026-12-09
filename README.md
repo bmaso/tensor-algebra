@@ -591,19 +591,79 @@ There is no element-wise multiply operation, and none is needed: join two tensor
 new dimension, then reduce that dimension. `a.join(_W, b).reduce(_W)(Product)` is the
 element-wise product of `a` and `b`; with `Sum`, their sum; with `Max`, their maximum.
 
-Matrix multiplication follows. With rows along `_Y` and columns along `_X`, move the shared
-dimension of `a` and `b` to `_Z`, broadcast each to the result's size, multiply, and sum
-along `_Z`:
+## Derived operations
+
+Some operations are *derived*: library functions built from the primitives above, adding no
+new kinds of node. They are written like the primitives, but each builds several nodes, so a
+program's `show` and an executor's `explain` print the expansion. Where an expansion needs
+extra dimensions, it uses *scratch dimensions*: the lowest dimensions none of the operands
+use (`_Z` and `_W` for 2-D operands).
+
+### `matmul`
+
+`a.matmul(b)` is the matrix product, with rows along `_Y` and columns along `_X`: `a` is K
+along `_X` and N along `_Y`, `b` is M along `_X` and K along `_Y`, and the result is M along
+`_X` and N along `_Y`. Both operands must lie along `_X` and `_Y` only. The expansion moves
+the shared dimension to a scratch dimension, broadcasts each matrix to the result's size,
+multiplies, and sums:
 
 ```scala
-def matmul[E](a: Expr[E], b: Expr[E]): Expr[E] =   // a: K × N, b: M × K
-  val a2 = a.pivot(_X, _Z).broadcast(_X := M)        // N × K, repeated for each of M columns
-  val b2 = b.pivot(_Y, _Z).broadcast(_Y := N)        // M × K, repeated for each of N rows
-  a2.join(_W, b2).reduce(_W)(Product).reduce(_Z)(Sum)
+val a2 = a.pivot(_X, _Z).broadcast(_X := M)   // N × K, repeated for each of M columns
+val b2 = b.pivot(_Y, _Z).broadcast(_Y := N)   // M × K, repeated for each of N rows
+a2.join(_W, b2).reduce(_W)(Product).reduce(_Z)(Sum)
 ```
 
 On the CPU the pivots, broadcasts and join are views, so the only tensors computed are the
 products and the result.
+
+### `crossCorrelate`
+
+`m.crossCorrelate(k)` computes, at every index `i`,
+
+    c(i) = Σ over kernel indices j:  m(i + j − anchor) · k(j)
+
+with `m` taken as 0 outside its bounds. The kernel is not flipped (that would be
+convolution), and the result has `m`'s shape. The kernel's support decides which dimensions
+are correlated, so 1-D, 2-D and 3-D kernels work alike; along any other dimension each
+slice of `m` is correlated separately.
+
+```scala
+val blurred = image.crossCorrelate(box3x3)                         // anchored at the centre
+val counts  = grid.crossCorrelate(ones3x3)                         // Life: neighbours + self
+val ahead   = series.crossCorrelate(k2, anchor = Some(Index.origin)) // an even-sized kernel
+val padded  = image.crossCorrelate(box3x3, fill = 255)             // a different boundary
+```
+
+- The kernel's shape must be concrete, but its values can be an `Input`'s, supplied when the
+  program runs. `m` may have size variables.
+- `anchor` is the kernel index lined up with each result index. By default it is the
+  kernel's centre, which needs an odd size along every dimension; an even-sized kernel must
+  give one.
+- `fill` is `m`'s value outside its bounds, the element type's zero by default.
+- Products and sums are in the element type, so integer results wrap around.
+
+The expansion translates `m` once per kernel element (the anchor's term is `m` itself),
+joins the translations along a scratch dimension, lines the kernel up along that dimension
+with `reshape` and `broadcast`, and multiplies and sums with `join` and `reduce`:
+
+```
+program cc
+  %0 = input "m" : i32{_X: 4}
+  %1 = translate %0 by {_X: 1} fill 0 : i32{_X: 4}
+  %2 = translate %0 by {_X: -1} fill 0 : i32{_X: 4}
+  %3 = join %1, %0, %2 along _Y : i32{_X: 4, _Y: 3}
+  %4 = const : i32{_X: 3} = [1, 10, 100]
+  %5 = reshape %4 to {_Y: 3} : i32{_Y: 3}
+  %6 = broadcast %5 to {_X: 4} : i32{_X: 4, _Y: 3}
+  %7 = join %3, %6 along _Z : i32{_X: 4, _Y: 3, _Z: 2}
+  %8 = reduce %7 over _Z with product : i32{_X: 4, _Y: 3}
+  %9 = reduce %8 over _Y with sum : i32{_X: 4}
+  out "out0" = %9
+```
+
+The joins, reshape and broadcast are views; the translations and the products are new
+tensors. For a 3×3 kernel on a large grid that is eight translated copies and nine products
+per element. Fusing them into the sum is a job for a future planner.
 
 ## Building
 

@@ -6,14 +6,13 @@ import munit.CatsEffectSuite
 /** Matrix multiplication built from pivot, broadcast, join and reduce, against the 2020 test
   * vectors (docs/2020-test-vectors.md). */
 class MatmulSpec extends CatsEffectSuite:
-  import MatmulSpec.matmul
 
   /** Runs `matmul` on `a` (sizes `ka` along _X, `n` along _Y) and `b` (`m` along _X, `ka` along _Y). */
   private def product[E](using et: ElemType[E])(
       aShape: Shape, aValues: Array[et.Host],
       bShape: Shape, bValues: Array[et.Host]
   ): IO[List[et.Host]] =
-    val p = Program("matmul")((Input[E]("a", aShape), Input[E]("b", bShape)))((a, b) => matmul(a, b))
+    val p = Program("matmul")((Input[E]("a", aShape), Input[E]("b", bShape)))((a, b) => a.matmul(b))
     CpuExecutor.resource[IO].use(_.compile(p, Sizing.empty)).flatMap { c =>
       HostTensor.fromArray[IO, E](aShape)(aValues).use { ta =>
         HostTensor.fromArray[IO, E](bShape)(bValues).use { tb =>
@@ -49,7 +48,7 @@ class MatmulSpec extends CatsEffectSuite:
   private val N       = Size("n")
   private val general = Program("matmul")(
     (Input[I32]("a", ShapeExpr(_X := K, _Y := N)), Input[I32]("b", ShapeExpr(_X := M, _Y := K)))
-  )((a, b) => matmul(a, b))
+  )((a, b) => a.matmul(b))
 
   test("one program with size variables, compiled for both cases"):
     def run(sizing: Sizing, aShape: Shape, bShape: Shape): IO[List[Int]] =
@@ -65,6 +64,32 @@ class MatmulSpec extends CatsEffectSuite:
       run(Sizing(K := 4, M := 2, N := 3), Shape(_X := 4, _Y := 3), Shape(_X := 2, _Y := 4))
         .map(assertEquals(_, List(28, 34, 76, 98, 124, 162)))
 
+  test("operands with other dimensions, or different shared sizes, are rejected"):
+    val m = Input[I32]("m", Shape(_X := 2, _Y := 2))
+    val e1 = intercept[IllegalArgumentException](m.matmul(Input[I32]("c", Shape(_X := 2, _Z := 2))))
+    assertEquals(e1.getMessage, "matmul needs matrices along _X and _Y, but the right one has dimension _Z")
+    val e2 = intercept[IllegalArgumentException](m.matmul(Input[I32]("c", Shape(_X := 2, _Y := 3))))
+    assertEquals(
+      e2.getMessage,
+      "matmul needs the left matrix's size along _X to equal the right one's along _Y, but they are 2 and 3"
+    )
+
+  test("show: the expansion"):
+    assertEquals(
+      general.show,
+      """program matmul
+        |  %0 = input "a" : i32{_X: k, _Y: n}
+        |  %1 = input "b" : i32{_X: m, _Y: k}
+        |  %2 = pivot %0 _X <-> _Z : i32{_Y: n, _Z: k}
+        |  %3 = broadcast %2 to {_X: m} : i32{_X: m, _Y: n, _Z: k}
+        |  %4 = pivot %1 _Y <-> _Z : i32{_X: m, _Z: k}
+        |  %5 = broadcast %4 to {_Y: n} : i32{_X: m, _Y: n, _Z: k}
+        |  %6 = join %3, %5 along _W : i32{_X: m, _Y: n, _Z: k, _W: 2}
+        |  %7 = reduce %6 over _W with product : i32{_X: m, _Y: n, _Z: k}
+        |  %8 = reduce %7 over _Z with sum : i32{_X: m, _Y: n}
+        |  out "out0" = %8""".stripMargin
+    )
+
   test("explain: only the product and the sum are new tensors"):
     CpuExecutor.resource[IO].use(_.compile(general, Sizing(K := 4, M := 2, N := 3))).map { c =>
       val nodes = c.explain.linesIterator.filter(_.contains(" = ")).filterNot(_.contains(" = input ")).toList
@@ -76,24 +101,5 @@ class MatmulSpec extends CatsEffectSuite:
       (note("pivot") ++ note("broadcast") ++ note("join")).foreach(l => assert(l.endsWith("no memory"), l))
       note("reduce").foreach(l => assert(l.contains("new tensor per run"), l))
     }
-
-end MatmulSpec
-
-object MatmulSpec:
-
-  /** The matrix product `a · b`, with rows along _Y and columns along _X: `a`'s size along _X
-    * must equal `b`'s size along _Y.
-    *
-    * Built from primitives: both matrices are pivoted so the shared dimension lies along _Z,
-    * broadcast to the result's size, joined along _W, multiplied by reducing _W with
-    * `Product`, and summed along _Z.
-    */
-  def matmul[E](a: Expr[E], b: Expr[E]): Expr[E] =
-    def target(d: Dim, t: SizeTerm): DimEntry | SizeEntry = t match
-      case SizeTerm.Fixed(n)     => d := n
-      case SizeTerm.Variable(sz) => d := sz
-    val a2 = a.pivot(_X, _Z).broadcast(target(_X, b.shape(_X)))
-    val b2 = b.pivot(_Y, _Z).broadcast(target(_Y, a.shape(_Y)))
-    a2.join(_W, b2).reduce(_W)(Product).reduce(_Z)(Sum)
 
 end MatmulSpec

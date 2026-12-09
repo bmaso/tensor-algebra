@@ -340,6 +340,49 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
       assertEquals(resultSync[I64](s)(values)(sumOfSums), resultSync[I64](s)(values)(_.reduce(all*)(Sum)))
     }
 
+  // --- crossCorrelate -----------------------------------------------------------------------
+
+  /** A tensor shape, a kernel shape of 1 to 3 dimensions with sizes 1 to 3, an anchor in it,
+    * and a fill value. */
+  private val genCorrelation: Gen[(Shape, Shape, Index, Long)] =
+    for
+      s      <- genShape
+      kDims  <- Gen.choose(1, 3).flatMap(n => Gen.pick(n, (s.support.toList ++ smallDims).distinct))
+      kSizes <- Gen.listOfN(kDims.size, Gen.choose(1L, 3L))
+      ks      = Shape(kDims.toList.zip(kSizes).map((d, n) => d := n)*)
+      anchor <- Gen.sequence[List[DimEntry], DimEntry](ks.support.toList.map(d => Gen.choose(0L, ks(d) - 1).map(d := _)))
+      fill   <- Gen.choose(-3L, 3L)
+    yield (s, ks, Index(anchor*), fill)
+
+  property("crossCorrelate agrees with the reference model (i64, f64), viewed and materialized"):
+    forAll(genCorrelation) { (s, ks, anchor, fill) =>
+      val values = (i: Index) => code(s, i) % 1000
+      val kernel = (j: Index) => code(ks, j) % 7 - 3
+      val i64Expected = ReferenceModel.toList(
+        s,
+        ReferenceModel.crossCorrelate[Long](s, values, ks, kernel, anchor, fill, _ + _, _ * _)
+      )
+      val f64Expected = ReferenceModel.toList(
+        s,
+        ReferenceModel.crossCorrelate[Double](
+          s, i => values(i) / 7.0, ks, j => kernel(j) / 3.0, anchor, fill.toDouble, _ + _, _ * _
+        )
+      )
+      val i64Kernel = Const.tabulate[I64](ks)(kernel)
+      val f64Kernel = Const.tabulate[F64](ks)(j => kernel(j) / 3.0)
+      for (executor, how) <- List((CpuExecutor.resource[SyncIO], "views"), (materializing, "materialized")) do
+        assertEquals(
+          resultSync[I64](s, executor)(values)(_.crossCorrelate(i64Kernel, Some(anchor), fill)),
+          i64Expected,
+          how
+        )
+        assertEquals(
+          bits(resultSync[F64](s, executor)(i => values(i) / 7.0)(_.crossCorrelate(f64Kernel, Some(anchor), fill.toDouble))),
+          bits(f64Expected),
+          how
+        )
+    }
+
   // --- cast ---------------------------------------------------------------------------------
 
   /** Values of every element type, including edge cases, for casting. */

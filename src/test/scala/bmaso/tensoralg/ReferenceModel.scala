@@ -100,6 +100,27 @@ object ReferenceModel:
               val t = BigDecimal(new java.math.BigDecimal(d)).setScale(0, BigDecimal.RoundingMode.DOWN).toBigInt // exact
               integer(t.max(lo).min(hi))
 
+  /** `values` of `shape` cross-correlated with `kernel` of `kernelShape`: each result is
+    * `Σ values(i + j - anchor) · kernel(j)` over kernel indices `j` in layout order (a left
+    * fold), with `fill` outside `shape`. */
+  def crossCorrelate[A](
+      shape: Shape, values: Index => A,
+      kernelShape: Shape, kernel: Index => A,
+      anchor: Index, fill: A,
+      add: (A, A) => A, mul: (A, A) => A
+  ): Index => A =
+    i =>
+      kernelShape.indices
+        .map { j =>
+          val dims   = (shape.support.toList ++ kernelShape.support.toList ++ i.support.toList).distinct
+          val source = dims.map(d => d -> (i(d) + j(d) - anchor(d)))
+          val v =
+            if source.forall((d, c) => c >= 0 && c < shape(d)) then values(Index(source.map((d, c) => d := c)*))
+            else fill
+          mul(v, kernel(j))
+        }
+        .reduceLeft(add)
+
   /** The values of `f` over `shape`, in layout order. */
   def toList[A](shape: Shape, f: Index => A): List[A] = shape.indices.map(f).toList
 

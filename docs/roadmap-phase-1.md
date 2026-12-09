@@ -90,7 +90,10 @@ Stacking along a new dimension, and concatenating along an existing one.
 
 ### 10. `crossCorrelate`
 
-- A derived operation: a library function built from primitives, not a new primitive.
+- A derived operation: a library function built from primitives, not a new primitive,
+  written `m.crossCorrelate(k)` like the primitives. Any number of dimensions (the kernel's
+  support), an anchor (the centre by default) and a fill value.
+- `matmul` moves from the slice 9 tests into the library as a derived operation too.
 - Test: reproduces the three 2020 cross-correlation test vectors.
 
 ### 11. `gather`
