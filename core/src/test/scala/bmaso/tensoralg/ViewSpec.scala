@@ -3,7 +3,7 @@ package bmaso.tensoralg
 import cats.effect.IO
 import munit.CatsEffectSuite
 
-import OperationTesting.result
+import OperationTesting.{result, resultAs}
 
 class ViewSpec extends CatsEffectSuite:
 
@@ -171,5 +171,71 @@ class ViewSpec extends CatsEffectSuite:
 
   test("a join of pivots"):
     onM(m => m.pivot(_X, _Y).join(_X, m.pivot(_X, _Y)), List(0, 3, 0, 3, 1, 4, 1, 4, 2, 5, 2, 5))
+
+  // --- translates and repeats as views -------------------------------------------------------
+
+  test("translates of a slice, a pivot and a join"):
+    onM(m => m.slice(Index(_X := 1), Shape(_X := 2, _Y := 2)).translate(Offset(_X := 1), fill = 9), List(9, 1, 9, 4)) *>
+      onM(_.pivot(_X, _Y).translate(Offset(_Y := 1)), List(0, 0, 0, 3, 1, 4)) *>
+      onM(m => m.join(_Y, m).translate(Offset(_Y := -1), fill = 7), List(3, 4, 5, 0, 1, 2, 3, 4, 5, 7, 7, 7))
+
+  test("slices of a translate: losing the mask, and keeping part of it"):
+    onM(_.translate(Offset(_X := 1)).slice(Index(_X := 1), Shape(_X := 2, _Y := 2)), List(0, 1, 3, 4)) *>
+      onM(_.translate(Offset(_X := 1, _Y := 1), fill = 9).slice(Index.origin, Shape(_X := 2, _Y := 2)), List(9, 9, 9, 0))
+
+  test("a pivot, a join and a repeat of a translate"):
+    onM(_.translate(Offset(_X := 1), fill = 9).pivot(_X, _Y), List(9, 9, 0, 3, 1, 4)) *>
+      onM(m => m.translate(Offset(_X := 1), fill = 9).join(_X, m), List(9, 0, 1, 0, 1, 2, 9, 3, 4, 3, 4, 5)) *>
+      onM(_.translate(Offset(_X := 1), fill = 9).broadcast(_X := 6), List(9, 0, 1, 9, 0, 1, 9, 3, 4, 9, 3, 4))
+
+  test("nested translates with different fills"):
+    onM(_.translate(Offset(_X := 1), fill = 9).translate(Offset(_X := 1), fill = 8), List(8, 9, 0, 8, 9, 3))
+
+  test("a translate past the edge is all fill"):
+    onM(_.translate(Offset(_X := 5), fill = 4), List.fill(6)(4))
+
+  test("a slice across a tile boundary, and a pivot of a repeat"):
+    onM(_.broadcast(_X := 6).slice(Index(_X := 2), Shape(_X := 3, _Y := 2)), List(2, 0, 1, 5, 3, 4)) *>
+      onM(_.broadcast(_Y := 4).pivot(_X, _Y), List(0, 3, 0, 3, 1, 4, 1, 4, 2, 5, 2, 5))
+
+  test("reductions over translates and repeats, along and across rows"):
+    onM(_.translate(Offset(_X := 1), fill = 9).reduce(_X)(Sum), List(10, 16)) *>
+      onM(_.translate(Offset(_X := 1), fill = 9).reduce(_X)(Max), List(9, 9)) *>
+      onM(_.translate(Offset(_Y := 1), fill = 9).reduce(_X)(Sum), List(27, 3)) *>
+      onM(_.translate(Offset(_Y := 1), fill = 9).reduce(_Y)(Sum), List(9, 10, 11)) *>
+      onM(_.broadcast(_X := 6).reduce(_X)(Sum), List(6, 24))
+
+  test("a reshape of a translate is a copy"):
+    onM(_.translate(Offset(_X := 1), fill = 9).reshape(Shape(_X := 6)), List(9, 0, 1, 9, 3, 4)) *>
+      CpuExecutor.resource[IO].use { ex =>
+        ex.compile(Program("p")(Input[U8]("m", m3x2))(_.translate(Offset(_X := 1)).reshape(Shape(_X := 6))), Sizing.empty)
+      }.map { c =>
+        val line = c.explain.linesIterator.find(_.contains(" = reshape ")).getOrElse("")
+        assert(line.endsWith("copy of %1 (not contiguous), 6 B"), line)
+      }
+
+  test("a cast of a translate, and a gather from a translated table with repeated indices"):
+    val table = Const.fromArray[I32](Shape(_X := 3))(Array(10, 20, 30)).translate(Offset(_X := 1), fill = 99)
+    def gathered(ix: Expr[U8]): Expr[I32] = table.gather(ix.broadcast(_X := 6))
+    resultAs[U8, I32](m3x2)((0 until 6).toArray)(_.translate(Offset(_X := 1), fill = 200).cast[I32])
+      .map(assertEquals(_, List(200, 0, 1, 200, 3, 4))) *>
+      resultAs[U8, I32](m3x2, materializing)((0 until 6).toArray)(_.translate(Offset(_X := 1), fill = 200).cast[I32])
+        .map(assertEquals(_, List(200, 0, 1, 200, 3, 4))) *>
+      resultAs[U8, I32](Shape(_X := 3))(Array(0, 1, 2))(gathered).map(assertEquals(_, List(99, 10, 20, 99, 10, 20))) *>
+      resultAs[U8, I32](Shape(_X := 3), materializing)(Array(0, 1, 2))(gathered)
+        .map(assertEquals(_, List(99, 10, 20, 99, 10, 20)))
+
+  test("explain: translates and repeats are views; a translate past the edge is fill only"):
+    val p = Program("p")(Input[U8]("m", m3x2)) { m =>
+      (m.translate(Offset(_X := 1)), m.broadcast(_X := 6), m.translate(Offset(_X := 3)))
+    }
+    CpuExecutor.resource[IO].use(_.compile(p, Sizing.empty)).map { c =>
+      val lines = c.explain.linesIterator.toList
+      def line(op: String, k: Int) = lines.filter(_.contains(s" = $op "))(k)
+      assert(line("translate", 0).endsWith("view of %0, no memory"), c.explain)
+      assert(line("broadcast", 0).endsWith("view of %0, no memory"), c.explain)
+      assert(line("translate", 1).endsWith("fill only, no memory"), c.explain)
+      assert(lines.last.contains("0 B for intermediates"), c.explain)
+    }
 
 end ViewSpec

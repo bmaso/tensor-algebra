@@ -88,7 +88,7 @@ class JoinSpec extends CatsEffectSuite:
 
   // --- the Life pattern ----------------------------------------------------------------------
 
-  test("nine translations stacked along _Z, as a view of the nine translations"):
+  test("nine translations stacked along _Z, all views of the grid"):
     val s      = Shape(_X := 4, _Y := 5)
     val values = (0 until 20).toArray
     val offsets = for dy <- -1 to 1; dx <- -1 to 1 yield Offset(_X := dx, _Y := dy)
@@ -104,7 +104,7 @@ class JoinSpec extends CatsEffectSuite:
       result[U8](s, materializing)(values)(stack).map(assertEquals(_, expected)) *>
       CpuExecutor.resource[IO].use(_.compile(Program("stack")(Input[U8]("g", s))(stack), Sizing.empty)).map { c =>
         val joinLine = c.explain.linesIterator.find(_.contains(" = join ")).getOrElse("")
-        assert(joinLine.endsWith("view of %1, %2, %3, %4, %5, %6, %7, %8, %9, no memory"), joinLine)
+        assert(joinLine.endsWith("view of %0, no memory"), joinLine) // the translations are views of %0 too
       }
 
   // --- printout ------------------------------------------------------------------------------
@@ -131,11 +131,11 @@ class JoinSpec extends CatsEffectSuite:
         c.explain,
         """compiled three for h = 3, w = 3, on cpu
           |  %0 = input "grid" : u8{_X: 3, _Y: 3}                      caller's tensor, 9 B
-          |  %1 = translate %0 by {_X: 1} fill 0 : u8{_X: 3, _Y: 3}    new tensor per run, 9 B
-          |  %2 = translate %0 by {_X: -1} fill 0 : u8{_X: 3, _Y: 3}   new tensor per run, 9 B
-          |  %3 = join %1, %0, %2 along _Z : u8{_X: 3, _Y: 3, _Z: 3}   view of %0, %1, %2, no memory
+          |  %1 = translate %0 by {_X: 1} fill 0 : u8{_X: 3, _Y: 3}    view of %0, no memory
+          |  %2 = translate %0 by {_X: -1} fill 0 : u8{_X: 3, _Y: 3}   view of %0, no memory
+          |  %3 = join %1, %0, %2 along _Z : u8{_X: 3, _Y: 3, _Z: 3}   view of %0, no memory
           |  out "out0" = %3                                           copied into the output tensor, 27 B
-          |  memory per run: 0 B for constants, 18 B for intermediates, 27 B for outputs (run only)""".stripMargin
+          |  memory per run: 0 B for constants, 0 B for intermediates, 27 B for outputs (run only)""".stripMargin
       )
     }
 
@@ -145,8 +145,8 @@ class JoinSpec extends CatsEffectSuite:
         c.explain,
         """compiled three for h = 3, w = 3, on cpu
           |  %0 = input "grid" : u8{_X: 3, _Y: 3}                      caller's tensor, 9 B
-          |  %1 = translate %0 by {_X: 1} fill 0 : u8{_X: 3, _Y: 3}    new tensor per run, 9 B
-          |  %2 = translate %0 by {_X: -1} fill 0 : u8{_X: 3, _Y: 3}   new tensor per run, 9 B
+          |  %1 = translate %0 by {_X: 1} fill 0 : u8{_X: 3, _Y: 3}    materialized view, new tensor per run, 9 B
+          |  %2 = translate %0 by {_X: -1} fill 0 : u8{_X: 3, _Y: 3}   materialized view, new tensor per run, 9 B
           |  %3 = join %1, %0, %2 along _Z : u8{_X: 3, _Y: 3, _Z: 3}   materialized view, new tensor per run, 27 B
           |  out "out0" = %3                                           copied into the output tensor, 27 B
           |  memory per run: 0 B for constants, 45 B for intermediates, 27 B for outputs (run only)""".stripMargin

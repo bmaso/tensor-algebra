@@ -34,6 +34,19 @@ object OperationTesting:
       }
     }
 
+  /** Like [[result]] with the CPU executor, run twice: with views wherever possible and with
+    * every view materialized. Fails unless both give the same values (bit for bit). */
+  def resultBoth[E](inShape: Shape)(using et: ElemType[E])(values: Array[et.Host])(
+      op: Expr[E] => Expr[E]
+  ): IO[List[et.Host]] =
+    for
+      viewed       <- result[E](inShape)(values)(op)
+      materialized <- result[E](inShape, CpuExecutor.resourceWith[IO](StoragePolicy.materializeAll))(values)(op)
+    yield
+      if bits(viewed) != bits(materialized) then
+        throw new AssertionError(s"viewed $viewed, but materialized $materialized")
+      viewed
+
   /** Like [[result]], synchronously, with input values given by a function of the index. */
   def resultSync[E](
       inShape: Shape,

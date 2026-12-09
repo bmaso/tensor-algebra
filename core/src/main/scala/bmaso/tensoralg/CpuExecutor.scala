@@ -44,21 +44,17 @@ object CpuExecutor:
         case _: Reduce[?] | _: Cast[?] => None
         // A gather could later be fused with whatever computes its indices.
         case _: Gather[?] => None
-        // Translate is always a new tensor. It could instead become a *masked* view -- a view
-        // whose elements outside a mask read as the fill value -- so that it costs no memory,
-        // at the price of every kernel reading a view handling the mask (roadmap slice 12a).
-        case _: Translate[?] => None
+        // A translate is a *masked* view: elements shifted in from outside read the fill
+        // value. It costs no memory, at the price of a mask check for each row read.
+        case t: Translate[?] =>
+          Some(ViewTree.translate(tree(t.input), shapes(t), t.offset, FillValue.of(t.elemType, t.fillAny)))
         case sl: Slice[?]    => Some(ViewTree.slice(tree(sl.input), sl.from, sl.size))
         // Pivot is a view with two strides exchanged. If a general `permute` operation is
         // added, pivot can be redefined as a permute of two dimensions.
         case p: Pivot[?] => Some(ViewTree.pivot(tree(p.input), p.d1, p.d2, shapes(p)))
-        case b: Broadcast[?] =>
-          val in  = shapes(b.input)
-          val out = shapes(b)
-          // repeats of a size greater than 1 can't be described by strides (roadmap slice 12a)
-          if b.dims.forall(d => in(d) == 1L || in(d) == out(d)) then
-            Some(ViewTree.broadcastFromOne(tree(b.input), out))
-          else None
+        // A broadcast from size 1 is a stride-0 view; repeats are a *tiled* view, whose
+        // coordinates wrap around.
+        case b: Broadcast[?] => Some(ViewTree.broadcast(tree(b.input), shapes(b.input), shapes(b)))
         case r: Reshape[?] => ViewTree.reshape(tree(r.input), r.to) // None if not contiguous
         // A join is a view of its parts, wherever they are; they are copied only when a later
         // reshape or repeat needs contiguous data, or the policy materializes the join.
@@ -193,10 +189,6 @@ private final class CpuCompiled[F[_], I, O](
         node match
           case in: Input[?] => Resource.pure(inputs(in))
           case c: Const[?]  => constTensor(c)
-          case t: Translate[?] =>
-            computed(t)(dst => CpuKernels.translate(treeOf(t.input), memory, dst, t.offset, t.fillAny))
-          case b: Broadcast[?] =>
-            computed(b)(dst => CpuKernels.repeat(treeOf(b.input), memory, dst))
           case r: Reshape[?] =>
             // a reshape of data that isn't contiguous: copy it, in layout order, into the new tensor
             computed(r)(dst => CpuKernels.copyView(treeOf(r.input), memory, View.asShape(dst, shapes(r.input))))
@@ -211,7 +203,7 @@ private final class CpuCompiled[F[_], I, O](
                 treeOf(g.table), g.tableDim, treeOf(g.indices), g.indexKind, memory, dst, g.outOfBounds
               )
             )
-          case _: Slice[?] | _: Pivot[?] | _: Join[?] =>
+          case _: Translate[?] | _: Slice[?] | _: Broadcast[?] | _: Pivot[?] | _: Join[?] =>
             throw new IllegalStateException(s"$node is always a view or materialized")
 
   /** A new tensor for `node`, filled by `kernel`. */
@@ -239,7 +231,7 @@ private final class CpuCompiled[F[_], I, O](
       val note = (e, placements(e).storage) match
         case (_, Storage.Viewed) =>
           val roots = placements(e).tree.roots.sortBy(number).map(ref).mkString(", ")
-          s"view of $roots, no memory"
+          if roots.isEmpty then "fill only, no memory" else s"view of $roots, no memory"
         case (_, Storage.Materialized(_)) => s"materialized view, new tensor per run, ${size(e)}"
         case (_: Input[?], _)             => s"caller's tensor, ${size(e)}"
         case (r: Reshape[?], _)           => s"copy of ${ref(r.input)} (not contiguous), ${size(e)}"

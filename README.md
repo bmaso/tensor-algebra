@@ -391,10 +391,18 @@ evaluated as a separate step, so cancellation takes effect between nodes.
 
 ### Views: index-only operations cost no memory
 
-On the CPU, operations that only rearrange elements (`slice`, `pivot`, `broadcast` from size
-1, and `reshape` of contiguous data) are *views*: they describe where their elements are in
-another node's tensor, with an offset and a stride per dimension, instead of copying them.
-Views of views collapse into a single view. `explain` shows which nodes are views:
+On the CPU, every operation that only rearranges elements is a *view*: it describes where
+its elements are in other nodes' tensors instead of copying them, and costs no memory.
+
+- `slice`, `pivot`, `broadcast` from size 1, and `reshape` of contiguous data are an offset
+  and a stride per dimension into another node's tensor. Views of views collapse into one.
+- `join` is a list of its parts' views, so stacking tensors copies nothing.
+- `translate` is a *masked* view: its input's view placed at an offset, with every element
+  shifted in from outside reading the fill value.
+- `broadcast` with repeats is a *tiled* view: its input's view, with coordinates wrapping
+  around.
+
+`explain` shows which nodes are views:
 
 ```
 compiled prep for h = 2, w = 2, on cpu
@@ -406,36 +414,25 @@ compiled prep for h = 2, w = 2, on cpu
   memory per run: 9 B for constants, 0 B for intermediates, 36 B for outputs (run only)
 ```
 
-A `join` is a view too: it is a list of its parts' views, so stacking tensors copies nothing.
-Its parts are copied only when a later `reshape` or a `broadcast` with repeats needs their
-elements in one contiguous run:
-
-```
-compiled three for h = 3, w = 3, on cpu
-  %0 = input "grid" : u8{_X: 3, _Y: 3}                      caller's tensor, 9 B
-  %1 = translate %0 by {_X: 1} fill 0 : u8{_X: 3, _Y: 3}    new tensor per run, 9 B
-  %2 = translate %0 by {_X: -1} fill 0 : u8{_X: 3, _Y: 3}   new tensor per run, 9 B
-  %3 = join %1, %0, %2 along _Z : u8{_X: 3, _Y: 3, _Z: 3}   view of %0, %1, %2, no memory
-  out "out0" = %3                                           copied into the output tensor, 27 B
-  memory per run: 0 B for constants, 18 B for intermediates, 27 B for outputs (run only)
-```
-
-Operations that compute new values, such as `reduce`, read their inputs through views, so
-summing a stack of translations along `_Z` reads each translation where it is:
+Operations that compute new values (`reduce`, `cast`, `gather`) read their inputs through
+views, so summing a stack of translations reads the grid itself, three times, with the
+masks applied as it goes. The only tensor computed is the sum:
 
 ```
 compiled neighbours for h = 3, w = 3, on cpu
   %0 = input "grid" : u8{_X: 3, _Y: 3}                      caller's tensor, 9 B
-  %1 = translate %0 by {_X: 1} fill 0 : u8{_X: 3, _Y: 3}    new tensor per run, 9 B
-  %2 = translate %0 by {_X: -1} fill 0 : u8{_X: 3, _Y: 3}   new tensor per run, 9 B
-  %3 = join %1, %0, %2 along _Z : u8{_X: 3, _Y: 3, _Z: 3}   view of %0, %1, %2, no memory
+  %1 = translate %0 by {_X: 1} fill 0 : u8{_X: 3, _Y: 3}    view of %0, no memory
+  %2 = translate %0 by {_X: -1} fill 0 : u8{_X: 3, _Y: 3}   view of %0, no memory
+  %3 = join %1, %0, %2 along _Z : u8{_X: 3, _Y: 3, _Z: 3}   view of %0, no memory
   %4 = reduce %3 over _Z with sum : u8{_X: 3, _Y: 3}        new tensor per run, 9 B
   out "out0" = %4                                           copied into the output tensor, 9 B
-  memory per run: 0 B for constants, 27 B for intermediates, 9 B for outputs (run only)
+  memory per run: 0 B for constants, 9 B for intermediates, 9 B for outputs (run only)
 ```
 
-`translate`, `broadcast` with repeats, and `reshape` of non-contiguous data still produce new
-tensors. Program outputs are always copied into their own tensors.
+A view that can't be described as one contiguous run (a pivot, a join, a translate or a
+repeat) is copied when a later `reshape` needs its elements in layout order, and a
+translate entirely past the edge (an offset at least as large as the size) is `fill only`.
+Program outputs are always copied into their own tensors.
 
 ### Not here yet
 
@@ -733,9 +730,8 @@ program cc
   out "out0" = %9
 ```
 
-The joins, reshape and broadcast are views; the translations and the products are new
-tensors. For a 3×3 kernel on a large grid that is eight translated copies and nine products
-per element. Fusing them into the sum is a job for a future planner.
+The translations, joins, reshape and broadcast are views; the products are a new tensor,
+nine per element for a 3×3 kernel. Fusing them into the sum is a job for a future planner.
 
 ## Examples
 
@@ -773,8 +769,8 @@ sbt "examples/runMain bmaso.tensoralg.examples.life.LifeMain --size 10000 --gene
 Options: `--size N` (or `--width` and `--height`), `--generations`, `--every`, `--seed`,
 `--density` (the share of live cells at the start) and `--out` (the snapshot directory,
 `snapshots` by default). The run prints the program's `explain`, which for a 10,000 × 10,000
-grid reports about 1 GB of intermediate tensors per generation: the eight translations, the
-codes and the result. Making translations views (roadmap slice 12a) will remove most of it.
+grid reports about 191 MiB of intermediate tensors per generation: the codes and the
+result. The eight translations and the join are views of the grid.
 
 ## Building
 

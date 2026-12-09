@@ -86,11 +86,17 @@ private[tensoralg] object View:
   /** A dense tensor's memory viewed with a different (dense) shape of the same size. */
   def asShape(t: HostTensor[?], shape: Shape): View = View(t.segment, t.elemType, ViewShape.dense(shape))
 
-/** Where a node's elements are: a tree whose leaves are [[Strided]] views of root tensors.
+/** Where a node's elements are: a tree whose leaves are [[Strided]] views of root tensors
+  * (or [[Filled]], which needs none).
   *
-  * A [[Joined]] node places its parts one after another along a dimension, so a join of
-  * several tensors is described without copying any of them. Trees are built when a program
-  * is compiled, from the concrete shapes alone; [[pieces]] then locates the elements of a row.
+  *  - [[Joined]] places its parts one after another along a dimension, so a join of several
+  *    tensors is described without copying any of them.
+  *  - [[Masked]] places a view inside a larger shape, with a fill value everywhere else: a
+  *    translate.
+  *  - [[Tiled]] repeats a view, coordinates wrapping around: a broadcast with repeats.
+  *
+  * Trees are built when a program is compiled, from the concrete shapes alone;
+  * [[Piece.of]] then locates the elements of a row.
   */
 private[tensoralg] sealed trait ViewTree:
 
@@ -110,7 +116,52 @@ private[tensoralg] final case class Strided(root: Expr[?], layout: ViewShape) ex
 private[tensoralg] final case class Joined(dim: Dim, shape: Shape, parts: List[(Long, ViewTree)]) extends ViewTree:
   def roots: List[Expr[?]] = parts.flatMap(_._2.roots).distinct
 
+/** One element value, stored once, so that a run of any length of it is a piece with stride
+  * 0. Held in a heap `long[]`, so aligned for every element type, and never released. */
+private[tensoralg] final class FillValue private (val segment: MemorySegment):
+  override def toString: String = "FillValue"
+
+private[tensoralg] object FillValue:
+
+  /** `value`, a valid host value of `et`. */
+  def of(et: ElemType[?], value: Any): FillValue =
+    val seg = MemorySegment.ofArray(new Array[Long](1))
+    et.write(seg, 0L, value.asInstanceOf[et.Host])
+    new FillValue(seg)
+
+/** `inner` placed at `offset` within `shape`, with `fill` everywhere else: element `i` is
+  * `inner(i - offset)` where `0 <= i(d) - offset(d) < inner.shape(d)` along every dimension.
+  *
+  * Built so that some of `inner` always shows, and offsets are smaller than the sizes, so
+  * coordinate arithmetic can't overflow. */
+private[tensoralg] final case class Masked(inner: ViewTree, shape: Shape, offset: Offset, fill: FillValue)
+    extends ViewTree:
+  def roots: List[Expr[?]] = inner.roots
+
+  /** The dimensions along which a row's coordinates are checked against the mask. */
+  val dims: IArray[Dim] =
+    IArray.from((shape.support.toList ++ inner.shape.support.toList ++ offset.support.toList).distinct.sortBy(_.ordinal))
+
+/** `inner` repeated out to `shape`: element `i` is `inner(j)` with
+  * `j(d) = (i(d) + phase(d)) mod inner.shape(d)` along every dimension. */
+private[tensoralg] final case class Tiled(inner: ViewTree, shape: Shape, phase: Offset) extends ViewTree:
+  def roots: List[Expr[?]] = inner.roots
+
+  /** The dimensions along which a row's coordinates are wrapped. */
+  val dims: IArray[Dim] =
+    IArray.from((shape.support.toList ++ inner.shape.support.toList).distinct.sortBy(_.ordinal))
+
+/** Every element is `fill`. */
+private[tensoralg] final case class Filled(shape: Shape, fill: FillValue) extends ViewTree:
+  def roots: List[Expr[?]] = Nil
+
 private[tensoralg] object ViewTree:
+
+  private def all(dims: List[Dim]*): List[Dim] = dims.flatten.distinct.toList
+
+  private def swapIn(o: Offset, d1: Dim, d2: Dim): Offset =
+    def swap(d: Dim): Dim = if d == d1 then d2 else if d == d2 then d1 else d
+    Offset(o.support.toList.map(d => swap(d) := o(d))*)
 
   private def withCoord(i: Index, d: Dim, v: Long): Index =
     Index((i.support.toList.filterNot(_ == d).map(x => x := i(x)) :+ (d := v))*)
@@ -133,6 +184,30 @@ private[tensoralg] object ViewTree:
       kept match
         case List((_, only)) => only
         case _               => Joined(d, size, kept)
+    case Masked(inner, shape, offset, fill) =>
+      // the part of `inner` the slice shows, and where it lands in the slice
+      val dims = all(size.support.toList, from.support.toList, shape.support.toList, inner.shape.support.toList, offset.support.toList)
+      val ranges = dims.map { d =>
+        val lo = from(d) - offset(d) // in inner's coordinates
+        val hi = lo + size(d)
+        (d, lo, math.max(0L, lo), math.min(inner.shape(d), hi))
+      }
+      if ranges.exists((_, _, a, b) => a >= b) then Filled(size, fill)
+      else
+        val shown = slice(
+          inner,
+          Index(ranges.map((d, _, a, _) => d := a)*),
+          Shape(ranges.map((d, _, a, b) => d := b - a)*)
+        )
+        val at = Offset(ranges.map((d, lo, a, _) => d := a - lo)*)
+        if at == Offset.zero && shown.shape == size then shown else Masked(shown, size, at, fill)
+    case Tiled(inner, _, phase) =>
+      val dims = all(size.support.toList, from.support.toList, inner.shape.support.toList, phase.support.toList)
+      val start = dims.map(d => d -> Math.floorMod(phase(d) + from(d), inner.shape(d)))
+      if start.forall((d, p) => p + size(d) <= inner.shape(d)) then
+        slice(inner, Index(start.map((d, p) => d := p)*), size) // within one tile
+      else Tiled(inner, size, Offset(start.map((d, p) => d := p)*))
+    case Filled(_, fill) => Filled(size, fill)
 
   /** `t` with dimensions `d1` and `d2` exchanged; `to` is the resulting shape. */
   def pivot(t: ViewTree, d1: Dim, d2: Dim, to: Shape): ViewTree =
@@ -142,17 +217,36 @@ private[tensoralg] object ViewTree:
       case Strided(root, layout) => Strided(root, layout.pivoted(d1, d2, to))
       case Joined(d, _, parts) =>
         Joined(swap(d), to, parts.map((start, part) => (start, pivot(part, d1, d2, swapped(part.shape)))))
+      case Masked(inner, _, offset, fill) =>
+        Masked(pivot(inner, d1, d2, swapped(inner.shape)), to, swapIn(offset, d1, d2), fill)
+      case Tiled(inner, _, phase) => Tiled(pivot(inner, d1, d2, swapped(inner.shape)), to, swapIn(phase, d1, d2))
+      case Filled(_, fill)        => Filled(to, fill)
 
   /** `t` broadcast to `to` along dimensions where it has size 1 (sizes elsewhere unchanged). */
   def broadcastFromOne(t: ViewTree, to: Shape): ViewTree = t match
     case Strided(root, layout) => Strided(root, layout.broadcastFromOne(to))
     case Joined(d, _, parts) =>
       Joined(d, to, parts.map((start, part) => (start, broadcastFromOne(part, withSize(to, d, part.shape(d))))))
+    case Masked(inner, shape, offset, fill) =>
+      // along a broadcast dimension the mask has size 1 and shows inner, at offset 0
+      val grown = to.support.toList.filter(d => shape(d) == 1L)
+      val innerTo = Shape(all(inner.shape.support.toList, grown).map(d => d := (if grown.contains(d) then to(d) else inner.shape(d)))*)
+      Masked(broadcastFromOne(inner, innerTo), to, offset, fill)
+    case Tiled(inner, shape, phase) =>
+      // along a broadcast dimension the tiling has size 1: fix inner's coordinate there first
+      val grown  = to.support.toList.filter(d => shape(d) == 1L)
+      val fixed  = slice(inner, Index(grown.map(d => d := Math.floorMod(phase(d), inner.shape(d)))*), Shape(inner.shape.support.toList.filterNot(grown.contains).map(d => d := inner.shape(d))*))
+      val innerTo = Shape(all(fixed.shape.support.toList, grown).map(d => d := (if grown.contains(d) then to(d) else fixed.shape(d)))*)
+      Tiled(broadcastFromOne(fixed, innerTo), to, Offset(phase.support.toList.filterNot(grown.contains).map(d => d := phase(d))*))
+    case Filled(_, fill) => Filled(to, fill)
 
   /** The same elements with shape `to`, if `t` is a contiguous [[Strided]] view. */
   def reshape(t: ViewTree, to: Shape): Option[ViewTree] = t match
     case Strided(root, layout) => layout.reshaped(to).map(Strided(root, _))
     case Joined(_, _, _)       => None // never contiguous
+    case Masked(_, _, _, _)    => None
+    case Tiled(_, _, _)        => None
+    case Filled(_, fill)       => Some(Filled(to, fill))
 
   /** `trees` placed one after another along `d`, giving `shape`. A part that is itself joined
     * along `d` is flattened into the list. */
@@ -166,6 +260,29 @@ private[tensoralg] object ViewTree:
       ps
     }
     Joined(d, shape, parts)
+
+  /** `t` (of `shape`) translated by `offset`, with `fill` for elements shifted in. An offset
+    * at least as large as the size along some dimension leaves nothing of `t`. */
+  def translate(t: ViewTree, shape: Shape, offset: Offset, fill: FillValue): ViewTree =
+    if offset.support.exists(d => offset(d) >= shape(d) || offset(d) <= -shape(d)) then Filled(shape, fill)
+    else if offset == Offset.zero then t
+    else Masked(t, shape, offset, fill)
+
+  /** `t` repeated out to `to`, whose sizes are whole multiples of `t`'s. */
+  def tile(t: ViewTree, to: Shape): ViewTree = t match
+    case Filled(_, fill) => Filled(to, fill)
+    case Tiled(inner, shape, phase) if all(shape.support.toList, inner.shape.support.toList).forall(d => shape(d) % inner.shape(d) == 0L) =>
+      Tiled(inner, to, phase) // a whole number of tiles, repeated again
+    case _ => Tiled(t, to, Offset.zero)
+
+  /** `t` (of `in`) broadcast to `out`: repeated along dimensions where its size is greater
+    * than 1, and broadcast from size 1 elsewhere. */
+  def broadcast(t: ViewTree, in: Shape, out: Shape): ViewTree =
+    val repeated = out.support.toList.filter(d => in(d) > 1L && out(d) != in(d))
+    val tiled =
+      if repeated.isEmpty then t
+      else tile(t, Shape(in.support.toList.map(d => d := (if repeated.contains(d) then out(d) else in(d)))*))
+    if tiled.shape == out then tiled else broadcastFromOne(tiled, out)
 
 end ViewTree
 
@@ -239,6 +356,51 @@ private[tensoralg] object Piece:
           val hi = math.min(x0 + length, start + part.shape(rowDim))
           if lo < hi then of(part, memory, rowDim, coords, lo - start, hi - lo, out)
         }
+
+      case Filled(_, fill) => out += Piece(fill.segment, 0L, 0L, length)
+
+      case m @ Masked(inner, _, offset, fill) =>
+        // the row's coordinates in inner, unless the row misses inner entirely
+        var c      = coords
+        var inside = true
+        var k      = 0
+        while inside && k < m.dims.length do
+          val d = m.dims(k)
+          if d != rowDim then
+            val s = coords(d) - offset(d)
+            if s < 0L || s >= inner.shape(d) then inside = false else c = c.updated(d, s)
+          k += 1
+        val o  = offset(rowDim)
+        val lo = math.max(x0, o)
+        val hi = math.min(x0 + length, o + inner.shape(rowDim))
+        if !inside || lo >= hi then out += Piece(fill.segment, 0L, 0L, length)
+        else
+          if lo > x0 then out += Piece(fill.segment, 0L, 0L, lo - x0)
+          of(inner, memory, rowDim, c, lo - o, hi - lo, out)
+          if hi < x0 + length then out += Piece(fill.segment, 0L, 0L, x0 + length - hi)
+
+      case t @ Tiled(inner, _, phase) =>
+        var c = coords
+        var k = 0
+        while k < t.dims.length do
+          val d = t.dims(k)
+          if d != rowDim then c = c.updated(d, Math.floorMod(coords(d) + phase(d), inner.shape(d)))
+          k += 1
+        val n = inner.shape(rowDim)
+        if n == 1L then
+          // one element, repeated: a single piece with stride 0
+          val before = out.length
+          of(inner, memory, rowDim, c, 0L, 1L, out)
+          val p = out(before)
+          out(before) = Piece(p.segment, p.pos, 0L, length)
+        else
+          var at        = Math.floorMod(x0 + phase(rowDim), n)
+          var remaining = length
+          while remaining > 0L do
+            val run = math.min(n - at, remaining)
+            of(inner, memory, rowDim, c, at, run, out)
+            remaining -= run
+            at = 0L
 
 end Piece
 

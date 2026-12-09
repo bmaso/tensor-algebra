@@ -98,10 +98,10 @@ class SliceSpec extends CatsEffectSuite:
         c.explain,
         """compiled shifted for h = 3, w = 3, on cpu
           |  %0 = input "grid" : u8{_X: 3, _Y: 3}                                caller's tensor, 9 B
-          |  %1 = translate %0 by {_X: 1} fill 0 : u8{_X: 3, _Y: 3}              new tensor per run, 9 B
-          |  %2 = slice %1 from {_X: 1} size {_X: 2, _Y: 3} : u8{_X: 2, _Y: 3}   view of %1, no memory
+          |  %1 = translate %0 by {_X: 1} fill 0 : u8{_X: 3, _Y: 3}              view of %0, no memory
+          |  %2 = slice %1 from {_X: 1} size {_X: 2, _Y: 3} : u8{_X: 2, _Y: 3}   view of %0, no memory
           |  out "out0" = %2                                                     copied into the output tensor, 6 B
-          |  memory per run: 0 B for constants, 9 B for intermediates, 6 B for outputs (run only)""".stripMargin
+          |  memory per run: 0 B for constants, 0 B for intermediates, 6 B for outputs (run only)""".stripMargin
       )
     }
 

@@ -144,23 +144,23 @@ class CrossCorrelateSpec extends CatsEffectSuite:
         |  out "out0" = %9""".stripMargin
     )
 
-  test("explain: the stacks are views"):
+  test("explain: the translations and stacks are views"):
     CpuExecutor.resource[IO].use(_.compile(cc, Sizing.empty)).map { c =>
       assertEquals(
         c.explain,
           """compiled cc on cpu
             |  %0 = input "m" : i32{_X: 4}                               caller's tensor, 16 B
-            |  %1 = translate %0 by {_X: 1} fill 0 : i32{_X: 4}          new tensor per run, 16 B
-            |  %2 = translate %0 by {_X: -1} fill 0 : i32{_X: 4}         new tensor per run, 16 B
-            |  %3 = join %1, %0, %2 along _Y : i32{_X: 4, _Y: 3}         view of %0, %1, %2, no memory
+            |  %1 = translate %0 by {_X: 1} fill 0 : i32{_X: 4}          view of %0, no memory
+            |  %2 = translate %0 by {_X: -1} fill 0 : i32{_X: 4}         view of %0, no memory
+            |  %3 = join %1, %0, %2 along _Y : i32{_X: 4, _Y: 3}         view of %0, no memory
             |  %4 = const : i32{_X: 3}                                   new tensor per run, 12 B
             |  %5 = reshape %4 to {_Y: 3} : i32{_Y: 3}                   view of %4, no memory
             |  %6 = broadcast %5 to {_X: 4} : i32{_X: 4, _Y: 3}          view of %4, no memory
-            |  %7 = join %3, %6 along _Z : i32{_X: 4, _Y: 3, _Z: 2}      view of %0, %1, %2, %4, no memory
+            |  %7 = join %3, %6 along _Z : i32{_X: 4, _Y: 3, _Z: 2}      view of %0, %4, no memory
             |  %8 = reduce %7 over _Z with product : i32{_X: 4, _Y: 3}   new tensor per run, 48 B
             |  %9 = reduce %8 over _Y with sum : i32{_X: 4}              new tensor per run, 16 B
             |  out "out0" = %9                                           copied into the output tensor, 16 B
-            |  memory per run: 12 B for constants, 96 B for intermediates, 16 B for outputs (run only)""".stripMargin
+            |  memory per run: 12 B for constants, 64 B for intermediates, 16 B for outputs (run only)""".stripMargin
       )
     }
 

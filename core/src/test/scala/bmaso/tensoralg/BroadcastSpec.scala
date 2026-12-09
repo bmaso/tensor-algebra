@@ -3,7 +3,7 @@ package bmaso.tensoralg
 import cats.effect.IO
 import munit.CatsEffectSuite
 
-import OperationTesting.result
+import OperationTesting.resultBoth as result
 
 class BroadcastSpec extends CatsEffectSuite:
 

@@ -38,14 +38,14 @@ class LifeSpec extends CatsEffectSuite:
     val start = Grid.random(64, 64, seed = 42L, density = 0.35)
     generations(64, 64, start, 100).map(assertEquals(_, reference(64, 64, start, 100)))
 
-  test("explain: the joins are views; the translations, codes and result are tensors"):
+  test("explain: the translations and the join are views of the grid; the codes and result are tensors"):
     CpuExecutor.resource[IO].use(_.compile(Life.program, Sizing(Life.Width := 64, Life.Height := 64))).map { c =>
       val lines = c.explain.linesIterator.toList
       def nodes(op: String) = lines.filter(_.contains(s" = $op "))
       assertEquals(nodes("translate").size, 8)
-      nodes("translate").foreach(l => assert(l.contains("new tensor per run"), l))
-      nodes("join").foreach(l => assert(l.endsWith("no memory"), l))
-      (nodes("reduce") ++ nodes("gather")).foreach(l => assert(l.contains("new tensor per run"), l))
+      (nodes("translate") ++ nodes("join")).foreach(l => assert(l.endsWith("view of %0, no memory"), l))
+      (nodes("reduce") ++ nodes("gather")).foreach(l => assert(l.endsWith("new tensor per run, 4.0 KiB"), l))
+      assert(lines.last.contains("8.0 KiB for intermediates"), lines.last)
     }
 
 end LifeSpec

@@ -130,20 +130,20 @@ Stacking along a new dimension, and concatenating along an existing one.
 ### 12a. Views for translate and repeats
 
 Slices 7 and 8 made index-only operations views in the CPU executor, with a policy choosing
-between viewing and materializing each node. Two operations still have only a materialized
-implementation; this slice gives them views too:
+between viewing and materializing each node. This slice gives the last two their views:
 
-- `translate` as a **masked view**: elements outside a region read as the fill value.
-- `broadcast` with repeats as a **modular view**: coordinates along a dimension wrap around
-  (`i mod n`), which strides alone can't express.
+- `translate` as a **masked view** (`Masked`): its input's view placed at an offset within
+  the shape, with every element shifted in from outside reading the fill value. A translate
+  entirely past the edge is all fill (`Filled`).
+- `broadcast` with repeats as a **tiled view** (`Tiled`): coordinates wrap around
+  (`(i + phase) mod n`), which strides alone can't express.
 
-Each is a new kind of view tree node: row splitting (`pieces`) handles it (fill pieces and
-data pieces; repeated runs), with combination rules for `slice`, `pivot`, `join` and the
-rest, and tests under both the "view" and "materialize" policies.
-
-A mature implementation needs these, and a future planner/optimizer benefits from having
-both implementations to choose between. The slice 12 Life run on a 10,000 × 10,000 grid
-provides measurements to compare against: its eight translations are currently new tensors.
+Row splitting (`Piece.of`) handles each: a run of fill is a piece with stride 0 over a
+single stored fill value, so every kernel reads the new views unchanged. `slice`, `pivot`,
+`broadcast` and `join` combine with them (a slice inside the input loses its mask; a slice
+within one tile is a plain view); `reshape` still copies them. The old translate and repeat
+kernels are gone: materializing any view is a copy of it. Tests run under both the "view"
+and "materialize" policies.
 
 **Baseline (slice 12, 2026-12-09).** `LifeMain --size 10000 --generations 100 --every 25`
 on an Apple M3 Max with 48 GB, JDK 27, single-threaded CPU executor:
@@ -159,10 +159,34 @@ on an Apple M3 Max with 48 GB, JDK 27, single-threaded CPU executor:
 With translations as masked views, `explain` should drop the eight translations (763 MiB),
 leaving 191 MiB of intermediates per run.
 
-The run also printed cats-effect "CPU is probably starving" warnings: each node's kernel
-runs as one long step on the compute pool (the reduce and gather take hundreds of
-milliseconds each at this size). Whether kernels should `cede`, be split into chunks, or run
-on a separate pool is an open question for the executor.
+**After slice 12a (2026-12-09).** Same command and machine:
+
+| Measure | Baseline (12) | After 12a |
+|---|---|---|
+| Intermediates per run (`explain`) | 953.7 MiB | 190.7 MiB: just the codes and the looked-up result |
+| Time per generation | 1,343 ms on average | 1,604 ms on average (1,566–1,729 ms after the first) |
+| First generation | 1,588 ms | 1,771 ms |
+
+Memory fell five-fold, but each generation is about 19% slower. The sum still makes 17
+passes over the whole grid (one per joined part, each reading and writing the 100 MB
+accumulator), and these now read through masks; a likely extra cost is that the hot reduce
+loop now sees fill pieces in a heap segment as well as the grid's native memory, which
+usually makes the JIT's code slower. Not measured further: the CPU executor is the reference
+implementation, and speed is not its goal. A plain Java loop over a `byte[]` would very
+likely be several times faster; closing that gap (fusion, loop order, tiling, dividing the
+work) is a planner's job.
+
+### 12b. Kernels on the cats-effect compute pool
+
+The slice 12 run printed cats-effect "CPU is probably starving" warnings: each node's kernel
+runs as one long, uninterrupted step on the compute pool (the reduce and gather take
+hundreds of milliseconds each at 10,000 × 10,000), holding up anything else the program
+does.
+
+- Compare: yielding (`cede`) partway through a kernel, splitting kernels into chunks of
+  rows, and running kernels on a dedicated pool.
+- *Done when:* the 10,000 × 10,000 Life run prints no starvation warnings, at no worse time
+  than its 12a measurement.
 
 ### 13. Documentation
 
