@@ -236,7 +236,7 @@ sealed abstract class Expr[E]:
   final def gather[I](using et: ElemType[E])(
       indices: Expr[I],
       outOfBounds: OutOfBounds[et.Host] = OutOfBounds.Fill(et.zero)
-  )(using IndexType[I]): Expr[E] =
+  )(using indexType: IndexType[I]): Expr[E] =
     checkArg(
       shape.entries.size <= 1,
       s"gather needs a table along at most one dimension, but its shape is ${shape.render}"
@@ -244,7 +244,7 @@ sealed abstract class Expr[E]:
     val policy = outOfBounds match
       case OutOfBounds.Fill(v) => OutOfBounds.Fill(et.check(v))
       case OutOfBounds.Clamp   => OutOfBounds.Clamp
-    new Gather[E](this, indices, policy)
+    new Gather[E](this, indices, indexType.kind, policy)
 
   /** Checks that can only be made once every node's concrete shape is known.
     * @return a message describing the first problem found, if any
@@ -592,6 +592,7 @@ end Cast
 final class Gather[E] private[tensoralg] (
     val table: Expr[E],
     val indices: Expr[?],
+    val indexKind: ElemKind, // U8, I32 or I64, from the IndexType evidence
     val outOfBounds: OutOfBounds[Any]
 ) extends Expr[E]:
 

@@ -157,6 +157,39 @@ object HostTensor:
       }
     }
 
+  extension (t: HostTensor[U8])
+
+    /** Every element of a `U8` tensor as one byte (0 to 255 read back as `b & 0xff`), in
+      * layout order, copied in bulk. For large grids this takes a quarter of the memory of
+      * `toArray`, whose elements are `Int`s.
+      * @throws UnsupportedOperationException if there are more elements than a JVM array can hold
+      * @throws IllegalStateException if the tensor has been released
+      */
+    def toBytes: Array[Byte] =
+      val n = t.layout.byteSize
+      if n > MaxArrayLength then
+        throw new UnsupportedOperationException(s"$t has $n elements, more than a JVM array can hold")
+      val out = new Array[Byte](n.toInt)
+      MemorySegment.copy(t.segment, 0L, MemorySegment.ofArray(out), 0L, n)
+      out
+
+  end extension
+
+  /** A `U8` tensor holding `bytes`, given in layout order (`_X` varying fastest) and copied in
+    * bulk. Each byte is one element, `b & 0xff`, so every byte is a valid value.
+    * @note raises `IllegalArgumentException` if `bytes` does not have exactly
+    *   `shape.elementCount` elements
+    */
+  def fromBytes[F[_]](shape: Shape)(bytes: Array[Byte])(using S: Sync[F]): Resource[F, HostTensor[U8]] =
+    Resource.eval(S.delay {
+      checkArg(
+        bytes.length.toLong == shape.elementCount,
+        s"fromBytes needs ${shape.elementCount} bytes for ${shape.toExpr.render}, got ${bytes.length}"
+      )
+    }).flatMap(_ => allocate[F, U8](shape)).evalTap { t =>
+      S.delay(MemorySegment.copy(MemorySegment.ofArray(bytes), 0L, t.segment, 0L, bytes.length.toLong))
+    }
+
   /** A tensor holding `values`, given in layout order (`_X` varying fastest).
     * @note raises `IllegalArgumentException` if `values` does not have exactly
     *   `shape.elementCount` elements, or holds an invalid element value

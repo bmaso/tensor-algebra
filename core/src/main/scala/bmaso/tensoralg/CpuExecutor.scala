@@ -208,7 +208,7 @@ private final class CpuCompiled[F[_], I, O](
           case g: Gather[?] =>
             computed(g)(dst =>
               CpuKernels.gather(
-                treeOf(g.table), g.tableDim, treeOf(g.indices), g.indices.elemType.kind, memory, dst, g.outOfBounds
+                treeOf(g.table), g.tableDim, treeOf(g.indices), g.indexKind, memory, dst, g.outOfBounds
               )
             )
           case _: Slice[?] | _: Pivot[?] | _: Join[?] =>

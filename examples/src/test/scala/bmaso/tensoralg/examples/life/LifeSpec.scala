@@ -1,0 +1,51 @@
+package bmaso.tensoralg.examples.life
+
+import bmaso.tensoralg.*
+import cats.effect.IO
+import munit.CatsEffectSuite
+
+class LifeSpec extends CatsEffectSuite:
+
+  /** Generations 0 to `n` of the tensor program, as lists of cells. */
+  private def generations(width: Int, height: Int, start: Array[Byte], n: Int): IO[List[List[Byte]]] =
+    LifeSimulation.snapshots[IO](width, height, start, every = 1).take(n.toLong + 1).map(_.cells.toList).compile.toList
+
+  private def reference(width: Int, height: Int, start: Array[Byte], n: Int): List[List[Byte]] =
+    LifeReference.run(width, height, start, n).map(_.toList)
+
+  test("a block is unchanged"):
+    val start = Grid.place(4, 4, (Pattern.Block, 1, 1))
+    generations(4, 4, start, 3).map(gs => gs.foreach(g => assertEquals(g, start.toList)))
+
+  test("a blinker has period 2"):
+    val start = Grid.place(5, 5, (Pattern.Blinker, 1, 2))
+    generations(5, 5, start, 4).map { gs =>
+      assertNotEquals(gs(1), gs(0))
+      assertEquals(gs(2), gs(0))
+      assertEquals(gs(3), gs(1))
+      assertEquals(gs(4), gs(0))
+    }
+
+  test("after 4 generations a glider is the original moved by (1, 1)"):
+    val start = Grid.place(16, 16, (Pattern.Glider, 2, 2))
+    generations(16, 16, start, 4).map(gs => assertEquals(gs(4), Grid.place(16, 16, (Pattern.Glider, 3, 3)).toList))
+
+  test("an R-pentomino matches the reference for 50 generations"):
+    val start = Grid.place(64, 64, (Pattern.RPentomino, 30, 30))
+    generations(64, 64, start, 50).map(assertEquals(_, reference(64, 64, start, 50)))
+
+  test("a random 64×64 grid matches the reference for 100 generations, edges included"):
+    val start = Grid.random(64, 64, seed = 42L, density = 0.35)
+    generations(64, 64, start, 100).map(assertEquals(_, reference(64, 64, start, 100)))
+
+  test("explain: the joins are views; the translations, codes and result are tensors"):
+    CpuExecutor.resource[IO].use(_.compile(Life.program, Sizing(Life.Width := 64, Life.Height := 64))).map { c =>
+      val lines = c.explain.linesIterator.toList
+      def nodes(op: String) = lines.filter(_.contains(s" = $op "))
+      assertEquals(nodes("translate").size, 8)
+      nodes("translate").foreach(l => assert(l.contains("new tensor per run"), l))
+      nodes("join").foreach(l => assert(l.endsWith("no memory"), l))
+      (nodes("reduce") ++ nodes("gather")).foreach(l => assert(l.contains("new tensor per run"), l))
+    }
+
+end LifeSpec

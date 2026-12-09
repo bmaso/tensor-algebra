@@ -196,10 +196,16 @@ The constructors, all returning `Resource[F, HostTensor[E]]` for any `F[_]: Sync
 | `HostTensor.fill[F, E](shape)(value)` | every element `value` |
 | `HostTensor.tabulate[F, E](shape)(i => …)` | the function's value at each index |
 | `HostTensor.fromArray[F, E](shape)(array)` | the array's values, in layout order |
+| `HostTensor.fromBytes[F](shape)(bytes)` | a `U8` tensor of the bytes, in layout order |
 
 Reading (`t(i)`) and writing (`t(i) = v`) individual elements are ordinary synchronous calls,
 since wrapping every element access in an effect would be far too slow; the `Resource` is the
 effectful boundary.
+
+For large `U8` tensors, `fromBytes` and `t.toBytes` move the whole tensor in one bulk copy,
+one byte per element (a byte `b` is the value `b & 0xff`). `toArray` gives a `U8` tensor's
+elements as `Int`s, which takes four times the memory: 400 MB for a 10,000 × 10,000 grid
+instead of 100 MB. `toBytes` is only for `U8` tensors; anything else doesn't compile.
 
 ### Layout
 
@@ -730,6 +736,45 @@ program cc
 The joins, reshape and broadcast are views; the translations and the products are new
 tensors. For a 3×3 kernel on a large grid that is eight translated copies and nine products
 per element. Fusing them into the sum is a job for a future planner.
+
+## Examples
+
+The build has two subprojects: `core`, the library, and `examples`, programs built on the
+library's public API. `sbt test` runs both test suites; `sbt core/test` runs the library's
+alone.
+
+### Conway's Game of Life
+
+`bmaso.tensoralg.examples.life.Life.program` computes one generation of a grid of any size,
+with cells beyond the edges counted as dead. It encodes each cell's neighbourhood as one
+number and looks it up in a rule table:
+
+```scala
+def codes(grid: Expr[U8]): Expr[U8] =          // 9·alive + live neighbours, 0 to 17
+  val parts = neighbours.map(o => grid.translate(o)) ++ List.fill(9)(grid)
+  parts.head.join(_Z, parts.tail*).reduce(_Z)(Sum)
+
+def generation(grid: Expr[U8]): Expr[U8] = rule.gather(codes(grid))   // 1 at codes 3, 11, 12
+```
+
+The nine copies of `grid` in the join are views of one tensor, so they cost nothing;
+`grid.crossCorrelate(k)` with a kernel weighted 9 at the centre gives the same codes, but
+computes nine products per cell on the way.
+
+`LifeSimulation.steps` compiles the program once and runs it as an fs2 stream, one
+generation per element. Two grid tensors take turns as the current and next generation
+(with `runInto`), each step is timed, and every *k*-th generation comes with a snapshot.
+`Pbm.write` writes snapshots as binary PBM images. To run Life on a random grid:
+
+```
+sbt "examples/runMain bmaso.tensoralg.examples.life.LifeMain --size 10000 --generations 100 --every 25"
+```
+
+Options: `--size N` (or `--width` and `--height`), `--generations`, `--every`, `--seed`,
+`--density` (the share of live cells at the start) and `--out` (the snapshot directory,
+`snapshots` by default). The run prints the program's `explain`, which for a 10,000 × 10,000
+grid reports about 1 GB of intermediate tensors per generation: the eight translations, the
+codes and the result. Making translations views (roadmap slice 12a) will remove most of it.
 
 ## Building
 

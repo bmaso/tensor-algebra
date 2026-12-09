@@ -110,13 +110,22 @@ Stacking along a new dimension, and concatenating along an existing one.
 
 ### 12. Game of Life
 
-- An `examples` sbt subproject with the one-generation program and a Scala loop over it:
-  two buffers alternating as current and next generation via `runInto`, and an fs2
-  stream of snapshots written as PBM images.
+- The build split into two sbt subprojects, `core` (the library) and `examples`, both
+  aggregated by the root project so `sbt test` runs both.
+- An `examples` subproject with:
+  - `Life.program`: one generation, encoding each cell as `9·alive + live neighbours` (a
+    join of the 8 translations and 9 views of the grid, summed) and looking the code up in
+    an 18-entry rule table with `gather`;
+  - `LifeSimulation.steps`: an fs2 stream of timed generations, two buffers alternating as
+    current and next generation via `runInto`, with periodic snapshots;
+  - `Pbm.write`: snapshots as binary PBM images;
+  - `LifeMain`: a runnable main for large runs.
+- Library additions: `HostTensor.fromBytes` and `toBytes` for bulk `U8` data.
 - Tests: a block is unchanged; a blinker repeats every 2 generations; after 4
-  generations a glider equals the original translated by (1, 1); a random 64×64 grid
-  matches a plain nested-loop simulator cell for cell for 100 generations.
-- *Done when:* the 10,000 × 10,000 run completes. No speed target.
+  generations a glider equals the original translated by (1, 1); an R-pentomino and a
+  random 64×64 grid match a plain nested-loop simulator cell for cell (50 and 100
+  generations); the two encodings agree on random grids.
+- *Done when:* 100 generations of a random 10,000 × 10,000 grid complete. No speed target.
 
 ### 12a. Views for translate and repeats
 

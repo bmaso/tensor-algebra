@@ -16,21 +16,49 @@ Global / onLoad := {
   }
 }
 
+lazy val commonSettings = Seq(
+  scalacOptions ++= Seq(
+    "-deprecation",
+    "-feature",
+    "-unchecked",
+    "-Wunused:all"
+  )
+)
+
+val testDependencies = Seq(
+  // munit itself comes in transitively from both of these
+  "org.typelevel" %% "munit-cats-effect" % "2.2.1" % Test,
+  "org.scalameta" %% "munit-scalacheck"  % "1.3.1" % Test
+)
+
+// The root project only aggregates the others, so `sbt test` and `sbt compile` cover both.
 lazy val root = (project in file("."))
+  .aggregate(core, examples)
   .settings(
+    name           := "tensor-algebra-root",
+    publish / skip := true
+  )
+
+// The library.
+lazy val core = (project in file("core"))
+  .settings(
+    commonSettings,
     name := "tensor-algebra",
-    scalacOptions ++= Seq(
-      "-deprecation",
-      "-feature",
-      "-unchecked",
-      "-Wunused:all"
-    ),
     libraryDependencies ++= Seq(
       "org.typelevel" %% "cats-core"   % "2.13.0",
       "org.typelevel" %% "cats-effect" % "3.7.1",
-      "co.fs2"        %% "fs2-core"    % "3.16.0",
-      // munit itself comes in transitively from both of these
-      "org.typelevel" %% "munit-cats-effect" % "2.2.1" % Test,
-      "org.scalameta" %% "munit-scalacheck"  % "1.3.1" % Test
-    )
+      "co.fs2"        %% "fs2-core"    % "3.16.0"
+    ) ++ testDependencies
+  )
+
+// Programs built on the library's public API: Conway's Game of Life.
+lazy val examples = (project in file("examples"))
+  .dependsOn(core)
+  .settings(
+    commonSettings,
+    name := "tensor-algebra-examples",
+    libraryDependencies ++= Seq("co.fs2" %% "fs2-io" % "3.16.0") ++ testDependencies,
+    publish / skip := true,
+    // the big run gets its own JVM, so Ctrl-C stops it cleanly
+    run / fork := true
   )

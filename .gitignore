@@ -14,3 +14,6 @@ metals.sbt
 
 # OS
 .DS_Store
+
+# Life snapshots written by examples/runMain
+snapshots/

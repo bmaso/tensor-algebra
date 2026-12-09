@@ -137,4 +137,32 @@ class HostTensorSpec extends CatsEffectSuite:
       IO(assertEquals(t.toString, "HostTensor[u8](Shape{_X: 3, _Y: 3})"))
     }
 
+  // --- bytes ---------------------------------------------------------------------------------
+
+  test("fromBytes and toBytes copy u8 elements in layout order"):
+    val s = Shape(_X := 3, _Y := 2)
+    HostTensor.fromBytes[IO](s)(Array[Byte](0, 1, 2, 3, -1, -128)).use { t =>
+      IO {
+        assertEquals(t(Index(_X := 2)), 2)
+        assertEquals(t(Index(_Y := 1)), 3)
+        assertEquals(t(Index(_X := 1, _Y := 1)), 255)
+        assertEquals(t(Index(_X := 2, _Y := 1)), 128)
+        assertEquals(t.toBytes.toList, List[Byte](0, 1, 2, 3, -1, -128))
+      }
+    }
+
+  test("fromBytes rejects the wrong number of bytes"):
+    HostTensor.fromBytes[IO](Shape(_X := 3, _Y := 2))(new Array[Byte](5)).use_.intercept[IllegalArgumentException].map { e =>
+      assertEquals(e.getMessage, "fromBytes needs 6 bytes for {_X: 3, _Y: 2}, got 5")
+    }
+
+  test("toBytes is only for u8 tensors"):
+    assert(compileErrors("HostTensorSpec.f32Tensor.toBytes").nonEmpty)
+    assert(compileErrors("HostTensorSpec.u8Tensor.toBytes").isEmpty)
+
 end HostTensorSpec
+
+object HostTensorSpec:
+  // Only for compile-time checks.
+  def u8Tensor: HostTensor[U8]   = ???
+  def f32Tensor: HostTensor[F32] = ???
