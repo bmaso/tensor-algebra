@@ -253,6 +253,7 @@ sealed abstract class Expr[E]:
 
 end Expr
 
+/** Node identities. Nodes are built with [[Input]], [[Const]] and the operations on [[Expr]]. */
 object Expr:
   private val counter = new AtomicLong(0L)
   private def nextId(): Long = counter.getAndIncrement()
@@ -273,6 +274,7 @@ final class Input[E] private (val name: String, val shape: ShapeExpr, val elemTy
   /** `Input("grid": u8{_X: h, _Y: w})`. */
   override def toString: String = s"Input(\"$name\": ${elemType.name}${shape.render})"
 
+/** Making inputs, with a symbolic or a concrete shape. */
 object Input:
 
   /** An input with a symbolic shape.
@@ -330,6 +332,7 @@ final class Const[E] private (
 
 end Const
 
+/** Making constants: from a function of the index, from an array, or a single value. */
 object Const:
 
   private val MaxLength: Long = Int.MaxValue - 8L
@@ -372,7 +375,11 @@ end Const
 final case class Named[E](label: String, expr: Expr[E]):
   checkArg(label.nonEmpty, "an output label must not be empty")
 
-/** This tensor shifted by an offset; see [[Expr.translate]]. */
+/** This tensor shifted by an offset; see [[Expr.translate]].
+  *
+  * @param input  the tensor shifted
+  * @param offset the shift along each dimension
+  */
 final class Translate[E] private[tensoralg] (
     val input: Expr[E],
     val offset: Offset,
@@ -393,7 +400,12 @@ final class Translate[E] private[tensoralg] (
 
 end Translate
 
-/** A rectangular part of a tensor; see [[Expr.slice]]. */
+/** A rectangular part of a tensor; see [[Expr.slice]].
+  *
+  * @param input the tensor sliced
+  * @param from  where the part starts
+  * @param size  the part's shape
+  */
 final class Slice[E] private[tensoralg] (
     val input: Expr[E],
     val from: Index,
@@ -429,7 +441,11 @@ private[tensoralg] object Slice:
 
 end Slice
 
-/** This tensor repeated along some dimensions; see [[Expr.broadcast]]. */
+/** This tensor repeated along some dimensions; see [[Expr.broadcast]].
+  *
+  * @param input   the tensor repeated
+  * @param targets each broadcast dimension and its size, ascending by dimension
+  */
 final class Broadcast[E] private[tensoralg] (
     val input: Expr[E],
     val targets: List[(Dim, SizeTerm)] // ascending by dimension
@@ -469,7 +485,11 @@ private[tensoralg] object Broadcast:
 
 end Broadcast
 
-/** The same elements with a different shape; see [[Expr.reshape]]. */
+/** The same elements with a different shape; see [[Expr.reshape]].
+  *
+  * @param input the tensor reshaped
+  * @param to    the new shape
+  */
 final class Reshape[E] private[tensoralg] (val input: Expr[E], val to: Shape) extends Expr[E]:
 
   def elemType: ElemType[E]   = input.elemType
@@ -480,7 +500,12 @@ final class Reshape[E] private[tensoralg] (val input: Expr[E], val to: Shape) ex
 
 end Reshape
 
-/** A tensor with two dimensions exchanged; see [[Expr.pivot]]. */
+/** A tensor with two dimensions exchanged; see [[Expr.pivot]].
+  *
+  * @param input the tensor pivoted
+  * @param d1    one dimension exchanged
+  * @param d2    the other
+  */
 final class Pivot[E] private[tensoralg] (val input: Expr[E], val d1: Dim, val d2: Dim) extends Expr[E]:
 
   def elemType: ElemType[E]   = input.elemType
@@ -495,7 +520,11 @@ final class Pivot[E] private[tensoralg] (val input: Expr[E], val d1: Dim, val d2
 
 end Pivot
 
-/** Tensors placed one after another along a dimension; see [[Expr.join]]. */
+/** Tensors placed one after another along a dimension; see [[Expr.join]].
+  *
+  * @param parts the tensors, in order, at least two
+  * @param dim   the dimension they are placed along
+  */
 final class Join[E] private[tensoralg] (val parts: List[Expr[E]], val dim: Dim) extends Expr[E]:
 
   def elemType: ElemType[E]   = parts.head.elemType
@@ -540,7 +569,12 @@ private[tensoralg] object Join:
 
 end Join
 
-/** This tensor's elements combined along some dimensions; see [[Expr.reduce]]. */
+/** This tensor's elements combined along some dimensions; see [[Expr.reduce]].
+  *
+  * @param input the tensor reduced
+  * @param dims  the dimensions reduced, as given
+  * @param op    how elements are combined
+  */
 final class Reduce[E] private[tensoralg] (val input: Expr[E], val dims: List[Dim], val op: Reduction)
     extends Expr[E]:
 
@@ -554,7 +588,11 @@ final class Reduce[E] private[tensoralg] (val input: Expr[E], val dims: List[Dim
 
 end Reduce
 
-/** This tensor's elements converted to another element type; see [[Expr.cast]]. */
+/** This tensor's elements converted to another element type; see [[Expr.cast]].
+  *
+  * @param input    the tensor converted
+  * @param elemType the element type converted to
+  */
 final class Cast[T] private[tensoralg] (val input: Expr[?], val elemType: ElemType[T]) extends Expr[T]:
 
   def shape: ShapeExpr        = input.shape
@@ -588,7 +626,13 @@ private[tensoralg] object Cast:
 
 end Cast
 
-/** A lookup of indices in a table; see [[Expr.gather]]. */
+/** A lookup of indices in a table; see [[Expr.gather]].
+  *
+  * @param table       the table, along at most one dimension
+  * @param indices     the positions looked up
+  * @param indexKind   the indices' element kind: `U8`, `I32` or `I64`
+  * @param outOfBounds what a position outside the table gives
+  */
 final class Gather[E] private[tensoralg] (
     val table: Expr[E],
     val indices: Expr[?],

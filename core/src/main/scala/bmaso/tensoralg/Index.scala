@@ -30,6 +30,7 @@ final class Index private (private val coords: DimMap):
 
 end Index
 
+/** Making indices: [[origin]], or from coordinates with `Index(_X := 2, _Y := 1)`. */
 object Index:
 
   /** The index with every coordinate 0. */

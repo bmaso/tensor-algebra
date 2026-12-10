@@ -109,6 +109,7 @@ final class Shape private (private val sizes: DimMap):
 
 end Shape
 
+/** Making shapes: [[scalar]], or from sizes with `Shape(_X := 3, _Y := 3)`. */
 object Shape:
 
   /** The shape with every size 1: a single element. */

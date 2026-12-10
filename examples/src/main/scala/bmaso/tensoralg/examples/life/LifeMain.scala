@@ -16,6 +16,9 @@ import scala.concurrent.duration.*
   */
 object LifeMain extends IOApp:
 
+  /** A run's settings: the grid's size, how many generations to compute, how often to take a
+    * snapshot, the random grid's seed and density (the share of live cells), and where to
+    * write the snapshots. */
   final case class Options(
       width: Int = 1000,
       height: Int = 1000,
@@ -26,6 +29,7 @@ object LifeMain extends IOApp:
       out: Path = Path("snapshots")
   )
 
+  /** How to call `LifeMain`, printed when its options are wrong. */
   val usage: String =
     """usage: LifeMain [--size N | --width W --height H] [--generations N] [--every N]
       |                [--seed N] [--density D] [--out DIR]
@@ -52,6 +56,7 @@ object LifeMain extends IOApp:
       case flag :: Nil => Left(s"$flag needs a value")
     loop(args, Options())
 
+  /** Runs Life with the options in `args`; exits with code 2 if they're wrong. */
   def run(args: List[String]): IO[ExitCode] =
     parse(args) match
       case Left(problem) => IO.println(problem) >> IO.println(usage).as(ExitCode(2))

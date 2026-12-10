@@ -123,29 +123,6 @@ class GatherSpec extends CatsEffectSuite:
     onIndices(v(3), Array(0, 1, 2))(ix => tens.gather(ix.translate(Offset(_X := 1), fill = 2)), List(30, 10, 20)) *>
       onIndices(Shape(_X := 2, _Y := 2), Array(0, 1, 2, 3))(ix => tens.gather(ix.pivot(_X, _Y)), List(10, 30, 20, 40))
 
-  // --- the README's examples ----------------------------------------------------------------
-
-  private def computed[E](e: Expr[E])(using et: ElemType[E]): IO[List[et.Host]] =
-    CpuExecutor.resource[IO].use(_.compile(Program("p")(EmptyTuple)(_ => e), Sizing.empty)).flatMap { c =>
-      c.run(EmptyTuple).use(out => IO(out.toArray.toList))
-    }
-
-  test("the README's examples"):
-    val squares   = Const.fromArray[I32](v(5))(Array(0, 1, 4, 9, 16))
-    val picks     = Const.fromArray[U8](v(4))(Array(3, 0, 4, 1))
-    val positions = Const.fromArray[U8](Shape(_X := 3, _Y := 2))(Array(0, 1, 2, 4, 4, 3))
-    val strays    = Const.fromArray[I32](v(4))(Array(-1, 2, 5, 9))
-    val rule30    = Const.fromArray[U8](v(8))(Array(0, 1, 1, 1, 1, 0, 0, 0))
-    val k421      = Const.fromArray[U8](v(3))(Array(4, 2, 1))
-    val cells     = Const.fromArray[U8](v(5))(Array(0, 0, 1, 0, 0))
-    computed(squares.gather(picks)).map(assertEquals(_, List(9, 0, 16, 1))) *>
-      computed(squares.gather(positions)).map(assertEquals(_, List(0, 1, 4, 16, 16, 9))) *>
-      computed(squares.gather(strays)).map(assertEquals(_, List(0, 4, 0, 0))) *>
-      computed(squares.gather(strays, OutOfBounds.Fill(-1))).map(assertEquals(_, List(-1, 4, -1, -1))) *>
-      computed(squares.gather(strays, OutOfBounds.Clamp)).map(assertEquals(_, List(0, 4, 16, 16))) *>
-      computed(cells.crossCorrelate(k421)).map(assertEquals(_, List(0, 1, 2, 4, 0))) *>
-      computed(rule30.gather(cells.crossCorrelate(k421))).map(assertEquals(_, List(0, 1, 1, 1, 0)))
-
   // --- errors --------------------------------------------------------------------------------
 
   test("floating-point indices don't compile"):

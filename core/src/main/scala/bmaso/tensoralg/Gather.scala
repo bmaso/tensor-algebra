@@ -11,11 +11,18 @@ sealed trait IndexType[I]:
   /** The kind of the index elements, for reading them in kernels. */
   def kind: ElemKind
 
+/** The three integer element types usable as indices. */
 object IndexType:
+
+  /** `U8` indices, 0 to 255. */
   given u8: IndexType[U8] with
     def kind: ElemKind = ElemKind.U8
+
+  /** `I32` indices; negative ones are out of bounds. */
   given i32: IndexType[I32] with
     def kind: ElemKind = ElemKind.I32
+
+  /** `I64` indices; negative ones are out of bounds. */
   given i64: IndexType[I64] with
     def kind: ElemKind = ElemKind.I64
 

@@ -15,8 +15,10 @@ import bmaso.tensoralg.*
   */
 object Life:
 
-  /** The grid's width (along `_X`) and height (along `_Y`), bound when the program is compiled. */
-  val Width: Size  = Size("w")
+  /** The grid's width (along `_X`), bound when the program is compiled. */
+  val Width: Size = Size("w")
+
+  /** The grid's height (along `_Y`), bound when the program is compiled. */
   val Height: Size = Size("h")
 
   /** Entry `k` is 1 when a cell with code `k = 9·alive + live neighbours` is alive next. */

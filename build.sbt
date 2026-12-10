@@ -22,7 +22,9 @@ lazy val commonSettings = Seq(
     "-feature",
     "-unchecked",
     "-Wunused:all"
-  )
+  ),
+  // Scaladoc warnings (such as a broken [[link]]) fail `sbt doc`
+  Compile / doc / scalacOptions += "-Werror"
 )
 
 val testDependencies = Seq(

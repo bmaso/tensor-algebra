@@ -84,6 +84,8 @@ final class ShapeExpr private (
 
 end ShapeExpr
 
+/** Making symbolic shapes from numbers and size variables, `ShapeExpr(_X := H, _Y := 3)`, or
+  * from a concrete [[Shape]]. */
 object ShapeExpr:
 
   /** The shape with every size 1. */
@@ -125,6 +127,7 @@ object ShapeExpr:
 
 end ShapeExpr
 
+/** Concrete shapes where symbolic ones are expected. */
 extension (shape: Shape)
   /** This shape as a [[ShapeExpr]] with no size variables. */
   def toExpr: ShapeExpr = ShapeExpr.of(shape)

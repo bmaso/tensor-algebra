@@ -27,6 +27,7 @@ final class Offset private (private val offsets: DimMap):
 
 end Offset
 
+/** Making offsets: [[zero]], or from shifts with `Offset(_X := 1, _Y := -1)`. */
 object Offset:
 
   /** No shift in any dimension. */

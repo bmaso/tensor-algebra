@@ -111,6 +111,7 @@ trait ElemType[E]:
 
 end ElemType
 
+/** The five element types' descriptions, as givens, and ways to look one up. */
 object ElemType:
 
   /** An `ElemType[E]` whose host type is known to be `H`. */
@@ -130,10 +131,19 @@ object ElemType:
   // Each given is declared with its host type spelled out (Aux[U8, Int], not just
   // ElemType[U8]), so that code taking `using et: ElemType[E]` sees `et.Host` as the concrete
   // host type at a call site.
-  given u8: Aux[U8, Int]     = U8Type
-  given i32: Aux[I32, Int]   = I32Type
-  given i64: Aux[I64, Long]  = I64Type
+  /** Unsigned bytes, written as `Int`s from 0 to 255. */
+  given u8: Aux[U8, Int] = U8Type
+
+  /** Signed 32-bit integers, written as `Int`s. */
+  given i32: Aux[I32, Int] = I32Type
+
+  /** Signed 64-bit integers, written as `Long`s. */
+  given i64: Aux[I64, Long] = I64Type
+
+  /** 32-bit floating point, written as `Float`s. */
   given f32: Aux[F32, Float] = F32Type
+
+  /** 64-bit floating point, written as `Double`s. */
   given f64: Aux[F64, Double] = F64Type
 
   private object U8Type extends ElemType[U8]:

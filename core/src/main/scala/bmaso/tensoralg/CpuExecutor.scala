@@ -8,12 +8,12 @@ import java.util.Locale
 
 /** The reference executor: runs programs on the CPU, in dependency order, into host tensors.
   *
-  * When a program is compiled, the executor decides how each node is stored (see
-  * [[Storage]]): inputs, constants and value-producing operations get their own tensors,
+  * When a program is compiled, the executor decides how each node is stored: inputs,
+  * constants and value-producing operations get their own tensors,
   * while index-only operations (slices, pivots, joins, broadcasts from size 1, reshapes of
   * contiguous data) are views of other nodes' tensors, costing no memory and no copying.
-  * Whether such a node is a view or is materialized into its own tensor is decided by a
-  * [[StoragePolicy]].
+  * (Tests can have such nodes materialized into their own tensors instead, to check both
+  * ways of computing them.) `explain` shows the decisions.
   *
   * Each node with its own tensor is computed in chunks of about [[ChunkElements]] source
   * elements, with a `cede` between chunks: a long run shares the compute pool with other work,

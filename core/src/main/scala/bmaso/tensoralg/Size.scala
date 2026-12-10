@@ -19,6 +19,7 @@ final class Size private (val name: String):
 
   override def toString: String = name
 
+/** Making size variables: `val H = Size("h")`. */
 object Size:
 
   /** A new size variable.
@@ -38,7 +39,11 @@ final case class SizeEntry(dim: Dim, size: Size):
 
 /** One dimension's size in a [[ShapeExpr]]: a number, or a size variable. */
 enum SizeTerm:
+
+  /** A number of elements, at least 1. */
   case Fixed(n: Long)
+
+  /** A size variable, whose value is known when the program is compiled. */
   case Variable(size: Size)
 
   /** `3` or `h`. */

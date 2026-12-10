@@ -27,6 +27,9 @@ import scala.reflect.ClassTag
   *
   * Element access is synchronous and not synchronized: concurrent writes from several
   * threads need coordinating by the caller.
+  *
+  * @param shape    the tensor's shape
+  * @param elemType the tensor's element type
   */
 final class HostTensor[E] private (
     val shape: Shape,
@@ -90,6 +93,9 @@ final class HostTensor[E] private (
 
 end HostTensor
 
+/** Making host tensors, each as a `Resource` that allocates its memory when acquired and
+  * frees it when released: [[allocate]], [[fill]], [[tabulate]], [[fromArray]] and
+  * [[fromBytes]]. */
 object HostTensor:
 
   /** A new tensor holding the values of the constant `c`. */
@@ -157,6 +163,7 @@ object HostTensor:
       }
     }
 
+  /** Bulk access to `U8` tensors. */
   extension (t: HostTensor[U8])
 
     /** Every element of a `U8` tensor as one byte (0 to 255 read back as `b & 0xff`), in

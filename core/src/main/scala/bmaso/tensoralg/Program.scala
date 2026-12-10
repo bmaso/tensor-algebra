@@ -70,6 +70,7 @@ final class Program[I, O] private (
 
 end Program
 
+/** Building programs: `Program(name)(inputs)(body)`. */
 object Program:
 
   /** Builds a program from its inputs and a body that computes its outputs.
@@ -166,22 +167,28 @@ end Program
 
 /** Evidence that `I` is a valid set of program inputs: a single [[Input]], or a tuple of them. */
 trait InputPorts[I]:
+
+  /** The inputs, in port order. */
   def list(inputs: I): List[Input[?]]
 
   /** The tensors in a value of type `InputData[I]`, in port order. */
   private[tensoralg] def tensors(data: Any): List[HostTensor[?]]
 
+/** Instances for a single input, no inputs, and tuples of inputs. */
 object InputPorts:
 
+  /** One input. */
   given single[E]: InputPorts[Input[E]] with
     def list(inputs: Input[E]): List[Input[?]] = List(inputs)
     private[tensoralg] def tensors(data: Any): List[HostTensor[?]] =
       List(data.asInstanceOf[HostTensor[?]])
 
+  /** No inputs. */
   given empty: InputPorts[EmptyTuple] with
     def list(inputs: EmptyTuple): List[Input[?]] = Nil
     private[tensoralg] def tensors(data: Any): List[HostTensor[?]] = Nil
 
+  /** A tuple of inputs: the first, then the rest. */
   given cons[E, T <: Tuple](using tail: InputPorts[T]): InputPorts[Input[E] *: T] with
     def list(inputs: Input[E] *: T): List[Input[?]] = inputs.head :: tail.list(inputs.tail)
     private[tensoralg] def tensors(data: Any): List[HostTensor[?]] =
@@ -192,13 +199,18 @@ end InputPorts
 
 /** Evidence that `X` is a single program output: an [[Expr]], or a [[Named]] expression. */
 trait OutputPort[X]:
+
+  /** The output's label, if it has one, and its expression. */
   def describe(output: X): (Option[String], Expr[?])
 
+/** Instances for expressions and named expressions. */
 object OutputPort:
 
+  /** An expression, labelled by its position. */
   given expr[X <: Expr[?]]: OutputPort[X] with
     def describe(output: X): (Option[String], Expr[?]) = (None, output)
 
+  /** An expression with its own label. */
   given named[E]: OutputPort[Named[E]] with
     def describe(output: Named[E]): (Option[String], Expr[?]) = (Some(output.label), output.expr)
 
@@ -206,6 +218,8 @@ end OutputPort
 
 /** Evidence that `O` is a valid set of program outputs: a single output, or a tuple of them. */
 trait OutputPorts[O]:
+
+  /** Each output's label, if it has one, and its expression, in port order. */
   def list(outputs: O): List[(Option[String], Expr[?])]
 
   /** The tensors in a value of type `OutputData[O]`, in port order. */
@@ -214,19 +228,23 @@ trait OutputPorts[O]:
   /** A value of type `OutputData[O]` holding `tensors`, in port order. */
   private[tensoralg] def assemble(tensors: List[HostTensor[?]]): Any
 
+/** Instances for a single output, no outputs, and tuples of outputs. */
 object OutputPorts:
 
+  /** One output. */
   given single[X](using port: OutputPort[X]): OutputPorts[X] with
     def list(outputs: X): List[(Option[String], Expr[?])] = List(port.describe(outputs))
     private[tensoralg] def tensors(data: Any): List[HostTensor[?]] =
       List(data.asInstanceOf[HostTensor[?]])
     private[tensoralg] def assemble(tensors: List[HostTensor[?]]): Any = tensors.head
 
+  /** No outputs (rejected when a program is built, which needs at least one). */
   given empty: OutputPorts[EmptyTuple] with
     def list(outputs: EmptyTuple): List[(Option[String], Expr[?])] = Nil
     private[tensoralg] def tensors(data: Any): List[HostTensor[?]] = Nil
     private[tensoralg] def assemble(tensors: List[HostTensor[?]]): Any = EmptyTuple
 
+  /** A tuple of outputs: the first, then the rest. */
   given cons[H, T <: Tuple](using head: OutputPort[H], tail: OutputPorts[T]): OutputPorts[H *: T] with
     def list(outputs: H *: T): List[(Option[String], Expr[?])] =
       head.describe(outputs.head) :: tail.list(outputs.tail)

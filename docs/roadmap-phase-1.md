@@ -216,19 +216,48 @@ and a planner (fusion, tiling, dividing the work) is where performance belongs.
 
 ### 13. Documentation
 
-- README: concepts (support, order, dimensionality, compact shapes, programs vs.
-  executors), an API tour, an operations reference (including the reductions and the
-  `cast` conversion rules), and a Life walkthrough.
-- Scaladoc pass over the public API.
+- The README became a short front page (status, a quick start, the core ideas), with three
+  documents in `docs/`: a [guide](guide.md) to the API, an [operations reference](operations.md)
+  with one entry per operation (signature, what it computes, shape rules, errors with their
+  messages, how the CPU executor stores it, an example), and a [Life walkthrough](life.md).
+- Every example with a stated result is computed by a test (`DocExamplesSpec` in `core`,
+  `LifeDocSpec` in `examples`) and checked against the text.
+- A Scaladoc pass over the public API of both subprojects; `sbt doc` fails on warnings, and
+  runs in CI.
 
-Each slice adds the README section for what it introduces; this slice assembles and
-polishes them.
+## Decisions made
 
-## Decisions to make along the way
-
-| Decision | Slice | Suggestion |
+| Decision | Slice | Outcome |
 |---|---|---|
-| Symbolic sizes that turn out to be 1: allow or forbid? | 4 | Allow; recompute the real support when sizes are bound |
-| `HostTensor` on-heap or off-heap | 3 | Off-heap from the start, since it's public API |
-| `crossCorrelate` primitive or derived? | 10 | Derived for now |
-| `explain` output format | 5 | Plain text first |
+| `HostTensor` on or off the heap | 3 | Off-heap, through the Foreign Function & Memory API; `Resource`s for allocation |
+| Symbolic sizes that turn out to be 1 | 4 | Allowed: a size bound to 1 drops out of the support |
+| `explain` output format | 5 | Plain text, one line per node, with its storage and memory |
+| Outputs and aliasing | 5 | Outputs are always new tensors; `runInto` rejects an output that is an input or another output |
+| Index-only operations | 7, 8, 12a | Views in the CPU executor (strided, joined, masked, tiled), with a storage policy that can materialize any of them for tests |
+| `join` | 8 | A view of its parts; sizes along the join dimension must be numbers |
+| Reductions | 9 | A closed `Reduction` enum (`Sum`, `Product`, `Max`, `Min`), written `x.reduce(dims*)(op)`; elements combined in the element type |
+| `cast` conversions | 9 | Integers wrap when narrowed; floating point to integer truncates and saturates, NaN to 0 |
+| `crossCorrelate` primitive or derived | 10 | Derived, like `matmul`: extension methods built from primitives, with scratch dimensions |
+| `gather` | 11 | `table.gather(indices)`, `U8`, `I32` or `I64` indices, `Fill` or `Clamp` for stray indices and no failing policy |
+| Build layout | 12 | Two subprojects, `core` and `examples`, aggregated by a root project |
+| Life's encoding | 12 | A join of 8 translations and 9 views of the grid, summed, then an 18-entry lookup |
+| Scheduling | 12b | The CPU executor requires `Async`; kernels run in chunks with `cede` between them |
+| Multi-threading the CPU executor | 12b | Not done: it stays a simple, single-threaded reference |
+
+## Phase 1 outcome
+
+Phase 1 is complete.
+
+- **What exists:** shapes over every dimension with defaults; five element types; off-heap
+  host tensors; programs as typed, inspectable graphs with size variables; nine primitive
+  operations (`translate`, `slice`, `broadcast`, `reshape`, `pivot`, `join`, `reduce`, `cast`,
+  `gather`) and two derived ones (`matmul`, `crossCorrelate`); a single-threaded CPU executor
+  with views, `explain`, chunked kernels and cancellation; and Life, with elementary cellular
+  automata, as worked examples.
+- **What the measurements show:** on a 10,000 × 10,000 Life grid, the CPU executor computes
+  190.7 MiB of intermediates and takes about 1.3 s per generation on an Apple M3 Max, likely
+  several times slower than a hand-written loop. It is the reference that other executors
+  will be checked against, not a fast implementation.
+- **Deliberately left out:** everything in the out-of-scope list at the top of this roadmap.
+
+Phase 2 comes next, and isn't planned yet.

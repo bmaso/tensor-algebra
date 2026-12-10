@@ -18,6 +18,8 @@ import scala.reflect.ClassTag
   */
 opaque type Dim = Long
 
+/** Dimensions by number, and the operations on them: `ordinal`, `name`, and `:=`, which pairs
+  * a dimension with a size, a coordinate or a size variable. */
 object Dim:
 
   /** The largest valid dimension number. One below `Long.MaxValue`, so that a shape's
@@ -58,6 +60,8 @@ object Dim:
 
 end Dim
 
+/** The named dimensions: `_X` (0), `_Y` (1), `_Z` (2), `_W` (3), `_A` (4) to `_V` (25), and
+  * the same letters doubled, `_XX` (26) to `_VV` (51). */
 val _X: Dim = 0L;   val _Y: Dim = 1L;   val _Z: Dim = 2L;   val _W: Dim = 3L
 val _A: Dim = 4L;   val _B: Dim = 5L;   val _C: Dim = 6L;   val _D: Dim = 7L
 val _E: Dim = 8L;   val _F: Dim = 9L;   val _G: Dim = 10L;  val _H: Dim = 11L

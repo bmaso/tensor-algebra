@@ -14,6 +14,8 @@ final class Sizing private (val values: Map[Size, Long]):
       .map((s, v) => s"${s.name} = $v")
       .mkString("Sizing(", ", ", ")")
 
+/** Making sizings: `Sizing(H := 100, W := 200)`, or [[empty]] for a program with no size
+  * variables. */
 object Sizing:
 
   /** No values: for programs without size variables. */

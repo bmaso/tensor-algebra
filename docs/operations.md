@@ -1,0 +1,483 @@
+# Operations reference
+
+Every operation is a method on `Expr`, the type of a node in a program, and builds a new node:
+`grid.translate(…)`, `m.slice(…)`, `table.gather(…)`. Nothing is computed until an executor
+runs the program.
+
+Shapes are checked when a node is built, so a mistake is reported where it is written, as an
+`IllegalArgumentException`. Checks that depend on the value of a size variable happen when the
+program is compiled, and raise a `CompileException` with the same kind of message.
+
+There are two kinds of operation:
+
+- **Primitives** are the nodes of a program: `translate`, `slice`, `broadcast`, `reshape`,
+  `pivot`, `join`, `reduce`, `cast` and `gather`. Each is described below in the same way:
+  what it computes, its shape rules, its errors, how the CPU executor stores it, and an
+  example with its result.
+- **Derived operations**, `matmul` and `crossCorrelate`, are library functions built from the
+  primitives. They add no kind of node: a program's `show` and an executor's `explain` print
+  their expansion.
+
+In the examples, a vector is written as a list of its elements, and a matrix as rows (along
+`_Y`) of columns (along `_X`): the matrix `[[1, 2, 3], [4, 5, 6]]` is 3 along `_X` and 2
+along `_Y`, with `1, 2, 3` as its first row. Elements are stored in the same order, `_X`
+varying fastest.
+
+Contents: [`translate`](#translate) · [`slice`](#slice) · [`broadcast`](#broadcast) ·
+[`reshape`](#reshape) · [`pivot`](#pivot) · [`join`](#join) · [`reduce`](#reduce) ·
+[`cast`](#cast) · [`gather`](#gather) · [`matmul`](#matmul) ·
+[`crossCorrelate`](#crosscorrelate) · [Patterns](#patterns)
+
+## Primitives
+
+### `translate`
+
+```scala
+def translate(offset: Offset, fill: Host = zero): Expr[E]
+```
+
+**Computes:** the input shifted by `offset`: the result's element at `i` is the input's
+element at `i − offset`, or `fill` where that lies outside the input. A positive offset moves
+data towards higher coordinates.
+
+**Shape:** the input's shape. Any offset is allowed, including negative ones and ones at
+least as large as the size; along a dimension of size 1, any non-zero offset shifts
+everything out.
+
+**Errors:** a `fill` that isn't a valid value of the element type, when the node is built:
+`256 is not a valid u8`.
+
+**On the CPU:** a *masked view* of its input, costing no memory. An offset at least as large
+as the size leaves nothing of the input: `explain` reports `fill only, no memory`.
+
+**Example:**
+
+```scala
+// [1, 2, 3]
+v.translate(Offset(_X := 1))             // [0, 1, 2]
+v.translate(Offset(_X := -1))            // [2, 3, 0]
+v.translate(Offset(_X := 1), fill = 9)   // [9, 1, 2]
+v.translate(Offset(_X := 3), fill = 5)   // [5, 5, 5]
+
+// [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+m.translate(Offset(_X := 1, _Y := -1))   // [[0, 4, 5], [0, 7, 8], [0, 0, 0]]
+```
+
+### `slice`
+
+```scala
+def slice(from: Index, size: Shape): Expr[E]
+```
+
+**Computes:** the part of the input starting at `from`, with shape `size`, re-based so that
+its coordinates start at 0: the result's element at `i` is the input's element at
+`from + i`.
+
+**Shape:** `size`. A dimension sliced to size 1 leaves the support, so one row of a matrix is
+a tensor along `_X` alone. `size` is a concrete `Shape`.
+
+**Errors:** a slice that doesn't fit inside its input, when the node is built for dimensions
+of known size and when the program is compiled for dimensions whose size is a size variable:
+`slice from {_X: 3} size {_X: 2} does not fit inside its input, which has size 4 along _X`.
+
+**On the CPU:** a view, costing no memory. A slice of a translate that stays inside the
+original input is a plain view of the input, with no mask.
+
+**Example:**
+
+```scala
+// [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [12, 13, 14, 15]]
+m.slice(Index(_X := 1, _Y := 1), Shape(_X := 2, _Y := 2))   // [[5, 6], [9, 10]]
+m.slice(Index(_Y := 2), Shape(_X := 4))                      // [8, 9, 10, 11], along _X
+```
+
+### `broadcast`
+
+```scala
+def broadcast(targets: (DimEntry | SizeEntry)*): Expr[E]
+```
+
+**Computes:** the input repeated along the given dimensions, out to the given sizes: the
+result's element at `i` is the input's element at `i` with each broadcast dimension's
+coordinate taken modulo the input's size along it.
+
+**Shape:** the input's shape, with each target dimension's size replaced by its target. A
+target may be a number (`_Y := 2`) or a size variable (`_Y := H`), and must be a whole
+multiple of the input's size along that dimension: from size 1 to any size, or from size 3 to
+6, 9, ….
+
+**Errors:**
+
+- a target less than 1, when the node is built: `broadcast size along _Y must be >= 1, got 0`;
+- a dimension given twice, when the node is built: `dimension _Y is given more than once`;
+- a target that isn't a multiple, when the node is built if both sizes are numbers and when
+  the program is compiled otherwise:
+  `broadcast to {_X: 4} needs a multiple of the input's size 3 along _X`.
+
+**On the CPU:** a view, costing no memory: from size 1, a stride of 0; with repeats, a *tiled
+view* whose coordinates wrap around.
+
+**Example:**
+
+```scala
+// [1, 2, 3]
+v.broadcast(_Y := 2)   // [[1, 2, 3], [1, 2, 3]]
+v.broadcast(_X := 6)   // [1, 2, 3, 1, 2, 3]
+
+// [1, 2]
+w.broadcast(_X := 4, _Z := 2)   // [1, 2, 1, 2] repeated twice along _Z: [1, 2, 1, 2, 1, 2, 1, 2]
+```
+
+### `reshape`
+
+```scala
+def reshape(to: Shape): Expr[E]
+```
+
+**Computes:** the same elements, in the same layout order (`_X` varying fastest), with a
+different shape.
+
+**Shape:** `to`, which must have as many elements as the input. Both shapes must be concrete.
+
+**Errors**, when the node is built:
+
+- an input whose shape involves size variables:
+  `reshape needs an input of concrete shape, got {_X: h}`;
+- a different number of elements: `reshape to {_X: 5} has 5 elements, but its input has 6`.
+
+**On the CPU:** a view of contiguous data, costing no memory. The input of a reshape that
+isn't one contiguous run in layout order (a pivot, a join, a translate, a repeat) is copied
+first: `explain` reports `copy of %1 (not contiguous)`.
+
+**Example:**
+
+```scala
+// [[0, 1, 2], [3, 4, 5]]
+m.reshape(Shape(_X := 6))           // [0, 1, 2, 3, 4, 5]
+m.reshape(Shape(_X := 2, _Y := 3))  // [[0, 1], [2, 3], [4, 5]]
+```
+
+### `pivot`
+
+```scala
+def pivot(d1: Dim, d2: Dim): Expr[E]
+```
+
+**Computes:** the input with dimensions `d1` and `d2` exchanged: the result's element at `i`
+is the input's element at `i` with the coordinates of `d1` and `d2` swapped.
+`m.pivot(_X, _Y)` transposes a matrix, and `pivot(d, d)` changes nothing.
+
+**Shape:** the input's shape with the sizes along `d1` and `d2` exchanged, size variables
+included.
+
+**Errors:** none.
+
+**On the CPU:** a view with two strides exchanged, costing no memory.
+
+**Example:**
+
+```scala
+// [[0, 1, 2], [3, 4, 5]]
+m.pivot(_X, _Y)   // [[0, 3], [1, 4], [2, 5]]
+```
+
+### `join`
+
+```scala
+def join(d: Dim, others: Expr[E]*): Expr[E]
+```
+
+**Computes:** this tensor and `others`, in order, placed one after another along `d`: the
+result's element at `i` comes from the part whose range along `d` contains `i(d)`, with that
+coordinate re-based to the part. Joining along a dimension where every part has size 1
+*stacks* them; joining along one where they are larger *concatenates* them. A part may appear
+more than once.
+
+**Shape:** along `d`, the sum of the parts' sizes, each of which must be a number. Along every
+other dimension, the parts' common size, which may be a size variable. With no `others`, the
+result is this tensor itself.
+
+**Errors:**
+
+- a part whose size along `d` is a size variable, when the node is built:
+  `join along _X needs a known size along _X, but part 1 has size h`;
+- parts with different sizes along another dimension, when the node is built for numbers:
+  `join along _Z needs every part to have the same size along _Y, but part 1 has 3 and part 2 has 4`,
+  and when the program is compiled for size variables:
+  `join along _Y needs every part to have the same size along _X, but part 1 has h = 3 and part 2 has w = 4`.
+
+**On the CPU:** a view of its parts, wherever they are, costing no memory.
+
+**Example:**
+
+```scala
+// a = [1, 2, 3], b = [4, 5, 6]
+a.join(_Y, b)   // [[1, 2, 3], [4, 5, 6]]
+a.join(_X, b)   // [1, 2, 3, 4, 5, 6]
+
+// m = [[1, 2], [3, 4]], c = [5, 6] (along _Y: a column)
+m.join(_X, c)   // [[1, 2, 5], [3, 4, 6]]
+```
+
+Together with `slice`, `join` builds other rearrangements, all of them views. A rotation
+along `_X` by 2 of a 5-vector:
+
+```scala
+// [1, 2, 3, 4, 5]
+x.slice(Index(_X := 3), Shape(_X := 2)).join(_X, x.slice(Index.origin, Shape(_X := 3)))
+// [4, 5, 1, 2, 3]
+```
+
+### `reduce`
+
+```scala
+def reduce(dims: Dim*)(op: Reduction): Expr[E]
+```
+
+**Computes:** the input's elements combined along each of `dims` with `op`: the result's
+element at `i` combines every input element whose coordinates agree with `i` outside `dims`.
+
+| `op` | Combines with | Notes |
+|---|---|---|
+| `Sum` | `+` | integers wrap around |
+| `Product` | `×` | integers wrap around |
+| `Max` | the larger | floating point: NaN if any element is NaN |
+| `Min` | the smaller | floating point: NaN if any element is NaN; −0.0 is smaller than +0.0 |
+
+Elements are combined in the element type: cast to a wider type first when a sum needs
+room. The CPU executor combines each result element's inputs as a left fold, in layout order;
+other executors may combine them in a different order, which can change floating-point
+results by rounding.
+
+**Shape:** the input's shape with each reduced dimension at size 1, so out of the support.
+The result lines up with the input for a later `broadcast`. Size variables along reduced
+dimensions simply disappear. Reducing a dimension where the input has size 1 changes
+nothing, and `x.reduce()(Sum)` is `x` itself.
+
+**Errors:** a dimension named twice, when the node is built: `reduce names _X twice`.
+
+**On the CPU:** a new tensor. Its input is read through views, so a reduce of a join of
+translations reads the original grid.
+
+**Example:**
+
+```scala
+// [[1, 2, 3], [4, 5, 6]]
+m.reduce(_X)(Sum)        // [6, 15], along _Y
+m.reduce(_Y)(Sum)        // [5, 7, 9]
+m.reduce(_X, _Y)(Sum)    // 21, a scalar
+m.reduce(_X)(Max)        // [3, 6]
+m.reduce(_Y)(Product)    // [4, 10, 18]
+
+// U8 [200, 100]
+u.reduce(_X)(Sum)        // 44: 300 wraps around
+```
+
+The reductions are a closed set. Custom reductions need a combining function that every
+executor can translate, including a GPU's; that comes with the scalar-function language,
+after phase 1.
+
+### `cast`
+
+```scala
+def cast[T]: Expr[T]
+```
+
+**Computes:** every element converted to element type `T`:
+
+| From | To | Rule | Examples |
+|---|---|---|---|
+| integer | wider integer | exact (`U8` is unsigned) | 200 (u8) → 200 (i32) |
+| integer | narrower integer | keeps the low bits: wraps around | 300 → 44 (u8); −1 → 255 (u8) |
+| integer | floating point | nearest value | 2⁵³ + 1 (i64) → 2⁵³ (f64) |
+| `F32` | `F64` | exact | |
+| `F64` | `F32` | nearest value; ±∞ out of range | 1e40 → ∞ |
+| floating point | integer | truncates towards zero, then saturates; NaN → 0 | 300.7 → 255 (u8); −2.9 → −2 (i32) |
+
+The integer rules match how integer arithmetic wraps, and how C and GPUs convert. The
+floating-point rules match Java's conversions, and GPUs' saturating, round-towards-zero
+conversions.
+
+**Shape:** the input's shape. Casting to the input's own type gives the input itself.
+
+**Errors:** none.
+
+**On the CPU:** a new tensor, read from its input through views.
+
+**Example:**
+
+```scala
+// I32 [300, -1, 255]
+v.cast[U8]    // [44, 255, 255]
+
+// F64 [300.7, -3.2, NaN]
+f.cast[U8]    // [255, 0, 0]
+f.cast[I32]   // [300, -3, 0]
+```
+
+### `gather`
+
+```scala
+def gather[I](indices: Expr[I], outOfBounds: OutOfBounds[Host] = OutOfBounds.Fill(zero)): Expr[E]
+```
+
+**Computes:** each element of `indices` looked up in this tensor, the *table*: the result's
+element at `i` is `table(indices(i))`. An index that is negative, or at least the table's
+size, follows `outOfBounds`:
+
+- `OutOfBounds.Fill(v)` gives `v` (the default is the element type's zero);
+- `OutOfBounds.Clamp` gives the nearest end of the table.
+
+There is no policy that fails the run on a stray index: a GPU can't stop a kernel part way,
+and `Fill` and `Clamp` behave the same on every executor.
+
+**Shape:** the indices' shape, with the table's element type. The table lies along at most
+one dimension, any one; a scalar is a table of one entry. Its size may be a size variable,
+and it may be an `Input`, so a rule can be chosen when the program runs. Indices are `U8`,
+`I32` or `I64`: floating-point indices don't compile (`No given instance of type
+IndexType[F32]`); cast them first.
+
+**Errors**, when the node is built:
+
+- a table along two or more dimensions:
+  `gather needs a table along at most one dimension, but its shape is {_X: 3, _Y: 2}`;
+- a fill value that isn't valid for the table's element type: `300 is not a valid u8`.
+
+**On the CPU:** a new tensor. The table and the indices are read through views.
+
+**Example:** the table holds the squares of 0 to 4, so entry `k` is `k²`.
+
+```scala
+val squares = Const.fromArray[I32](Shape(_X := 5))(Array(0, 1, 4, 9, 16))
+
+// picks: U8 [3, 0, 4, 1]
+squares.gather(picks)                          // [9, 0, 16, 1]
+
+// positions: U8 [[0, 1, 2], [4, 4, 3]]
+squares.gather(positions)                      // [[0, 1, 4], [16, 16, 9]]
+
+// strays: I32 [-1, 2, 5, 9]
+squares.gather(strays)                         // [0, 4, 0, 0]       zero, the default
+squares.gather(strays, OutOfBounds.Fill(-1))   // [-1, 4, -1, -1]
+squares.gather(strays, OutOfBounds.Clamp)      // [0, 4, 16, 16]    entry 0 or entry 4
+```
+
+## Derived operations
+
+A derived operation builds several nodes. Where its expansion needs extra dimensions, it
+uses *scratch dimensions*: the lowest dimensions that none of its operands use (`_Z` and
+`_W` for operands along `_X` and `_Y`).
+
+### `matmul`
+
+```scala
+def matmul(b: Expr[E]): Expr[E]
+```
+
+**Computes:** the matrix product `a · b`, with rows along `_Y` and columns along `_X`.
+
+**Shape:** `a` is K along `_X` and N along `_Y`; `b` is M along `_X` and K along `_Y`; the
+result is M along `_X` and N along `_Y`. Any of them may be size variables.
+
+**Errors**, when the node is built:
+
+- an operand with a dimension other than `_X` and `_Y`:
+  `matmul needs matrices along _X and _Y, but the right one has dimension _Z`;
+- shared sizes that are different numbers:
+  `matmul needs the left matrix's size along _X to equal the right one's along _Y, but they are 2 and 3`.
+
+Different size variables are found when the program is compiled, and reported by the join in
+the expansion.
+
+**Expansion:** both matrices are pivoted so the shared dimension lies along `_Z`, broadcast
+to the result's size, joined along `_W`, multiplied by reducing `_W` with `Product`, and
+summed along `_Z`. On the CPU the pivots, broadcasts and join are views; the products and the
+result are new tensors.
+
+**Example:**
+
+```scala
+// a = [[0, 1, 2], [3, 4, 5]], b = [[0, 1], [2, 3], [4, 5]]
+a.matmul(b)   // [[10, 13], [28, 40]]
+```
+
+### `crossCorrelate`
+
+```scala
+def crossCorrelate(kernel: Expr[E], anchor: Option[Index] = None, fill: Host = zero): Expr[E]
+```
+
+**Computes:** at every index `i` of the input `m`,
+
+    c(i) = Σ over kernel indices j:  m(i + j − anchor) · kernel(j)
+
+with `m` taken as `fill` outside its bounds. The kernel is not flipped (that would be
+convolution). Products and sums are in the element type, and the sum is a left fold over the
+kernel's indices in layout order.
+
+**Shape:** the input's shape. The kernel's support decides which dimensions are correlated,
+so 1-D, 2-D and 3-D kernels work alike; along any other dimension each slice of the input is
+correlated separately. The kernel's shape must be concrete, but its values may be an
+`Input`'s; the input may have size variables. `anchor` is the kernel index lined up with
+each result index: by default the kernel's centre, which needs an odd size along every
+dimension.
+
+**Errors**, when the node is built:
+
+- a kernel whose shape involves size variables:
+  `crossCorrelate needs a kernel of known size, but its shape is {_X: n}`;
+- an even-sized kernel with no anchor:
+  `crossCorrelate needs an anchor for a kernel of even size 2 along _X`;
+- an anchor outside the kernel: `crossCorrelate's anchor {_X: 2} lies outside the kernel {_X: 2}`.
+
+**Expansion:** one translation of the input per kernel element (the anchor's term is the
+input itself), joined along a scratch dimension; the kernel reshaped along that dimension and
+broadcast to the input's shape; the two joined along a second scratch dimension, multiplied by
+reducing it with `Product`, and summed. On the CPU the translations, joins, reshape and
+broadcast are views; the products and the result are new tensors.
+
+**Example:**
+
+```scala
+// [1, 2, 3, 4] with kernel [1, 10, 100]
+v.crossCorrelate(k)                              // [210, 321, 432, 43]
+v.crossCorrelate(k, anchor = Some(Index.origin)) // [321, 432, 43, 4]
+
+// [[0, 1, 2], [3, 4, 5], [6, 7, 8]] with kernel [[0, 1, 2], [2, 1, 0], [0, 0, 1]]
+m.crossCorrelate(k)   // [[4, 6, 4], [12, 23, 15], [17, 33, 27]]
+```
+
+## Patterns
+
+### Element-wise arithmetic from `join` and `reduce`
+
+There is no element-wise multiply, and none is needed: join two tensors along a new
+dimension, then reduce that dimension.
+
+```scala
+// a = [1, 2, 3], b = [4, 5, 6]
+a.join(_W, b).reduce(_W)(Product)   // [4, 10, 18]
+a.join(_W, b).reduce(_W)(Sum)       // [5, 7, 9]
+a.join(_W, b).reduce(_W)(Max)       // [4, 5, 6]
+```
+
+### Encode, then look up
+
+`gather` applies any rule to small neighbourhoods, once each neighbourhood is encoded as one
+number, and `crossCorrelate` with a weighted kernel does the encoding. One generation of an
+elementary cellular automaton gives each cell the code `4·left + 2·centre + right`, from 0 to
+7, and looks it up in the rule's table, whose entry `k` is bit `k` of the rule number:
+
+```scala
+val rule30 = Const.fromArray[U8](Shape(_X := 8))(Array(0, 1, 1, 1, 1, 0, 0, 0)) // 30 = 0b00011110
+val k421   = Const.fromArray[U8](Shape(_X := 3))(Array(4, 2, 1))
+val cells  = Const.fromArray[U8](Shape(_X := 5))(Array(0, 0, 1, 0, 0))
+
+val codes = cells.crossCorrelate(k421)   // [0, 1, 2, 4, 0]
+rule30.gather(codes)                     // [0, 1, 1, 1, 0]
+```
+
+The live cell is the right-hand neighbour of cell 1 (code 1), the centre of cell 2 (code 2)
+and the left-hand neighbour of cell 3 (code 4); rule 30's entries 1, 2 and 4 are all 1, so
+those three cells are alive in the next generation. [Life](life.md) works the same way in two
+dimensions.
