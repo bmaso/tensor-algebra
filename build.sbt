@@ -33,9 +33,9 @@ val testDependencies = Seq(
   "org.scalameta" %% "munit-scalacheck"  % "1.3.1" % Test
 )
 
-// The root project only aggregates the others, so `sbt test` and `sbt compile` cover both.
+// The root project only aggregates the others, so `sbt test` and `sbt compile` cover them all.
 lazy val root = (project in file("."))
-  .aggregate(core, examples)
+  .aggregate(core, pjrt, examples)
   .settings(
     name           := "tensor-algebra-root",
     publish / skip := true
@@ -51,6 +51,21 @@ lazy val core = (project in file("core"))
       "org.typelevel" %% "cats-effect" % "3.7.1",
       "co.fs2"        %% "fs2-core"    % "3.16.0"
     ) ++ testDependencies
+  )
+
+// The PJRT executor, and its bindings to the PJRT C API through the Foreign Function & Memory
+// API. Its tests load the plugin named by the TENSORALG_PJRT_PLUGIN environment variable, and
+// are skipped when it isn't set.
+lazy val pjrt = (project in file("pjrt"))
+  .dependsOn(core)
+  .settings(
+    commonSettings,
+    name := "tensor-algebra-pjrt",
+    libraryDependencies ++= testDependencies,
+    // Native calls need --enable-native-access, so the tests get their own JVM. It inherits
+    // sbt's environment, TENSORALG_PJRT_PLUGIN included.
+    Test / fork := true,
+    Test / javaOptions += "--enable-native-access=ALL-UNNAMED"
   )
 
 // Programs built on the library's public API: Conway's Game of Life.
