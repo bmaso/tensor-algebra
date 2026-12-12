@@ -35,6 +35,7 @@ private[pjrt] object Layout:
   val api_PJRT_Executable_NumOutputs = 392L
   val api_PJRT_LoadedExecutable_Destroy = 440L
   val api_PJRT_LoadedExecutable_GetExecutable = 448L
+  val api_PJRT_LoadedExecutable_AddressableDevices = 456L
   val api_PJRT_LoadedExecutable_Execute = 480L
   val api_PJRT_Buffer_Destroy = 504L
   val api_PJRT_Buffer_ToHostBuffer = 600L
@@ -60,6 +61,7 @@ private[pjrt] object Layout:
     "PJRT_Executable_NumOutputs" -> api_PJRT_Executable_NumOutputs,
     "PJRT_LoadedExecutable_Destroy" -> api_PJRT_LoadedExecutable_Destroy,
     "PJRT_LoadedExecutable_GetExecutable" -> api_PJRT_LoadedExecutable_GetExecutable,
+    "PJRT_LoadedExecutable_AddressableDevices" -> api_PJRT_LoadedExecutable_AddressableDevices,
     "PJRT_LoadedExecutable_Execute" -> api_PJRT_LoadedExecutable_Execute,
     "PJRT_Buffer_Destroy" -> api_PJRT_Buffer_Destroy,
     "PJRT_Buffer_ToHostBuffer" -> api_PJRT_Buffer_ToHostBuffer,
@@ -137,6 +139,10 @@ private[pjrt] object Layout:
   val PJRT_Executable_Destroy_Args_executable = 16L
   val PJRT_LoadedExecutable_Destroy_Args_SIZE = 24L
   val PJRT_LoadedExecutable_Destroy_Args_executable = 16L
+  val PJRT_LoadedExecutable_AddressableDevices_Args_SIZE = 40L
+  val PJRT_LoadedExecutable_AddressableDevices_Args_executable = 16L
+  val PJRT_LoadedExecutable_AddressableDevices_Args_addressable_devices = 24L
+  val PJRT_LoadedExecutable_AddressableDevices_Args_num_addressable_devices = 32L
 
   // executing
   val PJRT_ExecuteOptions_SIZE = 160L

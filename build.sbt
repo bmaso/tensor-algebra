@@ -57,7 +57,8 @@ lazy val core = (project in file("core"))
 // API. Its tests load the plugin named by the TENSORALG_PJRT_PLUGIN environment variable, and
 // are skipped when it isn't set.
 lazy val pjrt = (project in file("pjrt"))
-  .dependsOn(core)
+  // its tests reuse core's operation suites, generators and reference model
+  .dependsOn(core % "compile->compile;test->test")
   .settings(
     commonSettings,
     name := "tensor-algebra-pjrt",

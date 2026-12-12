@@ -11,8 +11,14 @@ import Layout.*
 /** A compiled program, loaded onto its client's devices.
   *
   * @param numOutputs how many buffers each execution produces
+  * @param devices    the devices it runs on (their `PJRT_Device` handles)
   */
-private[pjrt] final class Executable private (api: Api, val handle: MemorySegment, val numOutputs: Int):
+private[pjrt] final class Executable private (
+    api: Api,
+    val handle: MemorySegment,
+    val numOutputs: Int,
+    val devices: Vector[MemorySegment]
+):
 
   /** Runs the program once, on one device, with `args` as its inputs, in order. Completes when
     * the execution has, with the outputs, which are destroyed when released.
@@ -72,12 +78,21 @@ private[pjrt] object Executable:
       a.long(PJRT_Client_Compile_Args_compile_options_size, encoded.length.toLong)
       api.invoke("PJRT_Client_Compile", api_PJRT_Client_Compile, a)
       a.ptr(PJRT_Client_Compile_Args_executable)
-    val executable = new Executable(api, handle, 0)
-    try new Executable(api, handle, numOutputs(api, handle))
+    val executable = new Executable(api, handle, 0, Vector.empty)
+    try new Executable(api, handle, numOutputs(api, handle), devices(api, handle))
     catch
       case e: Throwable =>
         executable.destroy()
         throw e
+
+  // The devices the loaded executable runs on.
+  private def devices(api: Api, loaded: MemorySegment): Vector[MemorySegment] =
+    api.withArgs(PJRT_LoadedExecutable_AddressableDevices_Args_SIZE): a =>
+      a.ptr(PJRT_LoadedExecutable_AddressableDevices_Args_executable, loaded)
+      api.invoke("PJRT_LoadedExecutable_AddressableDevices", api_PJRT_LoadedExecutable_AddressableDevices, a)
+      val n     = a.long(PJRT_LoadedExecutable_AddressableDevices_Args_num_addressable_devices)
+      val array = a.ptr(PJRT_LoadedExecutable_AddressableDevices_Args_addressable_devices).reinterpret(n * ADDRESS.byteSize)
+      Vector.tabulate(n.toInt)(k => array.getAtIndex(ADDRESS, k.toLong))
 
   // The number of outputs, read from the executable behind the loaded one.
   private def numOutputs(api: Api, loaded: MemorySegment): Int =

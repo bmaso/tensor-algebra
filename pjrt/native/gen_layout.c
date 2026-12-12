@@ -23,6 +23,7 @@
   X(PJRT_Device_GetDescription) X(PJRT_DeviceDescription_Id) X(PJRT_DeviceDescription_Kind)    \
   X(PJRT_Executable_Destroy) X(PJRT_Executable_NumOutputs)                                     \
   X(PJRT_LoadedExecutable_Destroy) X(PJRT_LoadedExecutable_GetExecutable)                      \
+  X(PJRT_LoadedExecutable_AddressableDevices)                                                  \
   X(PJRT_LoadedExecutable_Execute)                                                             \
   X(PJRT_Buffer_Destroy) X(PJRT_Buffer_ToHostBuffer)
 
@@ -99,6 +100,10 @@ int main(void) {
   OFF(PJRT_Executable_NumOutputs_Args, num_outputs);
   SIZE(PJRT_Executable_Destroy_Args); OFF(PJRT_Executable_Destroy_Args, executable);
   SIZE(PJRT_LoadedExecutable_Destroy_Args); OFF(PJRT_LoadedExecutable_Destroy_Args, executable);
+  SIZE(PJRT_LoadedExecutable_AddressableDevices_Args);
+  OFF(PJRT_LoadedExecutable_AddressableDevices_Args, executable);
+  OFF(PJRT_LoadedExecutable_AddressableDevices_Args, addressable_devices);
+  OFF(PJRT_LoadedExecutable_AddressableDevices_Args, num_addressable_devices);
 
   printf("\n  // executing\n");
   SIZE(PJRT_ExecuteOptions);
