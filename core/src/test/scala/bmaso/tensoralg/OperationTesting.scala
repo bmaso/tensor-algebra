@@ -19,7 +19,10 @@ import cats.effect.unsafe.implicits.global
   */
 object OperationTesting:
 
-  /** Runs `op` on a tensor of `inShape` holding `values`, returning the output in layout order. */
+  /** Runs `op` on a tensor of `inShape` holding `values`, returning the output in layout order.
+    *
+    * The program is run twice, with `run` on host tensors and with `runOnDevice` on device
+    * tensors, and fails unless both give the same values (bit for bit). */
   def result[E](inShape: Shape, executor: Resource[IO, Executor[IO]] = CpuExecutor.resource[IO])(
       using et: ElemType[E]
   )(values: Array[et.Host])(
@@ -30,7 +33,16 @@ object OperationTesting:
     executor.use { ex =>
       ex.compile(p, Sizing.empty).flatMap { c =>
         HostTensor.fromArray[IO, E](inShape)(values).use { t =>
-          c.run(t).use(out => IO(out.toArray.toList))
+          val onHost = c.run(t).use(out => IO(out.toArray.toList))
+          val onDevice =
+            ex.toDevice(t).use(d => c.runOnDevice(d).use(out => ex.toHost(out).use(h => IO(h.toArray.toList))))
+          for
+            host   <- onHost
+            device <- onDevice
+          yield
+            if bits(host) != bits(device) then
+              throw new AssertionError(s"run gave $host, but runOnDevice gave $device")
+            host
         }
       }
     }

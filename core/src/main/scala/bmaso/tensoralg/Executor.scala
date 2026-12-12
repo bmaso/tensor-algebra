@@ -2,10 +2,11 @@ package bmaso.tensoralg
 
 import cats.effect.Resource
 
-/** Compiles [[Program]]s for particular sizes, to run them.
+/** Compiles [[Program]]s for particular sizes, to run them, and holds [[DeviceTensor]]s.
   *
   * Executors are acquired as `Resource`s (see [[CpuExecutor.resource]]), so that executors
-  * that hold devices or caches are used the same way as the CPU executor.
+  * that hold devices or caches are used the same way as the CPU executor. Every device tensor
+  * an executor makes must be released before the executor is.
   */
 trait Executor[F[_]]:
 
@@ -15,6 +16,26 @@ trait Executor[F[_]]:
     *   program uses, or has a value for one it doesn't use
     */
   def compile[I, O](program: Program[I, O], sizing: Sizing): F[Compiled[F, I, O]]
+
+  /** A new device tensor holding a copy of `t`'s elements. `t` may be changed or released
+    * afterwards without affecting it.
+    *
+    * @note raises [[RunException]] if `t` has been released
+    */
+  def toDevice[E](t: HostTensor[E]): Resource[F, DeviceTensor[E]]
+
+  /** Copies `d`'s elements into `into`.
+    *
+    * @note raises [[RunException]] if `d` doesn't belong to this executor, either tensor has
+    *   been released, or their shapes or element types differ
+    */
+  def toHost[E](d: DeviceTensor[E], into: HostTensor[E]): F[Unit]
+
+  /** A new host tensor holding a copy of `d`'s elements.
+    *
+    * @note raises [[RunException]] if `d` doesn't belong to this executor or has been released
+    */
+  def toHost[E](d: DeviceTensor[E]): Resource[F, HostTensor[E]]
 
 /** A program compiled for particular sizes, ready to run.
   *
@@ -56,6 +77,17 @@ trait Compiled[F[_], I, O]:
     *   been released, or if an output tensor is also an input or another output
     */
   def runInto(inputs: InputData[I])(outputs: OutputData[O]): F[Unit]
+
+  /** Runs the program on device tensors, returning its outputs as new device tensors, with
+    * nothing copied to or from the host.
+    *
+    * Inputs are supplied positionally, as for [[run]]: one [[DeviceTensor]] for a single
+    * input, or a tuple of them. The outputs are released when the returned `Resource` is.
+    *
+    * @note raises [[RunException]] if an input doesn't belong to this program's executor, has
+    *   been released, or has the wrong shape
+    */
+  def runOnDevice(inputs: DeviceInputData[I]): Resource[F, DeviceOutputData[O]]
 
 end Compiled
 

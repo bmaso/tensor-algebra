@@ -33,7 +33,9 @@ object CpuExecutor:
       policy: StoragePolicy,
       chunkElements: Long = ChunkElements
   ): Resource[F, Executor[F]] =
-    Resource.pure(new CpuExecutor[F](policy, chunkElements))
+    // a new executor each time the resource is acquired, so device tensors from two
+    // acquisitions belong to different executors
+    Resource.eval(Async[F].delay(new CpuExecutor[F](policy, chunkElements)))
 
   /** How each node is stored, decided in dependency order from the concrete shapes. */
   private def plan(
@@ -84,6 +86,8 @@ end CpuExecutor
 
 private final class CpuExecutor[F[_]](policy: StoragePolicy, chunkElements: Long)(using S: Async[F]) extends Executor[F]:
 
+  override def toString: String = "CPU executor"
+
   def compile[I, O](program: Program[I, O], sizing: Sizing): F[Compiled[F, I, O]] =
     S.delay {
       val used = program.sizes
@@ -102,13 +106,54 @@ private final class CpuExecutor[F[_]](policy: StoragePolicy, chunkElements: Long
       program.nodes.foreach { e =>
         e.checkSizes(shapes).foreach(message => throw new CompileException(message))
       }
-      new CpuCompiled[F, I, O](program, sizing, shapes, CpuExecutor.plan(program, shapes, policy), chunkElements)
+      new CpuCompiled[F, I, O](this, program, sizing, shapes, CpuExecutor.plan(program, shapes, policy), chunkElements)
     }
+
+  // --- device tensors: on the CPU, device memory is host memory ----------------------------
+
+  def toDevice[E](t: HostTensor[E]): Resource[F, DeviceTensor[E]] =
+    Resource
+      .eval(S.delay(if !t.isAlive then throw new RunException("the host tensor has already been released")))
+      .flatMap(_ => HostTensor.allocate[F, E](t.shape)(using t.elemType, S))
+      .evalTap(copy => S.delay(copy.copyFrom(t)))
+      .map(copy => new CpuDeviceTensor[E](this, copy))
+
+  def toHost[E](d: DeviceTensor[E], into: HostTensor[E]): F[Unit] =
+    S.delay {
+      val src = own(d)
+      if !into.isAlive then throw new RunException(s"the host tensor to copy $d into has already been released")
+      if into.shape != d.shape || into.elemType.kind != d.elemType.kind then
+        throw new RunException(s"cannot copy $d into $into: the shapes or element types differ")
+      into.copyFrom(src.host)
+    }
+
+  def toHost[E](d: DeviceTensor[E]): Resource[F, HostTensor[E]] =
+    Resource
+      .eval(S.delay(own(d)))
+      .flatMap(src => HostTensor.allocate[F, E](src.shape)(using src.elemType, S).evalTap(t => S.delay(t.copyFrom(src.host))))
+
+  /** `d` as this executor's device tensor.
+    * @throws RunException if `d` belongs to another executor or has been released
+    */
+  private[tensoralg] def own[E](d: DeviceTensor[E], what: => String = "the device tensor"): CpuDeviceTensor[E] =
+    d match
+      case c: CpuDeviceTensor[E] @unchecked if c.owner eq this =>
+        if !c.isAlive then throw new RunException(s"$what has already been released")
+        c
+      case _ => throw new RunException(s"$what belongs to another executor: $d")
 
 end CpuExecutor
 
 
+/** A device tensor of the CPU executor: a host tensor of its own, which nothing else can see. */
+private final class CpuDeviceTensor[E](val owner: Executor[?], val host: HostTensor[E]) extends DeviceTensor[E]:
+  def shape: Shape                       = host.shape
+  def elemType: ElemType[E]              = host.elemType
+  private[tensoralg] def isAlive: Boolean = host.isAlive
+
+
 private final class CpuCompiled[F[_], I, O](
+    executor: CpuExecutor[F],
     val program: Program[I, O],
     val sizing: Sizing,
     shapes: Map[Expr[?], Shape],
@@ -140,20 +185,42 @@ private final class CpuCompiled[F[_], I, O](
       .traverse((_, e) => allocateFor(e))
       .flatMap { outs =>
         Resource
-          .eval(runWith(inputs, outs))
+          .eval(runWith(hostTensors(program.inputPorts.elements(inputs)), outs))
           .map(_ => program.outputPorts.assemble(outs).asInstanceOf[OutputData[O]])
       }
 
   def runInto(inputs: InputData[I])(outputs: OutputData[O]): F[Unit] =
-    S.defer(runWith(inputs, program.outputPorts.tensors(outputs)))
+    S.defer(runWith(hostTensors(program.inputPorts.elements(inputs)), hostTensors(program.outputPorts.elements(outputs))))
+
+  // Device tensors are host tensors here, so a run on the device is a run on their host
+  // tensors, with the outputs wrapped as device tensors.
+  def runOnDevice(inputs: DeviceInputData[I]): Resource[F, DeviceOutputData[O]] =
+    Resource
+      .eval(S.delay {
+        program.inputs.zip(program.inputPorts.elements(inputs)).map { (in, d) =>
+          executor.own(d.asInstanceOf[DeviceTensor[?]], s"input \"${in.name}\"").host
+        }
+      })
+      .flatMap { hosts =>
+        program.outputs
+          .traverse((_, e) => allocateFor(e))
+          .evalTap(outs => runWith(hosts, outs))
+          .map { outs =>
+            program.outputPorts
+              .assemble(outs.map(t => new CpuDeviceTensor(executor, t)))
+              .asInstanceOf[DeviceOutputData[O]]
+          }
+      }
 
   private def allocateFor[E](e: Expr[E]): Resource[F, HostTensor[?]] =
     HostTensor.allocate[F, E](shapes(e))(using e.elemType, S)
 
+  private def hostTensors(elements: List[Any]): List[HostTensor[?]] = elements.map(_.asInstanceOf[HostTensor[?]])
+
   /** Validates the tensors, evaluates every node, and copies the outputs into `outs`. */
-  private def runWith(inputs: Any, outs: List[HostTensor[?]]): F[Unit] =
+  private def runWith(inputs: => List[HostTensor[?]], outs: List[HostTensor[?]]): F[Unit] =
     S.defer {
-      val ins = program.inputPorts.tensors(inputs)
+      val ins = inputs
       validate(ins, outs)
       val evaluated =
         for
