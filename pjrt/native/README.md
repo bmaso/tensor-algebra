@@ -1,0 +1,60 @@
+# PJRT C API header and layouts
+
+- `pjrt_c_api.h`: the PJRT C API header (Apache License 2.0, from OpenXLA), PJRT C API 0.120.
+- `xla-commit.txt`: the XLA commit the header, and the macOS plugin, come from.
+- `gen_layout.c`: prints the struct sizes, field offsets and enum values the bindings use, as
+  `pjrt/src/main/scala/bmaso/tensoralg/pjrt/Layout.scala`.
+
+The bindings never compute a layout by hand. After updating the header, regenerate them from the
+repository root:
+
+```
+cc -I pjrt/native pjrt/native/gen_layout.c -o /tmp/gen_layout
+/tmp/gen_layout > pjrt/src/main/scala/bmaso/tensoralg/pjrt/Layout.scala
+```
+
+One generated file serves macOS on Apple Silicon and 64-bit Linux, which lay out these structs
+the same way (LP64).
+
+## Plugins
+
+Plugins are not part of the repository. The tests use the plugin named by the
+`TENSORALG_PJRT_PLUGIN` environment variable, the path of the library itself, and are skipped
+when it isn't set:
+
+```
+TENSORALG_PJRT_PLUGIN=/path/to/pjrt_c_api_cpu_plugin.so sbt test
+```
+
+### Building a plugin
+
+`build-plugin.sh` builds the XLA CPU plugin at the commit in `xla-commit.txt`, on Linux x86-64
+or macOS on Apple Silicon:
+
+```
+pjrt/native/build-plugin.sh out/
+```
+
+It clones XLA, configures it for the CPU, builds `//xla/pjrt/c:pjrt_c_api_cpu_plugin.so` with
+Bazelisk, and writes `out/pjrt_c_api_cpu_plugin-<platform>.so` with its `.sha256`, where
+`<platform>` is `linux-x86_64` or `darwin-arm64`. A first build takes an hour or more. Setting
+`BAZEL_DISK_CACHE` to a directory lets an interrupted build resume; on macOS the Command Line
+Tools' clang needs the layering check off, which the script does.
+
+The file name ends in `.so`, as Bazel names it, also on macOS, where it is a dynamic library.
+
+### Publishing
+
+The Linux plugin is built by GitHub Actions: the **PJRT plugin** workflow
+(`.github/workflows/pjrt-plugin.yml`), started by hand from the Actions tab or with
+
+```
+gh workflow run pjrt-plugin.yml
+```
+
+It runs `build-plugin.sh` on Ubuntu 24.04 and attaches the plugin and its checksum to the
+release `pjrt-plugin-<first 7 characters of the commit>`. The macOS plugin, built locally, is
+attached to the same release with `gh release upload`.
+
+The Linux plugin is built against Ubuntu 24.04's C library, so it needs glibc 2.39 or newer
+(Ubuntu 24.04 or later).

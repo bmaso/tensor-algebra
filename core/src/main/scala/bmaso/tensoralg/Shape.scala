@@ -44,7 +44,7 @@ final class Shape private (private val sizes: DimMap):
   def isCompact: Boolean = order.toLong == dimensionality
 
   /** The total number of elements: the product of the sizes in the support.
-    * @throws ArithmeticException if the product does not fit in a `Long`
+    * @throws java.lang.ArithmeticException if the product does not fit in a `Long`
     */
   lazy val elementCount: Long =
     val values = sizes.supportValues

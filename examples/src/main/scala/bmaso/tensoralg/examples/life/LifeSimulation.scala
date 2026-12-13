@@ -64,8 +64,18 @@ object LifeSimulation:
   def steps[F[_]: Async](width: Int, height: Int, start: Array[Byte], every: Int): Stream[F, Step] =
     steps[F](width, height, start, every, CpuExecutor.resource[F])
 
-  /** Just the snapshots of [[steps]]. */
+  /** Just the snapshots of [[steps]], with the CPU executor. */
   def snapshots[F[_]: Async](width: Int, height: Int, start: Array[Byte], every: Int): Stream[F, Snapshot] =
     steps[F](width, height, start, every).map(_.snapshot).unNone
+
+  /** Just the snapshots of [[steps]], with the executor given. */
+  def snapshots[F[_]: Async](
+      width: Int,
+      height: Int,
+      start: Array[Byte],
+      every: Int,
+      executor: Resource[F, Executor[F]]
+  ): Stream[F, Snapshot] =
+    steps[F](width, height, start, every, executor).map(_.snapshot).unNone
 
 end LifeSimulation

@@ -1,11 +1,13 @@
 package bmaso.tensoralg.examples.life
 
 import bmaso.tensoralg.*
-import cats.effect.IO
-import munit.CatsEffectSuite
+import cats.effect.{IO, Resource}
 
 /** Every example in docs/life.md with a stated result, computed and checked. */
-class LifeDocSpec extends CatsEffectSuite:
+
+/** Life tests every executor must pass. */
+abstract class LifeDocSuite(executor: Resource[IO, Executor[IO]], cpu: Boolean = false)
+    extends LifeTesting(executor, cpu):
 
   /** A grid drawn with `#` for live cells and `.` for dead ones, spaces ignored. */
   private def drawn(rows: String*): Array[Byte] =
@@ -22,9 +24,9 @@ class LifeDocSpec extends CatsEffectSuite:
 
   /** `f` applied to the glider grid, as bytes. */
   private def onGlider(f: Expr[U8] => Expr[U8]): IO[List[Byte]] =
-    CpuExecutor.resource[IO].use(_.compile(Program("p")(Input[U8]("grid", s5))(f), Sizing.empty)).flatMap { c =>
+    lifeExecutor.use(ex => ex.compile(Program("p")(Input[U8]("grid", s5))(f), Sizing.empty).flatMap { c =>
       HostTensor.fromBytes[IO](s5)(glider).use(t => c.run(t).use(out => IO(out.toBytes.toList)))
-    }
+    })
 
   private def at(cells: List[Byte], x: Int, y: Int): Int = cells(x + 5 * y).toInt
 
@@ -55,8 +57,8 @@ class LifeDocSpec extends CatsEffectSuite:
         assertEquals(at(next, 0, 2), 0)
       }
 
-  test("life.md › The program"):
-    CpuExecutor.resource[IO].use(_.compile(Life.program, Sizing(Life.Width := 64, Life.Height := 64))).map { c =>
+  cpuTest("life.md › The program"):
+    lifeExecutor.use(_.compile(Life.program, Sizing(Life.Width := 64, Life.Height := 64))).map { c =>
       assertEquals(
         c.explain,
         """compiled life for h = 64, w = 64, on cpu
@@ -80,7 +82,7 @@ class LifeDocSpec extends CatsEffectSuite:
 
   test("life.md › Running it"):
     val start = Grid.place(6, 6, (Pattern.Glider, 0, 0))
-    LifeSimulation.snapshots[IO](6, 6, start, every = 4).take(2).compile.toList.map { snaps =>
+    snapshots(6, 6, start, every = 4).take(2).compile.toList.map { snaps =>
       assertEquals(snaps.map(_.generation), List(0L, 4L))
       assertEquals(
         snaps.head.cells.toList,
@@ -106,4 +108,8 @@ class LifeDocSpec extends CatsEffectSuite:
       )
     }
 
-end LifeDocSpec
+end LifeDocSuite
+
+/** On the CPU executor. */
+class LifeDocSpec extends LifeDocSuite(CpuExecutor.resource[IO], cpu = true)
+

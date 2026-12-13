@@ -1,0 +1,77 @@
+# Builds the Linux x86-64 XLA CPU PJRT plugin at the commit in pjrt/native/xla-commit.txt, and
+# publishes it, with its checksum, as an asset of the release pjrt-plugin-<commit>. Run by hand
+# (Actions › PJRT plugin › Run workflow, or `gh workflow run pjrt-plugin.yml`); it takes hours.
+name: PJRT plugin
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: Install Bazelisk
+        run: |
+          curl -fsSL -o /usr/local/bin/bazelisk \
+            https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64
+          chmod +x /usr/local/bin/bazelisk
+          bazelisk version
+
+      - name: Read the XLA commit
+        id: xla
+        run: |
+          commit="$(tr -d '[:space:]' < pjrt/native/xla-commit.txt)"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "tag=pjrt-plugin-${commit:0:7}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Bazel cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/bazel-disk-cache
+          key: bazel-xla-${{ steps.xla.outputs.commit }}-${{ github.run_id }}
+          restore-keys: bazel-xla-${{ steps.xla.outputs.commit }}-
+
+      - name: Build
+        run: BAZEL_DISK_CACHE="$HOME/bazel-disk-cache" pjrt/native/build-plugin.sh "$RUNNER_TEMP/out"
+
+      - name: Save the Bazel cache, even if the build failed
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/bazel-disk-cache
+          key: bazel-xla-${{ steps.xla.outputs.commit }}-${{ github.run_id }}
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.xla.outputs.tag }}
+          COMMIT: ${{ steps.xla.outputs.commit }}
+        run: |
+          files=("$RUNNER_TEMP"/out/pjrt_c_api_cpu_plugin-linux-x86_64.so "$RUNNER_TEMP"/out/pjrt_c_api_cpu_plugin-linux-x86_64.so.sha256)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" --target "$GITHUB_SHA" \
+              --title "PJRT CPU plugins, XLA ${COMMIT:0:7}" \
+              --notes "XLA CPU PJRT plugins built from openxla/xla@$COMMIT by pjrt/native/build-plugin.sh. Checksums are in the .sha256 files and pjrt/native/plugins.txt."
+          fi
+          {
+            echo "### Published to release $TAG"
+            echo '```'
+            cat "$RUNNER_TEMP"/out/pjrt_c_api_cpu_plugin-linux-x86_64.so.sha256
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

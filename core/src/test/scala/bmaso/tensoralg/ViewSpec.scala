@@ -59,11 +59,11 @@ class ViewSpec extends CatsEffectSuite:
     Program("prep")(EmptyTuple)(_ => weights.reshape(Shape(_Z := 9)).broadcast(_X := H, _Y := W).pivot(_Z, _W))
 
   test("reshape, broadcast and pivot of a constant: values"):
-    CpuExecutor.resource[IO].use(_.compile(prep, Sizing(H := 2, W := 2))).flatMap { c =>
+    CpuExecutor.resource[IO].use(ex => ex.compile(prep, Sizing(H := 2, W := 2)).flatMap { c =>
       c.run(EmptyTuple).use { out =>
         IO(assertEquals(out.toArray.toList, List(2, 2, 2, 2, 1, 2, 2, 2, 2).flatMap(v => List.fill(4)(v))))
       }
-    }
+    })
 
   test("reshape, broadcast and pivot of a constant: show"):
     assertEquals(
@@ -99,7 +99,7 @@ class ViewSpec extends CatsEffectSuite:
   }
 
   test("reshaping a contiguous view is a view; a non-contiguous one is a copy"):
-    CpuExecutor.resource[IO].use(_.compile(reshapes, Sizing.empty)).flatMap { c =>
+    CpuExecutor.resource[IO].use(ex => ex.compile(reshapes, Sizing.empty).flatMap { c =>
       assertEquals(
         c.explain,
         """compiled reshapes on cpu
@@ -120,7 +120,7 @@ class ViewSpec extends CatsEffectSuite:
           }
         }
       }
-    }
+    })
 
   test("translate reads its input through a view"):
     val m3x2 = Shape(_X := 3, _Y := 2)

@@ -1,11 +1,12 @@
 package bmaso.tensoralg
 
-import cats.effect.IO
-import munit.CatsEffectSuite
+import cats.effect.{IO, Resource}
 
 /** Matrix multiplication built from pivot, broadcast, join and reduce, against the 2020 test
   * vectors (docs/2020-test-vectors.md). */
-class MatmulSpec extends CatsEffectSuite:
+/** The matmul tests every executor must pass; the CPU executor's also run its own tests. */
+abstract class MatmulSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false)
+    extends OperationSuite(executor, bothWays):
 
   /** Runs `matmul` on `a` (sizes `ka` along _X, `n` along _Y) and `b` (`m` along _X, `ka` along _Y). */
   private def product[E](using et: ElemType[E])(
@@ -13,13 +14,13 @@ class MatmulSpec extends CatsEffectSuite:
       bShape: Shape, bValues: Array[et.Host]
   ): IO[List[et.Host]] =
     val p = Program("matmul")((Input[E]("a", aShape), Input[E]("b", bShape)))((a, b) => a.matmul(b))
-    CpuExecutor.resource[IO].use(_.compile(p, Sizing.empty)).flatMap { c =>
+    executor.use(ex => ex.compile(p, Sizing.empty).flatMap { c =>
       HostTensor.fromArray[IO, E](aShape)(aValues).use { ta =>
         HostTensor.fromArray[IO, E](bShape)(bValues).use { tb =>
           c.run((ta, tb)).use(out => IO(out.toArray.toList))
         }
       }
-    }
+    })
 
   private def case1[E](using et: ElemType[E])(conv: Int => et.Host): IO[Unit] =
     product[E](
@@ -52,13 +53,13 @@ class MatmulSpec extends CatsEffectSuite:
 
   test("one program with size variables, compiled for both cases"):
     def run(sizing: Sizing, aShape: Shape, bShape: Shape): IO[List[Int]] =
-      CpuExecutor.resource[IO].use(_.compile(general, sizing)).flatMap { c =>
+      executor.use(ex => ex.compile(general, sizing).flatMap { c =>
         HostTensor.fromArray[IO, I32](aShape)((0 until aShape.elementCount.toInt).toArray).use { ta =>
           HostTensor.fromArray[IO, I32](bShape)((0 until bShape.elementCount.toInt).toArray).use { tb =>
             c.run((ta, tb)).use(out => IO(out.toArray.toList))
           }
         }
-      }
+      })
     run(Sizing(K := 3, M := 2, N := 2), Shape(_X := 3, _Y := 2), Shape(_X := 2, _Y := 3))
       .map(assertEquals(_, List(10, 13, 28, 40))) *>
       run(Sizing(K := 4, M := 2, N := 3), Shape(_X := 4, _Y := 3), Shape(_X := 2, _Y := 4))
@@ -90,8 +91,8 @@ class MatmulSpec extends CatsEffectSuite:
         |  out "out0" = %8""".stripMargin
     )
 
-  test("explain: only the product and the sum are new tensors"):
-    CpuExecutor.resource[IO].use(_.compile(general, Sizing(K := 4, M := 2, N := 3))).map { c =>
+  cpuTest("explain: only the product and the sum are new tensors"):
+    executor.use(_.compile(general, Sizing(K := 4, M := 2, N := 3))).map { c =>
       val nodes = c.explain.linesIterator.filter(_.contains(" = ")).filterNot(_.contains(" = input ")).toList
       def note(op: String) = nodes.filter(_.contains(s" = $op "))
       assertEquals(note("pivot").size, 2)
@@ -102,4 +103,8 @@ class MatmulSpec extends CatsEffectSuite:
       note("reduce").foreach(l => assert(l.contains("new tensor per run"), l))
     }
 
-end MatmulSpec
+end MatmulSuite
+
+/** The matmul tests on the CPU executor. */
+class MatmulSpec extends MatmulSuite(CpuExecutor.resource[IO], bothWays = true)
+

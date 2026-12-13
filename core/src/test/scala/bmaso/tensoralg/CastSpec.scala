@@ -1,13 +1,13 @@
 package bmaso.tensoralg
 
-import cats.effect.IO
-import munit.CatsEffectSuite
+import cats.effect.{IO, Resource}
 
-import OperationTesting.{bits, resultAs}
+import OperationTesting.bits
 
-class CastSpec extends CatsEffectSuite:
+/** The cast tests every executor must pass; the CPU executor's also run its own tests. */
+abstract class CastSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false)
+    extends OperationSuite(executor, bothWays):
 
-  private val materializing = CpuExecutor.resourceWith[IO](StoragePolicy.materializeAll)
 
   /** `values` cast from `A` to `B`, compared bit for bit with `expected`. */
   private def check[A, B](using ea: ElemType[A], eb: ElemType[B])(values: Array[ea.Host], expected: List[eb.Host]): IO[Unit] =
@@ -73,8 +73,8 @@ class CastSpec extends CatsEffectSuite:
         |  out "out0" = %1""".stripMargin
     )
 
-  test("explain"):
-    CpuExecutor.resource[IO].use(_.compile(counts, Sizing(N := 4))).map { c =>
+  cpuTest("explain"):
+    executor.use(_.compile(counts, Sizing(N := 4))).map { c =>
       assertEquals(
         c.explain,
         """compiled counts for n = 4, on cpu
@@ -85,4 +85,47 @@ class CastSpec extends CatsEffectSuite:
       )
     }
 
-end CastSpec
+
+  // --- the edges, on every executor ---------------------------------------------------------
+
+  test("f32 to i32 at the edges: 2^31 saturates, the largest f32 below it doesn't"):
+    check[F32, I32](
+      Array(2147483648f, -2147483648f, 2147483520f, -2147483904f, Float.PositiveInfinity, Float.NegativeInfinity, Float.NaN, -0.5f, 0.5f, -2.9f),
+      List(Int.MaxValue, Int.MinValue, 2147483520, Int.MinValue, Int.MaxValue, Int.MinValue, 0, 0, 0, -2)
+    )
+
+  test("f64 to i32 at the edges: values just past the ends truncate into range"):
+    check[F64, I32](
+      Array(2147483647.9, 2147483648.0, -2147483648.9, -2147483649.0, 1e300, -1e300, Double.NaN),
+      List(Int.MaxValue, Int.MaxValue, Int.MinValue, Int.MinValue, Int.MaxValue, Int.MinValue, 0)
+    )
+
+  test("floating point to u8 at the edges"):
+    check[F64, U8](Array(-0.5, -1.0, 255.9, 256.0, -0.0, 1e10, Double.NaN), List(0, 0, 255, 255, 0, 255, 0)) *>
+      check[F32, U8](Array(255.5f, 256f, -1f, -0.9f, Float.NaN), List(255, 255, 0, 0, 0))
+
+  test("floating point to i64 at the edges"):
+    check[F64, I64](
+      Array(9.223372036854775807e18, -9.223372036854775808e18, 9.2233720368547748e18, -1e300, Double.NaN),
+      List(Long.MaxValue, Long.MinValue, 9223372036854774784L, Long.MinValue, 0L)
+    ) *>
+      check[F32, I64](Array(9.223372e18f, -9.223372e18f, Float.NaN), List(Long.MaxValue, Long.MinValue, 0L))
+
+  test("narrowing integers at the edges"):
+    check[I64, U8](Array(300L, -1L, Long.MinValue, 255L), List(44, 255, 0, 255)) *>
+      check[I64, I32](Array(Long.MaxValue, 4294967301L, -2147483649L), List(-1, 5, Int.MaxValue)) *>
+      check[I32, U8](Array(256, -255, Int.MinValue), List(0, 1, 0))
+
+  test("integers to floating point: the nearest value"):
+    check[I64, F32](Array((1L << 24) + 1, Long.MaxValue), List(16777216f, 9.223372e18f)) *>
+      check[I64, F64](Array((1L << 53) + 1, Long.MinValue), List(9007199254740992.0, -9.223372036854775808e18)) *>
+      check[U8, F32](Array(255, 0), List(255f, 0f))
+
+  test("f64 to f32: the nearest value, infinite out of range, NaN kept"):
+    check[F64, F32](Array(1e40, -1e40, 0.1, Double.NaN), List(Float.PositiveInfinity, Float.NegativeInfinity, 0.1f, Float.NaN))
+
+end CastSuite
+
+/** The cast tests on the CPU executor. */
+class CastSpec extends CastSuite(CpuExecutor.resource[IO], bothWays = true)
+

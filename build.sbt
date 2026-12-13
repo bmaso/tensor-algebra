@@ -33,9 +33,9 @@ val testDependencies = Seq(
   "org.scalameta" %% "munit-scalacheck"  % "1.3.1" % Test
 )
 
-// The root project only aggregates the others, so `sbt test` and `sbt compile` cover both.
+// The root project only aggregates the others, so `sbt test` and `sbt compile` cover them all.
 lazy val root = (project in file("."))
-  .aggregate(core, examples)
+  .aggregate(core, pjrt, examples)
   .settings(
     name           := "tensor-algebra-root",
     publish / skip := true
@@ -53,14 +53,35 @@ lazy val core = (project in file("core"))
     ) ++ testDependencies
   )
 
+// The PJRT executor, and its bindings to the PJRT C API through the Foreign Function & Memory
+// API. Its tests load the plugin named by the TENSORALG_PJRT_PLUGIN environment variable, and
+// are skipped when it isn't set.
+lazy val pjrt = (project in file("pjrt"))
+  // its tests reuse core's operation suites, generators and reference model
+  .dependsOn(core % "compile->compile;test->test")
+  .settings(
+    commonSettings,
+    name := "tensor-algebra-pjrt",
+    libraryDependencies ++= testDependencies,
+    // Native calls need --enable-native-access, so the tests get their own JVM. It inherits
+    // sbt's environment, TENSORALG_PJRT_PLUGIN included.
+    Test / fork := true,
+    Test / javaOptions += "--enable-native-access=ALL-UNNAMED"
+  )
+
 // Programs built on the library's public API: Conway's Game of Life.
 lazy val examples = (project in file("examples"))
-  .dependsOn(core)
+  // its tests run Life on the PJRT executor too, with pjrt's test fixtures
+  .dependsOn(core, pjrt % "compile->compile;test->test")
   .settings(
     commonSettings,
     name := "tensor-algebra-examples",
     libraryDependencies ++= Seq("co.fs2" %% "fs2-io" % "3.16.0") ++ testDependencies,
     publish / skip := true,
-    // the big run gets its own JVM, so Ctrl-C stops it cleanly
-    run / fork := true
+    // the big run gets its own JVM, so Ctrl-C stops it cleanly; the PJRT executor's native
+    // calls need native access, in runs and in tests
+    run / fork := true,
+    run / javaOptions += "--enable-native-access=ALL-UNNAMED",
+    Test / fork := true,
+    Test / javaOptions += "--enable-native-access=ALL-UNNAMED"
   )

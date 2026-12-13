@@ -19,7 +19,10 @@ import cats.effect.unsafe.implicits.global
   */
 object OperationTesting:
 
-  /** Runs `op` on a tensor of `inShape` holding `values`, returning the output in layout order. */
+  /** Runs `op` on a tensor of `inShape` holding `values`, returning the output in layout order.
+    *
+    * The program is run twice, with `run` on host tensors and with `runOnDevice` on device
+    * tensors, and fails unless both give the same values (bit for bit). */
   def result[E](inShape: Shape, executor: Resource[IO, Executor[IO]] = CpuExecutor.resource[IO])(
       using et: ElemType[E]
   )(values: Array[et.Host])(
@@ -30,7 +33,16 @@ object OperationTesting:
     executor.use { ex =>
       ex.compile(p, Sizing.empty).flatMap { c =>
         HostTensor.fromArray[IO, E](inShape)(values).use { t =>
-          c.run(t).use(out => IO(out.toArray.toList))
+          val onHost = c.run(t).use(out => IO(out.toArray.toList))
+          val onDevice =
+            ex.toDevice(t).use(d => c.runOnDevice(d).use(out => ex.toHost(out).use(h => IO(h.toArray.toList))))
+          for
+            host   <- onHost
+            device <- onDevice
+          yield
+            if bits(host) != bits(device) then
+              throw new AssertionError(s"run gave $host, but runOnDevice gave $device")
+            host
         }
       }
     }
@@ -109,5 +121,21 @@ object OperationTesting:
     case d: Double => java.lang.Double.doubleToLongBits(d)
     case other     => other
   }
+
+
+  /** Whether `a` and `b` agree element by element: integers exactly; floating-point values
+    * within a relative 1e-5 (`F32`) or 1e-12 (`F64`), with NaN and the infinities matching
+    * exactly. For floating-point sums and products, whose order of combination executors may
+    * choose. */
+  def close(a: List[Any], b: List[Any]): Boolean =
+    def near(x: Double, y: Double, tolerance: Double): Boolean =
+      if x.isNaN || y.isNaN then x.isNaN && y.isNaN
+      else if x.isInfinite || y.isInfinite then x == y
+      else math.abs(x - y) <= tolerance * math.max(1.0, math.max(math.abs(x), math.abs(y)))
+    a.size == b.size && a.zip(b).forall {
+      case (x: Float, y: Float)   => near(x.toDouble, y.toDouble, 1e-5)
+      case (x: Double, y: Double) => near(x, y, 1e-12)
+      case (x, y)                 => x == y
+    }
 
 end OperationTesting

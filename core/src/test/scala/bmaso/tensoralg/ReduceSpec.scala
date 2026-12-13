@@ -1,13 +1,13 @@
 package bmaso.tensoralg
 
-import cats.effect.IO
-import munit.CatsEffectSuite
+import cats.effect.{IO, Resource}
 
-import OperationTesting.{bits, result}
+import OperationTesting.bits
 
-class ReduceSpec extends CatsEffectSuite:
+/** The reduce tests every executor must pass; the CPU executor's also run its own tests. */
+abstract class ReduceSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false)
+    extends OperationSuite(executor, bothWays):
 
-  private val materializing = CpuExecutor.resourceWith[IO](StoragePolicy.materializeAll)
 
   // a 3×2 matrix with rows [1, 2, 3] and [4, 5, 6]
   private val m3x2   = Shape(_X := 3, _Y := 2)
@@ -64,7 +64,7 @@ class ReduceSpec extends CatsEffectSuite:
       result[F32](Shape(_X := 2))(Array(0.0f, -0.0f))(_.reduce(_X)(Min))
         .map(r => assertEquals(bits(r), bits(List(-0.0f))))
 
-  test("floating-point sums are a left fold in layout order"):
+  cpuTest("floating-point sums are a left fold in layout order"):
     val xs = Array(1e16, 1.0, -1e16, 1.0)
     result[F64](Shape(_X := 4))(xs)(_.reduce(_X)(Sum)).map(assertEquals(_, List(((1e16 + 1.0) + -1e16) + 1.0))) *>
       result[F64](Shape(_X := 2, _Y := 2))(xs)(_.reduce(_Y)(Sum)).map(assertEquals(_, List(1e16 + -1e16, 1.0 + 1.0)))
@@ -77,7 +77,7 @@ class ReduceSpec extends CatsEffectSuite:
       onM(_.pivot(_X, _Y).reduce(_X)(Sum), List(5, 7, 9)) *>
       onM(m => m.slice(Index(_X := 1), Shape(_X := 2, _Y := 2)).join(_X, m).reduce(_X)(Max), List(3, 6))
 
-  test("the Life neighbour count: nine translations stacked and summed"):
+  cpuTest("the Life neighbour count: nine translations stacked and summed"):
     val s      = Shape(_X := 4, _Y := 4)
     val grid   = Array(0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 1, 1, 1)
     val f      = (i: Index) => grid((i(_X) + 4 * i(_Y)).toInt)
@@ -88,7 +88,7 @@ class ReduceSpec extends CatsEffectSuite:
     val expected = ReferenceModel.toList(s, i => offsets.map(o => ReferenceModel.translate(s, f, o, 0)(i)).sum)
     result[U8](s)(grid)(count).map(assertEquals(_, expected)) *>
       result[U8](s, materializing)(grid)(count).map(assertEquals(_, expected)) *>
-      CpuExecutor.resource[IO].use(_.compile(Program("count")(Input[U8]("g", s))(count), Sizing.empty)).map { c =>
+      executor.use(_.compile(Program("count")(Input[U8]("g", s))(count), Sizing.empty)).map { c =>
         val lines = c.explain.linesIterator.toList
         assert(lines.exists(l => l.contains(" = join ") && l.endsWith("no memory")), c.explain)
         assert(lines.exists(l => l.contains(" = reduce ") && l.endsWith("new tensor per run, 16 B")), c.explain)
@@ -118,8 +118,8 @@ class ReduceSpec extends CatsEffectSuite:
         |  out "out0" = %1""".stripMargin
     )
 
-  test("explain"):
-    CpuExecutor.resource[IO].use(_.compile(total, Sizing(H := 2, W := 4))).map { c =>
+  cpuTest("explain"):
+    executor.use(_.compile(total, Sizing(H := 2, W := 4))).map { c =>
       assertEquals(
         c.explain,
         """compiled total for h = 2, w = 4, on cpu
@@ -131,10 +131,42 @@ class ReduceSpec extends CatsEffectSuite:
     }
 
   test("values with size variables"):
-    CpuExecutor.resource[IO].use(_.compile(total, Sizing(H := 2, W := 1))).flatMap { c =>
+    executor.use(ex => ex.compile(total, Sizing(H := 2, W := 1)).flatMap { c =>
       HostTensor.fromArray[IO, I32](Shape(_X := 2, _Z := 3))((1 to 6).toArray).use { t =>
         c.run(t).use(out => IO(assertEquals(out.toArray.toList, List(21))))
       }
-    }
+    })
 
-end ReduceSpec
+
+  // --- the edges, on every executor ---------------------------------------------------------
+
+  test("u8 max and min compare unsigned, and u8 sums wrap"):
+    val v = Shape(_X := 4)
+    val xs = Array(200, 255, 1, 100)
+    result[U8](v)(xs)(_.reduce(_X)(Max)).map(assertEquals(_, List(255))) *>
+      result[U8](v)(xs)(_.reduce(_X)(Min)).map(assertEquals(_, List(1))) *>
+      result[U8](v)(xs)(_.reduce(_X)(Sum)).map(assertEquals(_, List(44)))
+
+  test("the max of nothing but -inf is -inf, and the min of nothing but +inf is +inf"):
+    val v = Shape(_X := 2)
+    result[F64](v)(Array(Double.NegativeInfinity, Double.NegativeInfinity))(_.reduce(_X)(Max))
+      .map(assertEquals(_, List(Double.NegativeInfinity))) *>
+      result[F32](v)(Array(Float.PositiveInfinity, Float.PositiveInfinity))(_.reduce(_X)(Min))
+        .map(assertEquals(_, List(Float.PositiveInfinity)))
+
+  test("i64 products and i32 sums wrap; i32 max and min reach the ends"):
+    result[I64](Shape(_X := 2))(Array(Long.MaxValue, 2L))(_.reduce(_X)(Product)).map(assertEquals(_, List(-2L))) *>
+      result[I32](Shape(_X := 2))(Array(Int.MaxValue, 1))(_.reduce(_X)(Sum)).map(assertEquals(_, List(Int.MinValue))) *>
+      result[I32](Shape(_X := 3))(Array(Int.MinValue, 0, Int.MaxValue))(_.reduce(_X)(Max)).map(assertEquals(_, List(Int.MaxValue))) *>
+      result[I32](Shape(_X := 3))(Array(Int.MinValue, 0, Int.MaxValue))(_.reduce(_X)(Min)).map(assertEquals(_, List(Int.MinValue)))
+
+  test("f32 max and min with NaN and signed zeros"):
+    val v = Shape(_X := 3)
+    result[F32](v)(Array(1f, Float.NaN, 2f))(_.reduce(_X)(Max)).map(r => assertEquals(bits(r), bits(List(Float.NaN)))) *>
+      result[F32](v)(Array(0f, -0f, 0f))(_.reduce(_X)(Min)).map(r => assertEquals(bits(r), bits(List(-0f))))
+
+end ReduceSuite
+
+/** The reduce tests on the CPU executor. */
+class ReduceSpec extends ReduceSuite(CpuExecutor.resource[IO], bothWays = true)
+

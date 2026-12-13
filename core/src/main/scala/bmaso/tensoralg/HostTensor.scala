@@ -43,7 +43,7 @@ final class HostTensor[E] private (
 
   /** Reads the element at `i`.
     * @throws IndexOutOfBoundsException if `i` is not contained in [[shape]]
-    * @throws IllegalStateException if the tensor has been released
+    * @throws java.lang.IllegalStateException if the tensor has been released
     */
   def apply(using et: ElemType[E])(i: Index): et.Host =
     et.read(segment, layout.byteOffset(i))
@@ -51,14 +51,14 @@ final class HostTensor[E] private (
   /** Writes `value` at `i`, as in `t(i) = value`.
     * @throws IllegalArgumentException if `value` is not a valid element value (e.g. 256 for `U8`)
     * @throws IndexOutOfBoundsException if `i` is not contained in [[shape]]
-    * @throws IllegalStateException if the tensor has been released
+    * @throws java.lang.IllegalStateException if the tensor has been released
     */
   def update(using et: ElemType[E])(i: Index, value: et.Host): Unit =
     et.write(segment, layout.byteOffset(i), et.check(value))
 
   /** Every element, in layout order (`_X` varying fastest).
     * @throws UnsupportedOperationException if there are more elements than a JVM array can hold
-    * @throws IllegalStateException if the tensor has been released
+    * @throws java.lang.IllegalStateException if the tensor has been released
     */
   def toArray(using et: ElemType[E]): Array[et.Host] =
     val n = layout.elementCount
@@ -170,7 +170,7 @@ object HostTensor:
       * layout order, copied in bulk. For large grids this takes a quarter of the memory of
       * `toArray`, whose elements are `Int`s.
       * @throws UnsupportedOperationException if there are more elements than a JVM array can hold
-      * @throws IllegalStateException if the tensor has been released
+      * @throws java.lang.IllegalStateException if the tensor has been released
       */
     def toBytes: Array[Byte] =
       val n = t.layout.byteSize

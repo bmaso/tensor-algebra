@@ -1,0 +1,89 @@
+package bmaso.tensoralg.pjrt
+
+import cats.effect.IO
+import munit.CatsEffectSuite
+
+import bmaso.tensoralg.*
+
+class PjrtExecutorSpec extends CatsEffectSuite with NeedsPlugin:
+
+  private val v5   = Shape(_X := 5)
+  private val roll = Program("roll")(Input[U8]("x", v5))(JoinSuite.roll)
+
+  test("the executor names its platform"):
+    PjrtTesting.executor.use(ex => IO(assert(ex.toString.startsWith("PJRT executor ("), ex.toString)))
+
+  test("explain shows the sizes, the platform, the module and the device memory"):
+    val H = Size("h")
+    val p = Program("grow")(Input[U8]("v", ShapeExpr(_X := H)))(_.broadcast(_Y := 2))
+    PjrtTesting.executor.use(_.compile(p, Sizing(H := 3))).map { c =>
+      val lines = c.explain.linesIterator.toList
+      assert(lines.head.startsWith("compiled grow for h = 3, on PJRT ("), lines.head)
+      assert(lines.exists(_.contains("\"stablehlo.broadcast_in_dim\"")), c.explain)
+      assertEquals(
+        lines.last,
+        "  device memory per run: 3 B for inputs, 0 B for constants, 6 B for outputs; XLA decides how intermediates are stored"
+      )
+    }
+
+  test("run, runInto and runOnDevice agree"):
+    PjrtTesting.executor.use { ex =>
+      ex.compile(roll, Sizing.empty).flatMap { c =>
+        HostTensor.fromArray[IO, U8](v5)(Array(1, 2, 3, 4, 5)).use { in =>
+          for
+            viaRun    <- c.run(in).use(out => IO(out.toArray.toList))
+            viaInto   <- HostTensor.allocate[IO, U8](v5).use(out => c.runInto(in)(out) *> IO(out.toArray.toList))
+            viaDevice <- ex.toDevice(in).use(d => c.runOnDevice(d).use(out => ex.toHost(out).use(h => IO(h.toArray.toList))))
+          yield
+            assertEquals(viaRun, List(4, 5, 1, 2, 3))
+            assertEquals(viaInto, viaRun)
+            assertEquals(viaDevice, viaRun)
+        }
+      }
+    }
+
+  test("a program whose output is its input returns the input unchanged"):
+    val p = Program("same")(Input[I64]("v", Shape(_X := 3)))(x => x)
+    PjrtTesting.executor.use { ex =>
+      ex.compile(p, Sizing.empty).flatMap { c =>
+        HostTensor.fromArray[IO, I64](Shape(_X := 3))(Array(-1L, 0L, Long.MaxValue)).use { in =>
+          c.run(in).use(out => IO(assertEquals(out.toArray.toList, List(-1L, 0L, Long.MaxValue))))
+        }
+      }
+    }
+
+  test("runInto rejects an output that is also an input"):
+    val p = Program("same")(Input[U8]("v", v5))(x => x.pivot(_X, _X))
+    PjrtTesting.executor.use { ex =>
+      ex.compile(p, Sizing.empty).flatMap { c =>
+        HostTensor.fromArray[IO, U8](v5)(Array(1, 2, 3, 4, 5)).use { t =>
+          interceptMessageIO[RunException]("output \"out0\" is also an input; outputs must be distinct from inputs")(
+            c.runInto(t)(t)
+          )
+        }
+      }
+    }
+
+  test("a device tensor can't be used after its executor is released"):
+    PjrtTesting.executor.allocated.flatMap { (ex, releaseExecutor) =>
+      HostTensor.fromArray[IO, U8](v5)(Array(1, 2, 3, 4, 5)).use { t =>
+        ex.toDevice(t).allocated.flatMap { (d, releaseTensor) =>
+          releaseExecutor *>
+            interceptMessageIO[RunException]("the executor has already been released")(ex.toHost(d).use_) *>
+            releaseTensor // skipped safely: the client is gone
+        }
+      }
+    }
+
+  test("1,000 runs, eight at a time"):
+    PjrtTesting.executor.use { ex =>
+      ex.compile(roll, Sizing.empty).flatMap { c =>
+        IO.parTraverseN(8)((1 to 1000).toList) { k =>
+          val values = Array.tabulate(5)(i => (k + i) % 256)
+          HostTensor.fromArray[IO, U8](v5)(values).use(in => c.run(in).use(out => IO(out.toArray.toList)))
+            .map(out => assertEquals(out, (values.drop(3) ++ values.take(3)).toList))
+        }.void
+      }
+    }
+
+end PjrtExecutorSpec

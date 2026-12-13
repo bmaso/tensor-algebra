@@ -1,14 +1,15 @@
 package bmaso.tensoralg.examples.life
 
 import bmaso.tensoralg.*
-import cats.effect.IO
-import munit.CatsEffectSuite
+import cats.effect.{IO, Resource}
 
-class LifeSpec extends CatsEffectSuite:
+/** Life tests every executor must pass. */
+abstract class LifeRulesSuite(executor: Resource[IO, Executor[IO]], cpu: Boolean = false)
+    extends LifeTesting(executor, cpu):
 
   /** Generations 0 to `n` of the tensor program, as lists of cells. */
   private def generations(width: Int, height: Int, start: Array[Byte], n: Int): IO[List[List[Byte]]] =
-    LifeSimulation.snapshots[IO](width, height, start, every = 1).take(n.toLong + 1).map(_.cells.toList).compile.toList
+    snapshots(width, height, start, every = 1).take(n.toLong + 1).map(_.cells.toList).compile.toList
 
   private def reference(width: Int, height: Int, start: Array[Byte], n: Int): List[List[Byte]] =
     LifeReference.run(width, height, start, n).map(_.toList)
@@ -38,8 +39,8 @@ class LifeSpec extends CatsEffectSuite:
     val start = Grid.random(64, 64, seed = 42L, density = 0.35)
     generations(64, 64, start, 100).map(assertEquals(_, reference(64, 64, start, 100)))
 
-  test("explain: the translations and the join are views of the grid; the codes and result are tensors"):
-    CpuExecutor.resource[IO].use(_.compile(Life.program, Sizing(Life.Width := 64, Life.Height := 64))).map { c =>
+  cpuTest("explain: the translations and the join are views of the grid; the codes and result are tensors"):
+    lifeExecutor.use(_.compile(Life.program, Sizing(Life.Width := 64, Life.Height := 64))).map { c =>
       val lines = c.explain.linesIterator.toList
       def nodes(op: String) = lines.filter(_.contains(s" = $op "))
       assertEquals(nodes("translate").size, 8)
@@ -48,4 +49,8 @@ class LifeSpec extends CatsEffectSuite:
       assert(lines.last.contains("8.0 KiB for intermediates"), lines.last)
     }
 
-end LifeSpec
+end LifeRulesSuite
+
+/** On the CPU executor. */
+class LifeSpec extends LifeRulesSuite(CpuExecutor.resource[IO], cpu = true)
+

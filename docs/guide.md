@@ -363,6 +363,30 @@ outputs.
 A compiled program holds no mutable state, so it can be run concurrently, and compiled once
 to be run many times.
 
+### Keeping tensors on the device
+
+An executor can also hold tensors in its own device's memory, as `DeviceTensor`s, so that a
+sequence of runs passes tensors from one run to the next without copying them to the host and
+back. `toDevice` copies a host tensor to the device, `runOnDevice` runs a program on device
+tensors and returns new ones, and `toHost` copies a result back:
+
+```scala
+executor.toDevice(start).use { grid =>          // grid: DeviceTensor[U8]
+  compiled.runOnDevice(grid).use { next =>      // next: DeviceTensor[U8]
+    executor.toHost(next).use(t => IO(t.toBytes))
+  }
+}
+```
+
+Inputs and outputs are typed by the program's ports, as for `run`. A device tensor's elements
+can't be read or written directly, and never change: each run gives new tensors. A device
+tensor belongs to the executor that made it, and must be released before the executor is;
+using one after it has been released, or with another executor, raises a `RunException`.
+
+On the CPU executor, the device's memory is host memory, so device tensors save nothing
+there. They are for executors whose devices have memory of their own, such as GPUs and TPUs,
+where copying a large tensor to the host and back on every run can cost more than the run.
+
 ## `explain` and memory
 
 `explain` describes how a compiled program will run: each node with its concrete shape, and
