@@ -25,11 +25,14 @@ jobs:
           df -h /
 
       - name: Install Bazelisk
+        # into a directory of our own on the PATH: the runner's user can't write /usr/local/bin
         run: |
-          curl -fsSL -o /usr/local/bin/bazelisk \
+          mkdir -p "$HOME/bin"
+          curl -fsSL -o "$HOME/bin/bazelisk" \
             https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64
-          chmod +x /usr/local/bin/bazelisk
-          bazelisk version
+          chmod +x "$HOME/bin/bazelisk"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          "$HOME/bin/bazelisk" version
 
       - name: Read the XLA commit
         id: xla
@@ -46,10 +49,12 @@ jobs:
           restore-keys: bazel-xla-${{ steps.xla.outputs.commit }}-
 
       - name: Build
+        id: build
         run: BAZEL_DISK_CACHE="$HOME/bazel-disk-cache" pjrt/native/build-plugin.sh "$RUNNER_TEMP/out"
 
       - name: Save the Bazel cache, even if the build failed
-        if: always()
+        # only once the build has started filling it: an earlier failure leaves nothing to save
+        if: always() && steps.build.outcome != 'skipped'
         uses: actions/cache/save@v4
         with:
           path: ~/bazel-disk-cache
