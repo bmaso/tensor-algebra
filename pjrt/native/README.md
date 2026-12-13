@@ -26,14 +26,35 @@ when it isn't set:
 TENSORALG_PJRT_PLUGIN=/path/to/pjrt_c_api_cpu_plugin.so sbt test
 ```
 
-The macOS CPU plugin is built from the XLA sources at the commit in `xla-commit.txt`, with
-Bazel and the Command Line Tools' clang:
+### Building a plugin
+
+`build-plugin.sh` builds the XLA CPU plugin at the commit in `xla-commit.txt`, on Linux x86-64
+or macOS on Apple Silicon:
 
 ```
-python3 configure.py --backend=CPU
-bazel build --config=macos --features=-layering_check --host_features=-layering_check \
-  //xla/pjrt/c:pjrt_c_api_cpu_plugin.so
+pjrt/native/build-plugin.sh out/
 ```
 
-Its file name ends in `.so`, as Bazel names it, although it is a macOS dynamic library. How to
-obtain a plugin on each platform is documented with the PJRT executor.
+It clones XLA, configures it for the CPU, builds `//xla/pjrt/c:pjrt_c_api_cpu_plugin.so` with
+Bazelisk, and writes `out/pjrt_c_api_cpu_plugin-<platform>.so` with its `.sha256`, where
+`<platform>` is `linux-x86_64` or `darwin-arm64`. A first build takes an hour or more. Setting
+`BAZEL_DISK_CACHE` to a directory lets an interrupted build resume; on macOS the Command Line
+Tools' clang needs the layering check off, which the script does.
+
+The file name ends in `.so`, as Bazel names it, also on macOS, where it is a dynamic library.
+
+### Publishing
+
+The Linux plugin is built by GitHub Actions: the **PJRT plugin** workflow
+(`.github/workflows/pjrt-plugin.yml`), started by hand from the Actions tab or with
+
+```
+gh workflow run pjrt-plugin.yml
+```
+
+It runs `build-plugin.sh` on Ubuntu 24.04 and attaches the plugin and its checksum to the
+release `pjrt-plugin-<first 7 characters of the commit>`. The macOS plugin, built locally, is
+attached to the same release with `gh release upload`.
+
+The Linux plugin is built against Ubuntu 24.04's C library, so it needs glibc 2.39 or newer
+(Ubuntu 24.04 or later).
