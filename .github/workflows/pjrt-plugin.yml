@@ -52,6 +52,15 @@ jobs:
         id: build
         run: BAZEL_DISK_CACHE="$HOME/bazel-disk-cache" pjrt/native/build-plugin.sh "$RUNNER_TEMP/out"
 
+      - name: Keep whatever was built, even if a later check failed
+        if: always() && steps.build.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pjrt-plugin-linux-x86_64
+          path: ${{ runner.temp }}/out/pjrt_c_api_cpu_plugin-linux-x86_64.so*
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Save the Bazel cache, even if the build failed
         # only once the build has started filling it: an earlier failure leaves nothing to save
         if: always() && steps.build.outcome != 'skipped'
