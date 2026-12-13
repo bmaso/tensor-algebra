@@ -1,0 +1,7 @@
+# The PJRT CPU plugins, built from the XLA commit in xla-commit.txt and published as assets of
+# a GitHub release of this repository. fetch-plugin.sh downloads the one for this platform and
+# checks it against its checksum here. One line per platform:
+#
+#   <platform>     <release tag>        <asset>                                  <sha256>
+linux-x86_64  pjrt-plugin-24504bf  pjrt_c_api_cpu_plugin-linux-x86_64.so  0b895458d88fbd4effe468d6a12dcfea54a30854971272abf69cd3b5aa8f6738
+darwin-arm64  pjrt-plugin-24504bf  pjrt_c_api_cpu_plugin-darwin-arm64.so  5b09e34acd37a249edb1eb1e8e1d5f51e79dcd6161fc69ff1ad09ac843292f03

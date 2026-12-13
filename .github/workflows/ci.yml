@@ -18,7 +18,19 @@ jobs:
           cache: sbt
       - name: Setup sbt
         uses: sbt/setup-sbt@v1
+      - name: Cache the PJRT plugin
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tensor-algebra/pjrt
+          key: pjrt-plugin-${{ hashFiles('pjrt/native/plugins.txt') }}
+      - name: Fetch the PJRT plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "TENSORALG_PJRT_PLUGIN=$(pjrt/native/fetch-plugin.sh)" >> "$GITHUB_ENV"
       - name: Build and test
+        # the PJRT suites run against the Linux plugin, and fail rather than skip without it
+        env:
+          TENSORALG_REQUIRE_PLUGIN: "1"
         run: sbt -v test
       - name: Documentation
         run: sbt -v doc

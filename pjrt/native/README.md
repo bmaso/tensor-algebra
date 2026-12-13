@@ -26,6 +26,25 @@ when it isn't set:
 TENSORALG_PJRT_PLUGIN=/path/to/pjrt_c_api_cpu_plugin.so sbt test
 ```
 
+### Fetching a plugin
+
+`plugins.txt` lists the published plugin for each platform: its release, its file, and its
+SHA-256 checksum. `fetch-plugin.sh` downloads the one for this machine (Linux x86-64 or macOS
+on Apple Silicon), checks it, caches it in `~/.cache/tensor-algebra/pjrt/`, and prints its
+path:
+
+```
+export TENSORALG_PJRT_PLUGIN="$(pjrt/native/fetch-plugin.sh)"
+sbt test
+```
+
+### In CI
+
+CI (`.github/workflows/ci.yml`) fetches the Linux plugin, caching it between runs, and runs
+`sbt test` with `TENSORALG_REQUIRE_PLUGIN=1`, which makes the PJRT suites fail rather than skip
+if no plugin is configured: a broken download turns CI red instead of quietly running only the
+CPU executor's tests.
+
 ### Building a plugin
 
 `build-plugin.sh` builds the XLA CPU plugin at the commit in `xla-commit.txt`, on Linux x86-64
@@ -55,6 +74,14 @@ gh workflow run pjrt-plugin.yml
 It runs `build-plugin.sh` on Ubuntu 24.04 and attaches the plugin and its checksum to the
 release `pjrt-plugin-<first 7 characters of the commit>`. The macOS plugin, built locally, is
 attached to the same release with `gh release upload`.
+
+### Moving to a new XLA commit
+
+1. Update `xla-commit.txt`, and copy that commit's `xla/pjrt/c/pjrt_c_api.h` here.
+2. Regenerate `Layout.scala` (above), and fix anything the new header changed.
+3. Run the **PJRT plugin** workflow; on a Mac, run `build-plugin.sh out/` and upload the result:
+   `gh release upload pjrt-plugin-<commit> out/pjrt_c_api_cpu_plugin-darwin-arm64.so{,.sha256}`.
+4. Update `plugins.txt` with the new tag and both checksums.
 
 The Linux plugin is built against Ubuntu 24.04's C library, so it needs glibc 2.39 or newer
 (Ubuntu 24.04 or later).
