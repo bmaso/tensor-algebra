@@ -25,8 +25,10 @@ import bmaso.tensoralg.*
   *
   * The executor runs on its plugin's first device. Each program is compiled into one
   * StableHLO module, shown by `explain`; XLA, behind the plugin, decides how the module's
-  * intermediate values are stored and computed. `translate`, `reduce`, `cast` and `gather`
-  * can't be translated yet: compiling a program that uses one raises a [[CompileException]].
+  * intermediate values are stored and computed.
+  *
+  * Results are the CPU executor's, exactly, except for floating-point sums and products, whose
+  * elements XLA may combine in a different order: they can differ in the last bits.
   */
 object PjrtExecutor:
 

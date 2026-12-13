@@ -6,8 +6,6 @@ import cats.effect.IO
   * particular to it. */
 class JoinSpec extends JoinSuite(CpuExecutor.resource[IO], bothWays = true):
 
-  private val materializing = CpuExecutor.resourceWith[IO](StoragePolicy.materializeAll)
-
   // --- shapes and checks ---------------------------------------------------------------------
 
   test("parts sharing size variables"):
@@ -90,11 +88,11 @@ class JoinSpec extends JoinSuite(CpuExecutor.resource[IO], bothWays = true):
   test("values are the same with the join viewed and materialized"):
     val expected = List(0, 1, 2, 0, 4, 5, 0, 7, 8) ++ (1 to 9).toList ++ List(2, 3, 0, 5, 6, 0, 8, 9, 0)
     def run(executor: cats.effect.Resource[IO, Executor[IO]]) =
-      executor.use(_.compile(three, Sizing(H := 3, W := 3))).flatMap { c =>
+      executor.use(ex => ex.compile(three, Sizing(H := 3, W := 3)).flatMap { c =>
         HostTensor.fromArray[IO, U8](Shape(_X := 3, _Y := 3))((1 to 9).toArray).use { in =>
           c.run(in).use(out => IO(assertEquals(out.toArray.toList, expected)))
         }
-      }
+      })
     run(CpuExecutor.resource[IO]) *> run(materializing)
 
   // --- roll from slice and join -------------------------------------------------------------

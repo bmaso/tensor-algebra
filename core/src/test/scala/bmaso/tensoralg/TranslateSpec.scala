@@ -1,11 +1,11 @@
 package bmaso.tensoralg
 
-import cats.effect.IO
-import munit.CatsEffectSuite
+import cats.effect.{IO, Resource}
 
-import OperationTesting.resultBoth as result
 
-class TranslateSpec extends CatsEffectSuite:
+/** The translate tests every executor must pass; the CPU executor's also run its own tests. */
+abstract class TranslateSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false)
+    extends OperationSuite(executor, bothWays):
 
   private val line3 = Shape(_X := 3)
   private val sq3   = Shape(_X := 3, _Y := 3)
@@ -70,10 +70,14 @@ class TranslateSpec extends CatsEffectSuite:
     val t  = in.translate(Offset(_X := 1))
     assertEquals(t.shape, ShapeExpr(_X := H, _Y := 4))
     val p = Program("p")(in)(x => x.translate(Offset(_Y := 1)))
-    CpuExecutor.resource[IO].use(_.compile(p, Sizing(H := 2))).flatMap { c =>
+    executor.use(ex => ex.compile(p, Sizing(H := 2)).flatMap { c =>
       HostTensor.tabulate[IO, U8](Shape(_X := 2, _Y := 4))(i => (i(_X) + 2 * i(_Y)).toInt).use { in =>
         c.run(in).use(out => IO(assertEquals(out.toArray.toList, List(0, 0, 0, 1, 2, 3, 4, 5))))
       }
-    }
+    })
 
-end TranslateSpec
+end TranslateSuite
+
+/** The translate tests on the CPU executor. */
+class TranslateSpec extends TranslateSuite(CpuExecutor.resource[IO], bothWays = true)
+

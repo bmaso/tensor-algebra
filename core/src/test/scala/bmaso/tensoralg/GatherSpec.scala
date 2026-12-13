@@ -1,13 +1,12 @@
 package bmaso.tensoralg
 
 import cats.effect.{IO, Resource}
-import munit.CatsEffectSuite
 
-import OperationTesting.{result, resultAs}
 
-class GatherSpec extends CatsEffectSuite:
+/** The gather tests every executor must pass; the CPU executor's also run its own tests. */
+abstract class GatherSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false)
+    extends OperationSuite(executor, bothWays):
 
-  private val materializing = CpuExecutor.resourceWith[IO](StoragePolicy.materializeAll)
 
   /** `table` looked up at `indices`, both supplied as inputs. */
   private def lookup[T, I](using et: ElemType[T], ei: ElemType[I], it: IndexType[I])(
@@ -16,18 +15,18 @@ class GatherSpec extends CatsEffectSuite:
       indexShape: Shape,
       indices: Array[ei.Host],
       outOfBounds: OutOfBounds[et.Host] = OutOfBounds.Fill(et.zero),
-      executor: Resource[IO, Executor[IO]] = CpuExecutor.resource[IO]
+      ex: Resource[IO, Executor[IO]] = executor
   ): IO[List[et.Host]] =
     val p = Program("lookup")((Input[T]("table", tableShape), Input[I]("indices", indexShape))) { (t, ix) =>
       t.gather(ix, outOfBounds)
     }
-    executor.use(_.compile(p, Sizing.empty)).flatMap { c =>
+    ex.use(ex => ex.compile(p, Sizing.empty).flatMap { c =>
       HostTensor.fromArray[IO, T](tableShape)(table).use { tt =>
         HostTensor.fromArray[IO, I](indexShape)(indices).use { ti =>
           c.run((tt, ti)).use(out => IO(out.toArray.toList))
         }
       }
-    }
+    })
 
   private def v(n: Int) = Shape(_X := n)
 
@@ -94,11 +93,11 @@ class GatherSpec extends CatsEffectSuite:
     val N = Size("n")
     val p = Program("lookup")((Input[I32]("table", ShapeExpr(_X := N)), Input[U8]("indices", v(2))))((t, ix) => t.gather(ix))
     def run(n: Int): IO[List[Int]] =
-      CpuExecutor.resource[IO].use(_.compile(p, Sizing(N := n))).flatMap { c =>
+      executor.use(ex => ex.compile(p, Sizing(N := n)).flatMap { c =>
         HostTensor.fromArray[IO, I32](v(n))(Array.tabulate(n)(k => 10 * k + 1)).use { t =>
           HostTensor.fromArray[IO, U8](v(2))(Array(0, 4)).use(ix => c.run((t, ix)).use(out => IO(out.toArray.toList)))
         }
-      }
+      })
     run(3).map(assertEquals(_, List(1, 0))) *> run(5).map(assertEquals(_, List(1, 41)))
 
   // --- views ---------------------------------------------------------------------------------
@@ -156,8 +155,8 @@ class GatherSpec extends CatsEffectSuite:
     )
     assert(Program("c")(Input[U8]("codes", v(2)))(c => rule.gather(c, OutOfBounds.Clamp)).show.contains("out of bounds clamp"))
 
-  test("explain"):
-    CpuExecutor.resource[IO].use(_.compile(xor, Sizing(N := 6))).map { c =>
+  cpuTest("explain"):
+    executor.use(_.compile(xor, Sizing(N := 6))).map { c =>
       assertEquals(
         c.explain,
         """compiled xor for n = 6, on cpu
@@ -187,7 +186,11 @@ class GatherSpec extends CatsEffectSuite:
       result[U8](Shape(_X := 4, _Y := 4))(grid("....", ".##.", ".##.", "...."))(life)
         .map(assertEquals(_, grid("....", ".##.", ".##.", "....").toList))
 
-end GatherSpec
+end GatherSuite
+
+/** The gather tests on the CPU executor. */
+class GatherSpec extends GatherSuite(CpuExecutor.resource[IO], bothWays = true)
+
 
 object GatherSpec:
   // Only for compile-time checks.

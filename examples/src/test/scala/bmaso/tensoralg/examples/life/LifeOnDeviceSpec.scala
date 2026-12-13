@@ -1,12 +1,14 @@
 package bmaso.tensoralg.examples.life
 
 import bmaso.tensoralg.*
-import cats.effect.IO
-import munit.CatsEffectSuite
+import cats.effect.{IO, Resource}
 
 /** Life with the grid kept on the device: each generation's output is the next one's input,
   * and the previous grid is released, as a GPU or TPU run would do it. */
-class LifeOnDeviceSpec extends CatsEffectSuite:
+
+/** Life tests every executor must pass. */
+abstract class LifeOnDeviceSuite(executor: Resource[IO, Executor[IO]], cpu: Boolean = false)
+    extends LifeTesting(executor, cpu):
 
   private val width  = 64
   private val height = 64
@@ -14,7 +16,7 @@ class LifeOnDeviceSpec extends CatsEffectSuite:
 
   // Generations 0, 10, …, 100, computed on the device and copied back every tenth generation.
   private def onDevice: IO[List[List[Byte]]] =
-    CpuExecutor.resource[IO].use { ex =>
+    lifeExecutor.use { ex =>
       val shape = Shape(_X := width, _Y := height)
       ex.compile(Life.program, Sizing(Life.Width := width, Life.Height := height)).flatMap { compiled =>
         def snapshot(d: DeviceTensor[U8]): IO[List[Byte]] = ex.toHost(d).use(t => IO(t.toBytes.toList))
@@ -40,10 +42,14 @@ class LifeOnDeviceSpec extends CatsEffectSuite:
   test("100 generations on the device match 100 generations on the host"):
     for
       device <- onDevice
-      host   <- LifeSimulation.snapshots[IO](width, height, start, every = 10).take(11).compile.toList
+      host   <- snapshots(width, height, start, every = 10).take(11).compile.toList
     yield
       assertEquals(device.size, 11)
       assertEquals(device, host.map(_.cells.toList))
       assertEquals(device.last, LifeReference.run(width, height, start, 100).last.toList)
 
-end LifeOnDeviceSpec
+end LifeOnDeviceSuite
+
+/** On the CPU executor. */
+class LifeOnDeviceSpec extends LifeOnDeviceSuite(CpuExecutor.resource[IO], cpu = true)
+

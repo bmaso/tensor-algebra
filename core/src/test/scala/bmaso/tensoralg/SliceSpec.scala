@@ -14,11 +14,11 @@ class SliceSpec extends SliceSuite(CpuExecutor.resource[IO], bothWays = true):
     Program("shifted")(grid)(g => g.translate(Offset(_X := 1)).slice(Index(_X := 1), Shape(_X := 2, _Y := 3)))
 
   test("translate then slice: values"):
-    CpuExecutor.resource[IO].use(_.compile(shifted, Sizing(H := 3, W := 3))).flatMap { c =>
+    CpuExecutor.resource[IO].use(ex => ex.compile(shifted, Sizing(H := 3, W := 3)).flatMap { c =>
       HostTensor.fromArray[IO, U8](Shape(_X := 3, _Y := 3))(Array(1, 2, 3, 4, 5, 6, 7, 8, 9)).use { in =>
         c.run(in).use(out => IO(assertEquals(out.toArray.toList, List(1, 2, 4, 5, 7, 8))))
       }
-    }
+    })
 
   test("translate then slice: show"):
     assertEquals(

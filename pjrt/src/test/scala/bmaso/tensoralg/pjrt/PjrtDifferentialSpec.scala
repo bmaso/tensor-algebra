@@ -2,73 +2,93 @@ package bmaso.tensoralg.pjrt
 
 import munit.ScalaCheckSuite
 import org.scalacheck.{Gen, Prop}
-
-import scala.util.Random
+import org.scalacheck.Prop.forAll
 
 import bmaso.tensoralg.*
+import bmaso.tensoralg.Chains.*
+import bmaso.tensoralg.OperationTesting.{bits, close, resultAsSync, resultSync}
 
-/** Random programs of slices, broadcasts, reshapes, pivots and joins, run on the CPU and the
-  * PJRT executors: their results must be exactly the same, since these operations move
-  * elements without computing anything. */
+/** Random programs run on the CPU and the PJRT executors, compared: exactly, except for
+  * floating-point sums and products, which may combine their elements in a different order
+  * and are compared within a tolerance (see `OperationTesting.close`). */
 class PjrtDifferentialSpec extends ScalaCheckSuite with NeedsPlugin:
 
   override def scalaCheckTestParameters = super.scalaCheckTestParameters.withMinSuccessfulTests(50)
 
-  private val dims = List(_X, _Y, _Z, _P)
+  private val pjrt = PjrtTesting.executor
 
-  private def shapeOf(e: Expr[?]): Shape = e.shape.bind(Map.empty).fold(m => throw new IllegalStateException(m), identity)
+  /** A distinctive value for every index of a shape. */
+  private def code(s: Shape, i: Index): Long = s.support.foldLeft(11L)((acc, d) => acc * 37 + i(d))
 
-  private def with1(s: Shape, d: Dim, n: Long): Shape =
-    Shape(((s.support.toList.filterNot(_ == d).map(x => x := s(x))) :+ (d := n))*)
+  private def chain[E](s: Shape, steps: List[Step])(using ElemType[E])(e: Expr[E]): Expr[E] =
+    steps.foldLeft((e, s)) { case ((acc, shape), step) => (applyExpr(acc, shape, step), nextShape(shape, step)) }._1
 
-  private def start(r: Random): Shape =
-    Shape(r.shuffle(dims).take(1 + r.nextInt(3)).map(d => d := (1 + r.nextInt(4)).toLong)*)
+  private def floatingSums(steps: List[Step]): Boolean =
+    steps.exists {
+      case Step.ReduceS(_, Reduction.Sum | Reduction.Product) => true
+      case _                                                  => false
+    }
 
-  // One random step from `x`, keeping tensors to at most 256 elements.
-  private def step[E](r: Random, x: Expr[E]): Expr[E] =
-    val s   = shapeOf(x)
-    val sup = s.support.toList
-    r.nextInt(5) match
-      case 0 if sup.nonEmpty =>
-        val from = sup.map(d => d := r.nextInt(s(d).toInt).toLong)
-        val size = sup.map(d => d := (1 + r.nextInt((s(d) - Index(from*)(d)).toInt)).toLong)
-        x.slice(Index(from*), Shape(size*))
-      case 1 if s.elementCount <= 64 =>
-        val d = dims(r.nextInt(dims.size))
-        x.broadcast(d := s(d) * (2 + r.nextInt(2)))
-      case 2 =>
-        x.pivot(dims(r.nextInt(dims.size)), dims(r.nextInt(dims.size)))
-      case 3 =>
-        val n       = s.elementCount
-        val divisor = (1L to n).filter(n % _ == 0)(r.nextInt((1L to n).count(n % _ == 0)))
-        x.reshape(Shape(List(_X -> divisor, _Z -> n / divisor).filter(_._2 > 1).map((d, k) => d := k)*))
-      case 4 if sup.exists(s(_) >= 2) =>
-        val d   = sup.filter(s(_) >= 2)(r.nextInt(sup.count(s(_) >= 2)))
-        val cut = 1 + r.nextInt((s(d) - 1).toInt)
-        x.slice(Index(d := cut.toLong), with1(s, d, s(d) - cut)).join(d, x.slice(Index.origin, with1(s, d, cut.toLong)))
-      case _ => x
+  property("random chains of every operation (u8) give the same results on both executors"):
+    forAll(genStart) { (s, steps) =>
+      val values = (i: Index) => (code(s, i) & 0xff).toInt
+      val cpu    = resultSync[U8](s)(values)(chain(s, steps))
+      val other  = resultSync[U8](s, pjrt)(values)(chain(s, steps))
+      Prop(cpu == other) :| s"$s, $steps: cpu $cpu, pjrt $other"
+    }
 
-  private def check[E](seed: Long)(using et: ElemType[E])(value: (Shape, Index) => et.Host): Prop =
-    val r     = new Random(seed)
-    val shape = start(r)
-    val steps = 1 + r.nextInt(5)
-    // the same random steps on both executors: a fresh Random, with the same seed, each time
-    def chosen(x: Expr[E]): Expr[E] =
-      val rr = new Random(seed + 1)
-      (1 to steps).foldLeft(x)((e, _) => step(rr, e))
-    val cpu  = OperationTesting.resultSync[E](shape)(i => value(shape, i))(chosen)
-    val pjrt = OperationTesting.resultSync[E](shape, PjrtTesting.executor)(i => value(shape, i))(chosen)
-    Prop(OperationTesting.bits(cpu) == OperationTesting.bits(pjrt)) :| s"shape $shape, seed $seed: cpu $cpu, pjrt $pjrt"
+  property("random chains of every operation (f64) give the same results on both executors"):
+    forAll(genStart) { (s, steps) =>
+      val values = (i: Index) => code(s, i).toDouble / 7.0
+      val cpu    = resultSync[F64](s)(values)(chain(s, steps))
+      val other  = resultSync[F64](s, pjrt)(values)(chain(s, steps))
+      val same   = if floatingSums(steps) then close(cpu, other) else bits(cpu) == bits(other)
+      Prop(same) :| s"$s, $steps: cpu $cpu, pjrt $other"
+    }
 
-  private def code(s: Shape, i: Index): Long = s.support.foldLeft(0L)((acc, d) => acc * 7 + i(d) + 1)
+  private val genF64: Gen[Double] =
+    Gen.frequency(
+      6 -> Gen.choose(-1e3, 1e3),
+      2 -> Gen.choose(-1e20, 1e20),
+      2 -> Gen.oneOf(Double.NaN, Double.PositiveInfinity, Double.NegativeInfinity, -0.0, 0.5, -0.5, 255.5, 256.0,
+        2147483647.5, 2147483648.0, -2147483648.5, -2147483649.0, 9.223372036854775807e18, -9.223372036854775808e18)
+    )
 
-  property("random programs (u8) give the same results on both executors"):
-    Prop.forAll(Gen.long)(seed => check[U8](seed)((s, i) => (code(s, i) % 256).toInt))
+  private def castsAgree[A, B](gen: Gen[Any])(using ea: ElemType[A], eb: ElemType[B]): Prop =
+    forAll(Gen.listOfN(8, gen)) { xs =>
+      val values = (i: Index) => xs(i(_X).toInt).asInstanceOf[ea.Host]
+      val s      = Shape(_X := 8)
+      val cpu    = resultAsSync[A, B](s)(values)(_.cast[B])
+      val other  = resultAsSync[A, B](s, pjrt)(values)(_.cast[B])
+      Prop(bits(cpu) == bits(other)) :| s"${ea.name} to ${eb.name}: $xs: cpu $cpu, pjrt $other"
+    }
 
-  property("random programs (i32) give the same results on both executors"):
-    Prop.forAll(Gen.long)(seed => check[I32](seed)((s, i) => (code(s, i) * 31 - 1000).toInt))
+  property("casts from floating point give the same results on both executors"):
+    castsAgree[F64, U8](genF64) && castsAgree[F64, I32](genF64) && castsAgree[F64, I64](genF64) &&
+      castsAgree[F32, I32](genF64.map(_.toFloat)) && castsAgree[F32, U8](genF64.map(_.toFloat)) &&
+      castsAgree[F64, F32](genF64)
 
-  property("random programs (f64) give the same results on both executors"):
-    Prop.forAll(Gen.long)(seed => check[F64](seed)((s, i) => code(s, i) / 7.0))
+  property("casts between integers, and to floating point, give the same results on both executors"):
+    val longs = Gen.oneOf(Gen.choose(Long.MinValue, Long.MaxValue), Gen.oneOf(0L, -1L, 255L, 256L, 1L << 53, (1L << 53) + 1))
+    castsAgree[I64, U8](longs) && castsAgree[I64, I32](longs) && castsAgree[I64, F32](longs) &&
+      castsAgree[I64, F64](longs) && castsAgree[I32, U8](longs.map(_.toInt)) && castsAgree[U8, I64](Gen.choose(0, 255))
+
+  property("gathers with stray indices give the same results on both executors, with both policies"):
+    val gen =
+      for
+        n       <- Gen.choose(1, 6)
+        table   <- Gen.listOfN(n, Gen.choose(-100, 100))
+        indices <- Gen.listOfN(10, Gen.choose(-3L, 9L))
+        clamp   <- Gen.oneOf(true, false)
+      yield (table, indices, clamp)
+    forAll(gen) { (table, indices, clamp) =>
+      val t      = Const.fromArray[I32](Shape(_X := table.size))(table.toArray)
+      val policy = if clamp then OutOfBounds.Clamp else OutOfBounds.Fill(-1)
+      val values = (i: Index) => indices(i(_X).toInt)
+      val s      = Shape(_X := 10)
+      val cpu    = resultAsSync[I64, I32](s)(values)(ix => t.gather(ix, policy))
+      val other  = resultAsSync[I64, I32](s, pjrt)(values)(ix => t.gather(ix, policy))
+      Prop(cpu == other) :| s"$table at $indices, clamp $clamp: cpu $cpu, pjrt $other"
+    }
 
 end PjrtDifferentialSpec

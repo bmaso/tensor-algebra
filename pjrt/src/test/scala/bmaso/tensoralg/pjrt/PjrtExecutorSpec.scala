@@ -26,12 +26,6 @@ class PjrtExecutorSpec extends CatsEffectSuite with NeedsPlugin:
       )
     }
 
-  test("a program using an operation not translated yet is rejected when compiled"):
-    val p = Program("p")(Input[U8]("v", v5))(_.translate(Offset(_X := 1)))
-    PjrtTesting.executor.use { ex =>
-      interceptMessageIO[CompileException]("the PJRT executor can't run `translate` yet")(ex.compile(p, Sizing.empty))
-    }
-
   test("run, runInto and runOnDevice agree"):
     PjrtTesting.executor.use { ex =>
       ex.compile(roll, Sizing.empty).flatMap { c =>

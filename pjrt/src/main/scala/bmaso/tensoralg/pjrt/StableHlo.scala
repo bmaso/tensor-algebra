@@ -39,28 +39,17 @@ private[pjrt] object StableHlo:
   def sizes(shape: Shape): List[Long] = axes(shape).map(shape(_))
 
   /** `tensor<2x3xui8>`, or `tensor<f32>` for no axes. */
-  def tensorType(sizes: List[Long], kind: ElemKind): String =
-    if sizes.isEmpty then s"tensor<${elementType(kind)}>"
-    else s"tensor<${sizes.mkString("x")}x${elementType(kind)}>"
+  def tensorType(sizes: List[Long], kind: ElemKind): String = tensorTypeOf(sizes, elementType(kind))
+
+  /** A tensor type with any element type, such as `i1` for the results of comparisons. */
+  def tensorTypeOf(sizes: List[Long], element: String): String =
+    if sizes.isEmpty then s"tensor<$element>" else s"tensor<${sizes.mkString("x")}x$element>"
 
   /** The StableHLO type of a tensor of `shape` and `kind`. */
   def tensorType(shape: Shape, kind: ElemKind): String = tensorType(sizes(shape), kind)
 
-  /** The name of the first operation in `program` that can't be translated yet, if any. */
-  def untranslated(program: Program[?, ?]): Option[String] =
-    program.nodes.iterator.collectFirst {
-      case _: Translate[?] => "translate"
-      case _: Reduce[?]    => "reduce"
-      case _: Cast[?]      => "cast"
-      case _: Gather[?]    => "gather"
-    }
-
-  /** The module for `program`, with each node's concrete shape in `shapes`.
-    *
-    * @throws CompileException if the program uses an operation that can't be translated yet
-    */
+  /** The module for `program`, with each node's concrete shape in `shapes`. */
   def module(program: Program[?, ?], shapes: Map[Expr[?], Shape]): String =
-    untranslated(program).foreach(op => throw new CompileException(s"the PJRT executor can't run `$op` yet"))
     Emitter(program, shapes).emit()
 
   /** `module` with every constant over 64 bytes shortened, for reading in `explain`. */
@@ -74,11 +63,12 @@ private[pjrt] object StableHlo:
     )
 
   /** The raw bytes of `c`'s values, in layout order, as upper-case hex. */
-  private def hex(c: Const[?]): String =
-    val values = c.valuesInLayoutOrder
-    val et     = c.elemType
-    val step   = et.byteSize.toLong
-    val arena  = Arena.ofConfined()
+  private def hex(c: Const[?]): String = hex(c.elemType, c.valuesInLayoutOrder.toSeq)
+
+  /** The raw bytes of `values`, host values of `et`, as upper-case hex. */
+  private def hex(et: ElemType[?], values: Seq[Any]): String =
+    val step  = et.byteSize.toLong
+    val arena = Arena.ofConfined()
     try
       val segment = arena.allocate(math.max(1L, values.length * step), 8)
       var k       = 0
@@ -88,6 +78,57 @@ private[pjrt] object StableHlo:
       segment.asSlice(0, values.length * step).toArray(JAVA_BYTE).map(b => f"${b & 0xff}%02X").mkString
     finally arena.close()
 
+  /** The initial value of a reduction: the identity of its combining operation. */
+  def initial(op: Reduction, kind: ElemKind): Any =
+    val et = ElemType.of(kind)
+    op match
+      case Reduction.Sum     => et.zero
+      case Reduction.Product => et.one
+      case Reduction.Max =>
+        kind match
+          case ElemKind.F32 => Float.NegativeInfinity
+          case ElemKind.F64 => Double.NegativeInfinity
+          case _            => integerRange(kind)._1
+      case Reduction.Min =>
+        kind match
+          case ElemKind.F32 => Float.PositiveInfinity
+          case ElemKind.F64 => Double.PositiveInfinity
+          case _            => integerRange(kind)._2
+
+  /** The StableHLO operation combining elements for a reduction. */
+  def combiner(op: Reduction): String = op match
+    case Reduction.Sum     => "add"
+    case Reduction.Product => "multiply"
+    case Reduction.Max     => "maximum"
+    case Reduction.Min     => "minimum"
+
+  /** The lowest and highest values of an integer element type, as host values. */
+  def integerRange(kind: ElemKind): (Any, Any) = kind match
+    case ElemKind.U8  => (0, 255)
+    case ElemKind.I32 => (Int.MinValue, Int.MaxValue)
+    case ElemKind.I64 => (Long.MinValue, Long.MaxValue)
+    case other        => throw new IllegalArgumentException(s"$other is not an integer type")
+
+  /** For a cast from floating-point `from` to integer `to`: the bound at and above which the
+    * result saturates to the highest value (`hi + 1`, a power of two, always exact), and the
+    * comparison and bound below which it saturates to the lowest: `LE lo − 1` when `lo − 1` is
+    * exactly representable, otherwise `LT lo` (no value lies between them then), as host
+    * values of `from`. */
+  def saturationBounds(to: ElemKind, from: ElemKind): (Any, (String, Any)) =
+    val bounds: (Double, Double) = to match
+      case ElemKind.U8  => (256.0, 0.0)
+      case ElemKind.I32 => (2147483648.0, -2147483648.0)
+      case ElemKind.I64 => (9.223372036854775808e18, -9.223372036854775808e18)
+      case other        => throw new IllegalArgumentException(s"$other is not an integer type")
+    val (hiPlus1, lo) = bounds
+    def asFrom(d: Double): Any = if from == ElemKind.F32 then d.toFloat else d
+    def exact(d: Double): Boolean = if from == ElemKind.F32 then d.toFloat.toDouble == d else true
+    val loMinus1 = BigDecimal(lo) - 1
+    val belowRule =
+      if exact(loMinus1.toDouble) && BigDecimal(loMinus1.toDouble) == loMinus1 then ("LE", asFrom(loMinus1.toDouble))
+      else ("LT", asFrom(lo))
+    (asFrom(hiPlus1), belowRule)
+
   private def i64s(values: Seq[Long]): String = s"array<i64${if values.isEmpty then "" else values.mkString(": ", ", ", "")}>"
 
   /** Writes one module. */
@@ -95,15 +136,62 @@ private[pjrt] object StableHlo:
 
     private val lines  = mutable.ArrayBuffer.empty[String]
     private val values = mutable.HashMap.empty[Expr[?], String]
+    private var indent = "    " // deeper inside a region, such as a reduction's body
 
     private def typeOf(e: Expr[?]): String = tensorType(shapes(e), e.elemType.kind)
 
     // One operation, in generic form, giving `result`.
     private def op(result: String, name: String, operands: List[(String, String)], attrs: String, out: String): String =
       val attributes = if attrs.isEmpty then "" else s" {$attrs}"
-      lines += s"""    $result = "stablehlo.$name"(${operands.map(_._1).mkString(", ")})$attributes : """ +
+      lines += s"""$indent$result = "stablehlo.$name"(${operands.map(_._1).mkString(", ")})$attributes : """ +
         s"""(${operands.map(_._2).mkString(", ")}) -> $out"""
       result
+
+    // A constant of type `t` with every element `value`, a host value of `kind` (a splat:
+    // the hex of one element fills the whole tensor).
+    private def splat(result: String, kind: ElemKind, value: Any, sizes: List[Long]): String =
+      val t = tensorType(sizes, kind)
+      op(result, "constant", Nil, s"""value = dense<"0x${hex(ElemType.of(kind), List(value))}"> : $t""", t)
+
+    // A comparison of `a` and `b`, both of type `t` with `sizes`, giving booleans.
+    private def compare(result: String, direction: String, a: String, b: String, t: String, sizes: List[Long]): String =
+      op(
+        result,
+        "compare",
+        List((a, t), (b, t)),
+        s"comparison_direction = #stablehlo<comparison_direction $direction>",
+        tensorTypeOf(sizes, "i1")
+      )
+
+    private def select(result: String, pred: String, onTrue: String, onFalse: String, t: String, sizes: List[Long]): String =
+      op(result, "select", List((pred, tensorTypeOf(sizes, "i1")), (onTrue, t), (onFalse, t)), "", t)
+
+    // The larger (`max`) or smaller of the scalars `a` and `b`, written out with comparisons
+    // and selects: NaN wins, and -0.0 is smaller than 0.0. StableHLO's own `maximum` and
+    // `minimum` don't promise either (XLA's CPU backend drops NaNs by default), comparisons do.
+    private def floatingExtreme(name: String, max: Boolean, a: String, b: String, kind: ElemKind): String =
+      val t       = tensorType(Nil, kind)
+      def bool    = tensorTypeOf(Nil, "i1")
+      val nanA    = compare(s"${name}_nana", "NE", a, a, t, Nil)
+      val nanB    = compare(s"${name}_nanb", "NE", b, b, t, Nil)
+      val aWins   = compare(s"${name}_awins", if max then "GT" else "LT", a, b, t, Nil)
+      val bWins   = compare(s"${name}_bwins", if max then "LT" else "GT", a, b, t, Nil)
+      // a tie: equal values have the same bits, except +0.0 and -0.0, which a sum resolves:
+      // +0 + -0 is +0, the larger; for the smaller, negate, add and negate again
+      val zero    = splat(s"${name}_zero", kind, ElemType.of(kind).zero, Nil)
+      val isZero  = compare(s"${name}_iszero", "EQ", a, zero, t, Nil)
+      val zeros =
+        if max then op(s"${name}_sum", "add", List((a, t), (b, t)), "", t)
+        else
+          val negA = op(s"${name}_nega", "negate", List((a, t)), "", t)
+          val negB = op(s"${name}_negb", "negate", List((b, t)), "", t)
+          val sum  = op(s"${name}_negsum", "add", List((negA, t), (negB, t)), "", t)
+          op(s"${name}_sum", "negate", List((sum, t)), "", t)
+      val tie = op(s"${name}_tie", "select", List((isZero, bool), (zeros, t), (a, t)), "", t)
+      val r1  = op(s"${name}_r1", "select", List((bWins, bool), (b, t), (tie, t)), "", t)
+      val r2  = op(s"${name}_r2", "select", List((aWins, bool), (a, t), (r1, t)), "", t)
+      val r3  = op(s"${name}_r3", "select", List((nanB, bool), (b, t), (r2, t)), "", t)
+      op(s"${name}_r", "select", List((nanA, bool), (a, t), (r3, t)), "", t)
 
     // `value`, of type `from`, reshaped to type `to`, unless they are the same.
     private def reshaped(result: String, value: String, from: String, to: String): String =
@@ -131,6 +219,9 @@ private[pjrt] object StableHlo:
       val kind = node.elemType.kind
       val out  = shapes(node)
       node match
+        case in: Input[?] =>
+          throw new IllegalStateException(s"input \"${in.name}\" is not one of program ${program.name}'s declared inputs")
+
         case c: Const[?] =>
           val t = typeOf(c)
           op(name, "constant", Nil, s"""value = dense<"0x${hex(c)}"> : $t""", t)
@@ -193,8 +284,106 @@ private[pjrt] object StableHlo:
           }
           op(name, "concatenate", parts, s"dimension = ${outAxes.indexOf(j.dim)} : i64", typeOf(j))
 
-        case other =>
-          throw new IllegalStateException(s"$other has no translation")
+        case t: Translate[?] =>
+          val in    = shapes(t.input)
+          val fill  = splat(s"${name}_fill", kind, t.fillAny, Nil)
+          val outer = in.support.toList.exists(d => BigInt(t.offset(d)).abs >= BigInt(in(d))) ||
+            t.offset.support.exists(d => in(d) == 1)
+          if outer then
+            // everything is shifted out: the fill value everywhere
+            op(name, "broadcast_in_dim", List((fill, tensorType(Nil, kind))), s"broadcast_dimensions = ${i64s(Nil)}", typeOf(t))
+          else
+            val offsets = axes(in).map(t.offset(_))
+            op(
+              name,
+              "pad",
+              List((values(t.input), typeOf(t.input)), (fill, tensorType(Nil, kind))),
+              s"edge_padding_low = ${i64s(offsets)}, edge_padding_high = ${i64s(offsets.map(-_))}, " +
+                s"interior_padding = ${i64s(offsets.map(_ => 0L))}",
+              typeOf(t)
+            )
+
+        case r: Reduce[?] =>
+          val in      = shapes(r.input)
+          val inAxes  = axes(in)
+          val reduced = inAxes.zipWithIndex.collect { case (d, k) if r.dims.contains(d) => k.toLong }
+          if reduced.isEmpty then values(r.input)
+          else
+            val scalar = tensorType(Nil, kind)
+            val init   = splat(s"${name}_init", kind, StableHlo.initial(r.op, kind), Nil)
+            val (a, b) = (s"${name}_a", s"${name}_b")
+            lines += s"""    $name = "stablehlo.reduce"(${values(r.input)}, $init) ({"""
+            lines += s"""    ^bb0($a: $scalar, $b: $scalar):"""
+            indent = "      "
+            val result = (r.op, kind.isInteger) match
+              case (Reduction.Max | Reduction.Min, false) => floatingExtreme(name, r.op == Reduction.Max, a, b, kind)
+              case (op, _) => this.op(s"${name}_r", StableHlo.combiner(op), List((a, scalar), (b, scalar)), "", scalar)
+            lines += s"""$indent"stablehlo.return"($result) : ($scalar) -> ()"""
+            indent = "    "
+            lines += s"""    }) {dimensions = ${i64s(reduced)}} : (${typeOf(r.input)}, $scalar) -> ${typeOf(r)}"""
+            name
+
+        case c: Cast[?] =>
+          val from = c.input.elemType.kind
+          val in   = values(c.input)
+          val t    = typeOf(c.input)
+          if from == kind then in
+          else if from.isInteger || !kind.isInteger then op(name, "convert", List((in, t)), "", typeOf(c))
+          else
+            // Floating point to integer: truncate, saturate, NaN to 0. `convert` is only relied
+            // on for values in range; out-of-range conversions are implementation-defined.
+            val sz              = sizes(out)
+            val (lo, hi)        = StableHlo.integerRange(kind)
+            val (above, below)  = StableHlo.saturationBounds(kind, from)
+            val converted       = op(s"${name}_conv", "convert", List((in, t)), "", typeOf(c))
+            val aboveBound      = splat(s"${name}_hib", from, above, sz)
+            val big             = compare(s"${name}_big", "GE", in, aboveBound, t, sz)
+            val (dir, belowVal) = below
+            val belowBound      = splat(s"${name}_lob", from, belowVal, sz)
+            val small           = compare(s"${name}_small", dir, in, belowBound, t, sz)
+            val nan             = compare(s"${name}_nan", "NE", in, in, t, sz)
+            val hiValue         = splat(s"${name}_hi", kind, hi, sz)
+            val loValue         = splat(s"${name}_lo", kind, lo, sz)
+            val zero            = splat(s"${name}_zero", kind, ElemType.of(kind).zero, sz)
+            val target          = typeOf(c)
+            val s1              = select(s"${name}_s1", small, loValue, converted, target, sz)
+            val s2              = select(s"${name}_s2", big, hiValue, s1, target, sz)
+            select(name, nan, zero, s2, target, sz)
+
+        case g: Gather[?] =>
+          val n         = shapes(g.table).elementCount
+          val tableT    = tensorType(List(n), kind)
+          val table     = reshaped(s"${name}_table", values(g.table), typeOf(g.table), tableT)
+          val iSizes    = sizes(shapes(g.indices))
+          val i64       = tensorType(iSizes, ElemKind.I64)
+          val indices =
+            if g.indexKind == ElemKind.I64 then values(g.indices)
+            else op(s"${name}_i64", "convert", List((values(g.indices), typeOf(g.indices))), "", i64)
+          val scalarI64 = tensorType(Nil, ElemKind.I64)
+          val zeroI     = splat(s"${name}_zero", ElemKind.I64, 0L, Nil)
+          val lastI     = splat(s"${name}_last", ElemKind.I64, n - 1, Nil)
+          val safe =
+            op(s"${name}_safe", "clamp", List((zeroI, scalarI64), (indices, i64), (lastI, scalarI64)), "", i64)
+          val withVector = tensorType(iSizes :+ 1L, ElemKind.I64)
+          val starts     = op(s"${name}_starts", "reshape", List((safe, i64)), "", withVector)
+          val gathered = op(
+            if g.outOfBounds == OutOfBounds.Clamp then name else s"${name}_gathered",
+            "gather",
+            List((table, tableT), (starts, withVector)),
+            s"dimension_numbers = #stablehlo.gather<collapsed_slice_dims = [0], start_index_map = [0], " +
+              s"index_vector_dim = ${iSizes.size}>, slice_sizes = ${i64s(List(1L))}, indices_are_sorted = false",
+            typeOf(g)
+          )
+          g.outOfBounds match
+            case OutOfBounds.Clamp => gathered
+            case OutOfBounds.Fill(v) =>
+              val zeros   = splat(s"${name}_zeros", ElemKind.I64, 0L, iSizes)
+              val bound   = splat(s"${name}_n", ElemKind.I64, n, iSizes)
+              val neg     = compare(s"${name}_neg", "LT", indices, zeros, i64, iSizes)
+              val past    = compare(s"${name}_past", "GE", indices, bound, i64, iSizes)
+              val outside = op(s"${name}_outside", "or", List((neg, tensorTypeOf(iSizes, "i1")), (past, tensorTypeOf(iSizes, "i1"))), "", tensorTypeOf(iSizes, "i1"))
+              val fill    = splat(s"${name}_fill", kind, v, iSizes)
+              select(name, outside, fill, gathered, typeOf(g), iSizes)
 
   end Emitter
 

@@ -71,12 +71,17 @@ lazy val pjrt = (project in file("pjrt"))
 
 // Programs built on the library's public API: Conway's Game of Life.
 lazy val examples = (project in file("examples"))
-  .dependsOn(core)
+  // its tests run Life on the PJRT executor too, with pjrt's test fixtures
+  .dependsOn(core, pjrt % "compile->compile;test->test")
   .settings(
     commonSettings,
     name := "tensor-algebra-examples",
     libraryDependencies ++= Seq("co.fs2" %% "fs2-io" % "3.16.0") ++ testDependencies,
     publish / skip := true,
-    // the big run gets its own JVM, so Ctrl-C stops it cleanly
-    run / fork := true
+    // the big run gets its own JVM, so Ctrl-C stops it cleanly; the PJRT executor's native
+    // calls need native access, in runs and in tests
+    run / fork := true,
+    run / javaOptions += "--enable-native-access=ALL-UNNAMED",
+    Test / fork := true,
+    Test / javaOptions += "--enable-native-access=ALL-UNNAMED"
   )

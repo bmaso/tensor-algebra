@@ -27,3 +27,9 @@ class PjrtReshapeSpec      extends ReshapeSuite(PjrtTesting.executor) with Needs
 class PjrtPivotSpec        extends PivotSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtJoinSpec         extends JoinSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtDeviceTensorSpec extends DeviceTensorSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtTranslateSpec      extends TranslateSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtReduceSpec         extends ReduceSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtCastSpec           extends CastSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtGatherSpec         extends GatherSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtMatmulSpec         extends MatmulSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtCrossCorrelateSpec extends CrossCorrelateSuite(PjrtTesting.executor) with NeedsPlugin

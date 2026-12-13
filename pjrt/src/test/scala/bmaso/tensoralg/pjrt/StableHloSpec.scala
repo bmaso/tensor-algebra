@@ -128,18 +128,73 @@ class StableHloSpec extends FunSuite:
         |}"""
     )
 
-  test("operations not translated yet are reported by name"):
-    val in = Input[U8]("v", Shape(_X := 3))
-    val programs = List(
-      "translate" -> Program("p")(in)(_.translate(Offset(_X := 1))),
-      "reduce"    -> Program("p")(in)(_.reduce(_X)(Sum)),
-      "cast"      -> Program("p")(in)(_.cast[I32]),
-      "gather"    -> Program("p")(in)(x => Const.fromArray[U8](Shape(_X := 2))(Array(7, 8)).gather(x))
+  test("translate: one pad, with the fill value, padding one side and cropping the other"):
+    val p = Program("t")(Input[U8]("g", Shape(_X := 4, _Y := 3)))(_.translate(Offset(_X := 1, _Y := -1), fill = 9))
+    expect(
+      p,
+      """module {
+        |  func.func @main(%arg0: tensor<3x4xui8>) -> (tensor<3x4xui8>) {
+        |    %v1_fill = "stablehlo.constant"() {value = dense<"0x09"> : tensor<ui8>} : () -> tensor<ui8>
+        |    %v1 = "stablehlo.pad"(%arg0, %v1_fill) {edge_padding_low = array<i64: -1, 1>, edge_padding_high = array<i64: 1, -1>, interior_padding = array<i64: 0, 0>} : (tensor<3x4xui8>, tensor<ui8>) -> tensor<3x4xui8>
+        |    func.return %v1 : tensor<3x4xui8>
+        |  }
+        |}"""
     )
-    programs.foreach { (op, p) =>
-      val e = intercept[CompileException](moduleOf(p))
-      assertEquals(e.getMessage, s"the PJRT executor can't run `$op` yet")
-    }
+
+  test("translating everything out gives the fill value everywhere"):
+    val p = Program("t")(Input[U8]("v", Shape(_X := 4)))(_.translate(Offset(_X := 5)))
+    assert(
+      moduleOf(p).contains(
+        """%v1 = "stablehlo.broadcast_in_dim"(%v1_fill) {broadcast_dimensions = array<i64>} : (tensor<ui8>) -> tensor<4xui8>"""
+      ),
+      moduleOf(p)
+    )
+
+  test("reduce: a reduce with its combining body and initial value"):
+    val p = Program("r")(Input[I32]("m", Shape(_X := 3, _Y := 2)))(_.reduce(_X)(Sum))
+    expect(
+      p,
+      """module {
+        |  func.func @main(%arg0: tensor<2x3xi32>) -> (tensor<2xi32>) {
+        |    %v1_init = "stablehlo.constant"() {value = dense<"0x00000000"> : tensor<i32>} : () -> tensor<i32>
+        |    %v1 = "stablehlo.reduce"(%arg0, %v1_init) ({
+        |    ^bb0(%v1_a: tensor<i32>, %v1_b: tensor<i32>):
+        |      %v1_r = "stablehlo.add"(%v1_a, %v1_b) : (tensor<i32>, tensor<i32>) -> tensor<i32>
+        |      "stablehlo.return"(%v1_r) : (tensor<i32>) -> ()
+        |    }) {dimensions = array<i64: 1>} : (tensor<2x3xi32>, tensor<i32>) -> tensor<2xi32>
+        |    func.return %v1 : tensor<2xi32>
+        |  }
+        |}"""
+    )
+
+  test("reduce: max starts from -inf and is written with comparisons; min of u8 starts from 255"):
+    val f = moduleOf(Program("r")(Input[F32]("v", Shape(_X := 3)))(_.reduce(_X)(Max)))
+    assert(f.contains("""dense<"0x000080FF"> : tensor<f32>""") && !f.contains("\"stablehlo.maximum\""), f)
+    assert(f.contains("comparison_direction NE") && f.contains("\"stablehlo.select\""), f)
+    val u = moduleOf(Program("r")(Input[U8]("v", Shape(_X := 3)))(_.reduce(_X)(Min)))
+    assert(u.contains("""dense<"0xFF"> : tensor<ui8>""") && u.contains("\"stablehlo.minimum\""), u)
+
+  test("cast: integers convert; floating point to integers is truncated, saturated and NaN to 0"):
+    val i = moduleOf(Program("c")(Input[I32]("v", Shape(_X := 3)))(_.cast[F64]))
+    assert(i.contains("""%v1 = "stablehlo.convert"(%arg0) : (tensor<3xi32>) -> tensor<3xf64>"""), i)
+    val f = moduleOf(Program("c")(Input[F32]("v", Shape(_X := 3)))(_.cast[I32]))
+    assert(f.contains("""dense<"0x0000004F"> : tensor<3xf32>"""), f) // 2^31: at and above, Int.MaxValue
+    assert(f.contains("comparison_direction GE"), f)
+    assert(f.contains("comparison_direction LT"), f) // -2^31 - 1 isn't an f32: below -2^31
+    assert(f.contains("comparison_direction NE"), f) // NaN
+    val u = moduleOf(Program("c")(Input[F64]("v", Shape(_X := 3)))(_.cast[U8]))
+    assert(u.contains("""dense<"0x000000000000F0BF"> : tensor<3xf64>"""), u) // -1.0: at and below, 0
+    assert(u.contains("comparison_direction LE"), u)
+
+  test("gather: indices as i64, clamped; with Fill, out-of-range lanes masked"):
+    val table = Const.fromArray[I32](Shape(_X := 4))(Array(10, 20, 30, 40))
+    val fill  = moduleOf(Program("g")(Input[U8]("ix", Shape(_X := 3)))(ix => table.gather(ix, OutOfBounds.Fill(-1))))
+    assert(fill.contains("\"stablehlo.convert\"(%arg0) : (tensor<3xui8>) -> tensor<3xi64>"), fill)
+    assert(fill.contains("\"stablehlo.clamp\""), fill)
+    assert(fill.contains("index_vector_dim = 1"), fill)
+    assert(fill.contains("\"stablehlo.or\""), fill)
+    val clamp = moduleOf(Program("g")(Input[I64]("ix", Shape(_X := 3)))(ix => table.gather(ix, OutOfBounds.Clamp)))
+    assert(!clamp.contains("\"stablehlo.or\"") && !clamp.contains("\"stablehlo.convert\""), clamp)
 
   test("explain abbreviates large constants, and only those"):
     val small = """%v1 = "stablehlo.constant"() {value = dense<"0x0102"> : tensor<2xui8>} : () -> tensor<2xui8>"""

@@ -11,9 +11,9 @@ class DocExamplesSpec extends CatsEffectSuite:
 
   /** The values of `e`, which must need no inputs, in layout order. */
   private def values[E](e: Expr[E])(using et: ElemType[E]): IO[List[et.Host]] =
-    CpuExecutor.resource[IO].use(_.compile(Program("p")(EmptyTuple)(_ => e), Sizing.empty)).flatMap { c =>
+    CpuExecutor.resource[IO].use(ex => ex.compile(Program("p")(EmptyTuple)(_ => e), Sizing.empty).flatMap { c =>
       c.run(EmptyTuple).use(out => IO(out.toArray.toList))
-    }
+    })
 
   private def check[E](e: Expr[E], expected: List[Any])(using et: ElemType[E]): IO[Unit] =
     values(e).map(v => assertEquals(OperationTesting.bits(v), OperationTesting.bits(expected)))

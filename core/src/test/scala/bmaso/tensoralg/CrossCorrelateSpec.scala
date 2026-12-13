@@ -1,13 +1,12 @@
 package bmaso.tensoralg
 
-import cats.effect.IO
-import munit.CatsEffectSuite
+import cats.effect.{IO, Resource}
 
-import OperationTesting.result
 
-class CrossCorrelateSpec extends CatsEffectSuite:
+/** The crossCorrelate tests every executor must pass; the CPU executor's also run its own tests. */
+abstract class CrossCorrelateSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false)
+    extends OperationSuite(executor, bothWays):
 
-  private val materializing = CpuExecutor.resourceWith[IO](StoragePolicy.materializeAll)
   private val sq3           = Shape(_X := 3, _Y := 3)
 
   /** `m` cross-correlated with the 3×3 kernel `k`, for element type `E`, viewed and materialized. */
@@ -98,13 +97,13 @@ class CrossCorrelateSpec extends CatsEffectSuite:
     val H = Size("h")
     val W = Size("w")
     val p = Program("cc")((Input[I32]("m", ShapeExpr(_X := H, _Y := W)), Input[I32]("k", sq3)))((m, k) => m.crossCorrelate(k))
-    CpuExecutor.resource[IO].use(_.compile(p, Sizing(H := 3, W := 3))).flatMap { c =>
+    executor.use(ex => ex.compile(p, Sizing(H := 3, W := 3)).flatMap { c =>
       HostTensor.fromArray[IO, I32](sq3)((0 until 9).toArray).use { m =>
         HostTensor.fromArray[IO, I32](sq3)(skew.toArray).use { k =>
           c.run((m, k)).use(out => IO(assertEquals(out.toArray.toList, List(4, 6, 4, 12, 23, 15, 17, 33, 27))))
         }
       }
-    }
+    })
 
   // --- Life ---------------------------------------------------------------------------------
 
@@ -144,8 +143,8 @@ class CrossCorrelateSpec extends CatsEffectSuite:
         |  out "out0" = %9""".stripMargin
     )
 
-  test("explain: the translations and stacks are views"):
-    CpuExecutor.resource[IO].use(_.compile(cc, Sizing.empty)).map { c =>
+  cpuTest("explain: the translations and stacks are views"):
+    executor.use(_.compile(cc, Sizing.empty)).map { c =>
       assertEquals(
         c.explain,
           """compiled cc on cpu
@@ -164,4 +163,8 @@ class CrossCorrelateSpec extends CatsEffectSuite:
       )
     }
 
-end CrossCorrelateSpec
+end CrossCorrelateSuite
+
+/** The crossCorrelate tests on the CPU executor. */
+class CrossCorrelateSpec extends CrossCorrelateSuite(CpuExecutor.resource[IO], bothWays = true)
+
