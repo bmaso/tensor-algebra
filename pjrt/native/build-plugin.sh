@@ -48,13 +48,18 @@ chmod 644 "$plugin"
 
 echo "== checking the result"
 file "$plugin"
+# The symbol list is read in full before searching it: `nm … | grep -q` would let grep exit at
+# the first match, nm would die of SIGPIPE, and with pipefail the check would fail anyway.
 if [[ "$platform" == darwin-* ]]; then
-  nm -gU "$plugin" | grep -q ' _GetPjrtApi$' || { echo "no GetPjrtApi in $plugin" >&2; exit 1; }
+  symbols="$(nm -gU "$plugin")"
+  [[ "$symbols" == *" _GetPjrtApi"* ]] || { echo "no GetPjrtApi in $plugin" >&2; exit 1; }
   sum="$(shasum -a 256 "$plugin" | cut -d' ' -f1)"
 else
-  nm -D --defined-only "$plugin" | grep -q ' GetPjrtApi$' || { echo "no GetPjrtApi in $plugin" >&2; exit 1; }
+  symbols="$(nm -D --defined-only "$plugin")"
+  [[ "$symbols" == *" GetPjrtApi"* ]] || { echo "no GetPjrtApi in $plugin" >&2; exit 1; }
   sum="$(sha256sum "$plugin" | cut -d' ' -f1)"
 fi
+echo "   exports $(grep -c . <<< "$symbols") symbols, GetPjrtApi among them"
 major="$(sed -n 's/^#define PJRT_API_MAJOR \([0-9]*\).*/\1/p' xla/pjrt/c/pjrt_c_api.h)"
 minor="$(sed -n 's/^#define PJRT_API_MINOR \([0-9]*\).*/\1/p' xla/pjrt/c/pjrt_c_api.h)"
 echo "$sum  $(basename "$plugin")" > "$plugin.sha256"
