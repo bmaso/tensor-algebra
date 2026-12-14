@@ -33,12 +33,52 @@ val testDependencies = Seq(
   "org.scalameta" %% "munit-scalacheck"  % "1.3.1" % Test
 )
 
+// Builds the harness bundle (see docs/harness.md): everything the test suites and the Life
+// comparison need, for a machine with just a JDK.
+lazy val stage = taskKey[File]("builds target/harness/tensor-algebra-harness-<commit>.tar.gz")
+
 // The root project only aggregates the others, so `sbt test` and `sbt compile` cover them all.
 lazy val root = (project in file("."))
   .aggregate(core, pjrt, examples)
   .settings(
     name           := "tensor-algebra-root",
-    publish / skip := true
+    publish / skip := true,
+    stage := Def.uncached {
+      import scala.sys.process.Process
+      val log       = streams.value.log
+      val converter = fileConverter.value
+      val classpath = (examples / Test / fullClasspath).value.map(a => converter.toPath(a.data).toFile)
+      val suites = (
+        (core / Test / definedTestNames).value ++
+          (pjrt / Test / definedTestNames).value ++
+          (examples / Test / definedTestNames).value
+      ).distinct.sorted
+      val base   = (ThisBuild / baseDirectory).value
+      val head   = Process(Seq("git", "rev-parse", "--short", "HEAD"), base).!!.trim
+      val dirty  = Process(Seq("git", "status", "--porcelain", "--untracked-files=no"), base).!!.trim.nonEmpty
+      val commit = if (dirty) s"$head-dirty" else head
+      val name   = s"tensor-algebra-harness-$commit"
+      val out    = base / "target" / "harness"
+      val dir    = out / name
+      IO.delete(dir)
+      val lib = dir / "lib"
+      IO.createDirectory(lib)
+      // jars as they are; class directories packed as jars, named after their project
+      classpath.zipWithIndex.foreach { case (f, k) =>
+        val prefix = f"$k%03d"
+        if (f.isDirectory) IO.zip(Path.allSubpaths(f), lib / s"$prefix-${f.getParentFile.getName}-${f.getName}.jar", None)
+        else if (f.exists) IO.copyFile(f, lib / s"$prefix-${f.getName}")
+      }
+      IO.write(dir / "suites.txt", suites.mkString("", "\n", "\n"))
+      IO.write(dir / "commit.txt", commit + "\n")
+      IO.copyDirectory(base / "harness", dir, overwrite = true, preserveLastModified = false, preserveExecutable = true)
+      IO.copyFile(base / "pjrt" / "native" / "fetch-plugin.sh", dir / "pjrt" / "fetch-plugin.sh", preserveExecutable = true)
+      IO.copyFile(base / "pjrt" / "native" / "plugins.txt", dir / "pjrt" / "plugins.txt")
+      val tarball = out / s"$name.tar.gz"
+      if (Process(Seq("tar", "czf", tarball.getAbsolutePath, name), out).! != 0) sys.error(s"tar couldn't write $tarball")
+      log.info(s"wrote $tarball: ${classpath.size} classpath entries, ${suites.size} suites")
+      tarball
+    }
   )
 
 // The library.

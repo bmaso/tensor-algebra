@@ -78,6 +78,8 @@ instead of copying it. Only the sum is computed into a new tensor.
   example.
 - [Life, step by step](docs/life.md): Conway's Game of Life built from scratch, and its
   performance on a 10,000 × 10,000 grid.
+- [Measurements](docs/measurements.md): Life's timings on each executor and machine, and
+  [the harness](docs/harness.md) that takes them on a new machine.
 - [Phase 1 roadmap](docs/roadmap-phase-1.md): how the library was built, slice by slice, and
   the decisions made along the way.
 - Scaladoc: `sbt doc`.

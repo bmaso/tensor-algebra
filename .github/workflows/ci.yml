@@ -34,3 +34,42 @@ jobs:
         run: sbt -v test
       - name: Documentation
         run: sbt -v doc
+
+  harness:
+    # builds the harness bundle and runs it in quick mode, as on an EC2 instance (docs/harness.md)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Setup JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: sbt
+      - name: Setup sbt
+        uses: sbt/setup-sbt@v1
+      - name: Cache the PJRT plugin
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tensor-algebra/pjrt
+          key: pjrt-plugin-${{ hashFiles('pjrt/native/plugins.txt') }}
+      - name: Build the bundle
+        run: sbt -v stage
+      - name: Run the harness, quick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/harness"
+          tar xzf target/harness/tensor-algebra-harness-*.tar.gz -C "$RUNNER_TEMP/harness"
+          "$RUNNER_TEMP"/harness/tensor-algebra-harness-*/env/linux-cpu.sh --quick --name ci --out "$GITHUB_WORKSPACE/harness-results"
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-results
+          path: |
+            harness-results/*.json
+            harness-results/*.md
+            harness-results/*.log
+            harness-results/runs/

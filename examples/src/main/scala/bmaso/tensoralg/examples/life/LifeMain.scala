@@ -1,11 +1,14 @@
 package bmaso.tensoralg.examples.life
 
 import bmaso.tensoralg.*
+import bmaso.tensoralg.examples.harness.FlatJson
 import bmaso.tensoralg.pjrt.PjrtExecutor
 import cats.effect.{ExitCode, IO, IOApp, Resource}
 import fs2.Stream
 import fs2.io.file.Path
 
+import java.nio.charset.StandardCharsets
+import java.nio.file.{Files, Path as JPath}
 import java.security.MessageDigest
 import scala.concurrent.duration.*
 
@@ -26,8 +29,8 @@ object LifeMain extends IOApp:
   /** A run's settings: the grid's size, how many generations to compute, how often to take a
     * snapshot, the random grid's seed and density (the share of live cells), where to write
     * the snapshots, the executor to run on (`cpu` or `pjrt`), the program (`classic` or
-    * `loop`), how many untimed generations to run first, and whether to print a hash of the
-    * final grid. */
+    * `loop`), how many untimed generations to run first, whether to print a hash of the final
+    * grid, and a file to write the run's numbers to, as JSON. */
   final case class Options(
       width: Int = 1000,
       height: Int = 1000,
@@ -39,14 +42,15 @@ object LifeMain extends IOApp:
       executor: String = "cpu",
       program: String = "classic",
       warmup: Int = 0,
-      hash: Boolean = false
+      hash: Boolean = false,
+      json: Option[JPath] = None
   )
 
   /** How to call `LifeMain`, printed when its options are wrong. */
   val usage: String =
     """usage: LifeMain [--size N | --width W --height H] [--generations N] [--every N]
       |                [--seed N] [--density D] [--out DIR] [--executor cpu|pjrt]
-      |                [--program classic|loop] [--warmup N] [--hash]
+      |                [--program classic|loop] [--warmup N] [--hash] [--json FILE]
       |defaults: 1000 × 1000, 100 generations, a snapshot every 25, seed 1, density 0.3, out snapshots,
       |          the cpu executor, the classic program, no warm-up""".stripMargin
 
@@ -72,6 +76,7 @@ object LifeMain extends IOApp:
           case "--executor"    => choice(flag, value, Set("cpu", "pjrt")).map(v => o.copy(executor = v))
           case "--program"     => choice(flag, value, Set("classic", "loop")).map(v => o.copy(program = v))
           case "--warmup"      => number(flag, value, _.toIntOption, _ >= 0).map(n => o.copy(warmup = n))
+          case "--json"        => Right(o.copy(json = Some(JPath.of(value))))
           case _               => Left(s"unknown option $flag")
         next.flatMap(loop(tail, _))
       case flag :: Nil => Left(s"$flag needs a value")
@@ -105,15 +110,49 @@ object LifeMain extends IOApp:
   private def warmupLine(n: Int, total: FiniteDuration): IO[Unit] =
     if n == 0 then IO.unit else IO.println(s"warm-up: $n generations, ${millis(total / n.toLong)} per generation")
 
-  private def summary(o: Options, total: FiniteDuration, last: Option[Snapshot]): IO[Unit] =
+  /** A run's numbers: the compile time, the warm-up's and the timed run's total times, and
+    * the timed run's last snapshot. */
+  final case class Stats(compile: FiniteDuration, warmup: FiniteDuration, total: FiniteDuration, last: Option[Snapshot])
+
+  private def ms(d: FiniteDuration): Double = d.toNanos / 1e6
+
+  /** The run's numbers as a flat JSON object, as `--json` writes them. */
+  def json(o: Options, stats: Stats): String =
+    def perGeneration(total: FiniteDuration, n: Int) = if n == 0 then None else Some(ms(total) / n)
+    FlatJson.render(
+      FlatJson.Obj(
+        "executor"                 -> o.executor,
+        "program"                  -> o.program,
+        "width"                    -> o.width,
+        "height"                   -> o.height,
+        "generations"              -> o.generations,
+        "every"                    -> o.every,
+        "warmup"                   -> o.warmup,
+        "seed"                     -> o.seed,
+        "density"                  -> o.density,
+        "compile_ms"               -> ms(stats.compile),
+        "warmup_ms_per_generation" -> perGeneration(stats.warmup, o.warmup),
+        "steady_ms_per_generation" -> perGeneration(stats.total, o.generations),
+        "hash"                     -> stats.last.map(s => hash(s.cells))
+      )
+    )
+
+  private def summary(o: Options, stats: Stats): IO[Unit] =
     val average =
       if o.generations == 0 then IO.unit
       else
         IO.println(
-          s"${o.generations} generations in ${millis(total)}, ${millis(total / o.generations.toLong)} per generation on average, " +
+          s"${o.generations} generations in ${millis(stats.total)}, ${millis(stats.total / o.generations.toLong)} per generation on average, " +
             s"on the ${o.executor} executor, ${o.program} program"
         )
-    average >> (if o.hash then IO.println(s"final grid: ${last.fold("none")(s => hash(s.cells))}") else IO.unit)
+    val hashLine = if o.hash then IO.println(s"final grid: ${stats.last.fold("none")(s => hash(s.cells))}") else IO.unit
+    val write = o.json.fold(IO.unit) { file =>
+      IO.blocking {
+        Option(file.toAbsolutePath.getParent).foreach(Files.createDirectories(_))
+        Files.writeString(file, json(o, stats) + "\n", StandardCharsets.UTF_8)
+      }.void
+    }
+    average >> hashLine >> write
 
   private def simulate(o: Options): IO[Unit] =
     val executor: Resource[IO, Executor[IO]] =
@@ -121,17 +160,19 @@ object LifeMain extends IOApp:
     for
       _     <- IO.println(s"Life on ${o.width} × ${o.height}: ${o.generations} generations, a snapshot every ${o.every}")
       start <- IO(Grid.random(o.width, o.height, o.seed, o.density))
-      _     <- executor.use(ex => if o.program == "loop" then runLoop(ex, o, start) else runClassic(ex, o, start))
+      stats <- executor.use(ex => if o.program == "loop" then runLoop(ex, o, start) else runClassic(ex, o, start))
+      _     <- summary(o, stats)
     yield ()
 
-  private def runClassic(ex: Executor[IO], o: Options, start: Array[Byte]): IO[Unit] =
+  private def runClassic(ex: Executor[IO], o: Options, start: Array[Byte]): IO[Stats] =
     val sizing = Sizing(Life.Width := o.width, Life.Height := o.height)
     for
       timedCompile <- timed(ex.compile(Life.program, sizing))
       compiled      = timedCompile._1
       _            <- IO.println(compiled.explain) >> IO.println(s"compiled in ${millis(timedCompile._2)}")
       warm <- LifeSimulation.stepsOf[IO](compiled, o.width, o.height, start, o.every).take(o.warmup.toLong + 1).map(_.elapsed).compile.toList
-      _    <- warmupLine(o.warmup, warm.foldLeft(Duration.Zero)(_ + _))
+      warmTotal = warm.foldLeft(Duration.Zero)(_ + _)
+      _    <- warmupLine(o.warmup, warmTotal)
       steps <- LifeSimulation
         .stepsOf[IO](compiled, o.width, o.height, start, o.every, alsoAt = Some(o.generations.toLong))
         .take(o.generations.toLong + 1)
@@ -141,20 +182,20 @@ object LifeMain extends IOApp:
         }
         .compile
         .toList
-      _ <- summary(o, steps.map(_._1).foldLeft(Duration.Zero)(_ + _), steps.flatMap(_._2).lastOption)
-    yield ()
+    yield Stats(timedCompile._2, warmTotal, steps.map(_._1).foldLeft(Duration.Zero)(_ + _), steps.flatMap(_._2).lastOption)
 
-  private def runLoop(ex: Executor[IO], o: Options, start: Array[Byte]): IO[Unit] =
+  private def runLoop(ex: Executor[IO], o: Options, start: Array[Byte]): IO[Stats] =
     val sizing = Sizing(Life.Width := o.width, Life.Height := o.height)
     val shape  = Shape(_X := o.width, _Y := o.height)
     for
       timedCompile <- timed(ex.compileLoop(LifeLoop.loop, sizing))
       compiled      = timedCompile._1
       _            <- IO.println(compiled.explain) >> IO.println(s"compiled in ${millis(timedCompile._2)}")
-      intervals <- HostTensor.fromBytes[IO](shape)(start).use { t =>
+      result <- HostTensor.fromBytes[IO](shape)(start).use { t =>
         for
           warm <- LifeSimulation.intervals[IO](compiled, t, o.width, o.height, math.max(o.warmup, 1), o.warmup.toLong).map(_.elapsed).compile.toList
-          _    <- warmupLine(o.warmup, warm.foldLeft(Duration.Zero)(_ + _))
+          warmTotal = warm.foldLeft(Duration.Zero)(_ + _)
+          _    <- warmupLine(o.warmup, warmTotal)
           run <- LifeSimulation
             .intervals[IO](compiled, t, o.width, o.height, o.every, o.generations.toLong)
             .evalMap { i =>
@@ -166,9 +207,9 @@ object LifeMain extends IOApp:
             }
             .compile
             .toList
-        yield run
+        yield (warmTotal, run)
       }
-      _ <- summary(o, intervals.map(_._1).foldLeft(Duration.Zero)(_ + _), intervals.lastOption.map(_._2))
-    yield ()
+      intervals = result._2
+    yield Stats(timedCompile._2, result._1, intervals.map(_._1).foldLeft(Duration.Zero)(_ + _), intervals.lastOption.map(_._2))
 
 end LifeMain

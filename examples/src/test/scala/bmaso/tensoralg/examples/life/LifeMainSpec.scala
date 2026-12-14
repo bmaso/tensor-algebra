@@ -1,8 +1,12 @@
 package bmaso.tensoralg.examples.life
 
+import bmaso.tensoralg.examples.harness.FlatJson
 import munit.FunSuite
 
-/** `LifeMain`'s options and its grid hash. */
+import java.nio.file.Files
+import scala.concurrent.duration.*
+
+/** `LifeMain`'s options, its grid hash, and its JSON. */
 class LifeMainSpec extends FunSuite:
 
   test("the defaults: the classic program, no warm-up, no hash"):
@@ -25,5 +29,36 @@ class LifeMainSpec extends FunSuite:
     assert(LifeMain.hash(a).matches("[0-9a-f]{16}"), LifeMain.hash(a))
     assertEquals(LifeMain.hash(a), LifeMain.hash(a.clone()))
     assertNotEquals(LifeMain.hash(a), LifeMain.hash(b))
+
+  test("--json names the file to write"):
+    assertEquals(LifeMain.parse(List("--json", "/tmp/r.json")).map(_.json.map(_.toString)), Right(Some("/tmp/r.json")))
+
+  test("the JSON has every field: per-generation times, and the final grid's hash"):
+    val o     = LifeMain.parse(List("--program", "loop", "--executor", "pjrt", "--size", "10", "--generations", "4", "--warmup", "2")).toOption.get
+    val cells = Grid.random(10, 10, seed = 1L, density = 0.5)
+    val fields = FlatJson.read(LifeMain.json(o, LifeMain.Stats(3.millis, 10.millis, 8.millis, Some(Snapshot(4L, 10, 10, cells)))))
+    assertEquals(fields("program"), Some("loop"))
+    assertEquals(fields("executor"), Some("pjrt"))
+    assertEquals(fields("compile_ms"), Some("3"))
+    assertEquals(fields("warmup_ms_per_generation"), Some("5"))
+    assertEquals(fields("steady_ms_per_generation"), Some("2"))
+    assertEquals(fields("hash"), Some(LifeMain.hash(cells)))
+    assertEquals(fields.keySet, Set("executor", "program", "width", "height", "generations", "every", "warmup", "seed", "density",
+      "compile_ms", "warmup_ms_per_generation", "steady_ms_per_generation", "hash"))
+
+  test("with no warm-up and no generations, the per-generation times are null"):
+    val o = LifeMain.parse(List("--generations", "0")).toOption.get
+    val fields = FlatJson.read(LifeMain.json(o, LifeMain.Stats(1.millis, Duration.Zero, Duration.Zero, None)))
+    assertEquals((fields("warmup_ms_per_generation"), fields("steady_ms_per_generation"), fields("hash")), (None, None, None))
+
+  test("a whole run on a tiny grid writes its JSON file"):
+    val file = Files.createTempDirectory("lifemain").resolve("run.json")
+    val out  = Files.createTempDirectory("lifemain-snapshots")
+    val args = List("--size", "12", "--generations", "3", "--every", "3", "--warmup", "1", "--program", "loop", "--out", out.toString, "--json", file.toString)
+    import cats.effect.unsafe.implicits.global
+    LifeMain.run(args).unsafeRunSync()
+    val fields = FlatJson.read(Files.readString(file))
+    assertEquals(fields("generations"), Some("3"))
+    assert(fields("hash").isDefined, fields)
 
 end LifeMainSpec

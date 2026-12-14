@@ -1,0 +1,108 @@
+# The environment harness
+
+The harness runs the whole test suite and the Life comparison on a machine, with nothing but
+a JDK there, and writes a results file. It is how the measurements in
+[Measurements](measurements.md) are taken on machines other than the one the code is written
+on: Linux on EC2, and later GPU and TPU instances.
+
+## The bundle
+
+`sbt stage` builds `target/harness/tensor-algebra-harness-<commit>.tar.gz`:
+
+```
+tensor-algebra-harness-<commit>/
+  lib/          every jar the library, its tests and the examples need
+  suites.txt    the test suites, by class name
+  commit.txt    the commit it was built from, with "-dirty" if the working tree had changes
+  bin/harness   runs the suites and the comparison
+  env/          one script per kind of machine, which sets it up and runs bin/harness
+  pjrt/         fetch-plugin.sh and plugins.txt, to fetch and check the PJRT plugin
+```
+
+Build it from a clean commit, so that the results name the code they measured.
+
+## Running it
+
+Unpack the bundle and run the script for the machine:
+
+```
+tar xzf tensor-algebra-harness-<commit>.tar.gz
+cd tensor-algebra-harness-<commit>
+env/linux-cpu.sh --out ~/results       # Linux x86-64
+env/macos.sh --out ~/results           # macOS on Apple silicon
+```
+
+Each `env/` script:
+
+1. uses the `java` on the `PATH` if it is version 25 or later, or `$JAVA_HOME`'s, and
+   otherwise downloads Temurin 25 once into `~/.cache/tensor-algebra/jdk/`, checked against
+   its published SHA-256;
+2. fetches this platform's PJRT plugin from the repository's release, checked against
+   `plugins.txt`, once into `~/.cache/tensor-algebra/pjrt/`;
+3. on Linux, checks that the system's glibc is new enough for the plugin, when `objdump` is
+   installed;
+4. runs `bin/harness`, which:
+   - records the machine: CPU model and vector features, cores, memory, OS, kernel, glibc,
+     JDK, and the plugin's checksum;
+   - runs every test suite in a JVM of its own, with `TENSORALG_REQUIRE_PLUGIN=1`, so the
+     PJRT suites fail rather than skip if the plugin doesn't load;
+   - runs the four Life runs of [Measurements](measurements.md), each in its own JVM: both
+     programs on the PJRT executor (10,000 × 10,000, 10 generations of warm-up and 100
+     timed), then on the CPU executor (2 and 20);
+   - checks that within each executor both programs end with the same grid, and that it is
+     the grid the macOS runs ended with.
+
+Options, for every script: `--quick` runs the comparison on a 1,000 × 1,000 grid with few
+generations, to check the harness itself in a minute or two; `--name NAME` names the results;
+`--out DIR` is where they go (`./results` by default). The exit code is 1 if a suite or a
+run failed, or the grids didn't agree.
+
+## The results
+
+In the `--out` directory:
+
+- `results-<name>-<host>-<date>.json`: the machine, the suites' counts, each run's numbers
+  and any problems;
+- `results.md`: a line describing the machine, and the rows for the table in
+  [Measurements](measurements.md);
+- `suites.log` and `life-<executor>-<program>.log`: everything each JVM printed;
+- `runs/`: each run's `LifeMain --json` file;
+- `snapshots/`: the runs' first and last grids, as PBM images, about 12 MB each at full
+  size. They needn't be copied back.
+
+## On EC2
+
+An x86-64 instance with enough memory for the 10,000 × 10,000 runs, a few GB, and a
+recent glibc: the plugin is built on Ubuntu 24.04, so use the **Ubuntu Server 24.04 LTS
+(x86-64)** AMI. Amazon Linux 2023's glibc is older than the plugin needs.
+
+The Linux measurements use a `c7i.4xlarge` (Intel) and a `c7a.4xlarge` (AMD), each with 16
+vCPUs and 32 GB. A full run takes about 15 to 20 minutes.
+
+1. Build the bundle on your own machine, from a clean commit: `sbt stage`.
+2. Launch the instance in the EC2 console: the Ubuntu 24.04 AMI, the instance type, your SSH
+   key pair, a security group allowing SSH from your address, and a 30 GB disk.
+3. Copy the bundle across, run the harness, and copy the results back:
+
+   ```
+   scp target/harness/tensor-algebra-harness-<commit>.tar.gz ubuntu@<host>:
+   ssh ubuntu@<host> 'tar xzf tensor-algebra-harness-*.tar.gz && tensor-algebra-harness-*/env/linux-cpu.sh --out ~/results'
+   scp ubuntu@<host>:'results/*.json' ubuntu@<host>:'results/*.md' ./results-<type>/
+   ```
+
+4. Terminate the instance.
+
+The run can take a while, and an SSH connection that drops stops it. To keep it running
+whatever happens to the connection, start it with `nohup … > harness.out 2>&1 &` and check on
+`harness.out`, or run it inside `tmux`.
+
+## In CI
+
+The `harness` job in `.github/workflows/ci.yml` builds the bundle on every push and runs
+`env/linux-cpu.sh --quick`, so that a broken bundle, script or results file shows up before
+a GPU or TPU session finds it. Its results are uploaded as the `harness-results` artifact.
+
+## Adding an environment
+
+A new kind of machine gets a script in `harness/env/` that sets up what that machine needs,
+such as a GPU plugin and its drivers, and then calls `bin/harness` with its own `--name`.
