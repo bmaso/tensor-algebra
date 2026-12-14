@@ -86,4 +86,13 @@ class PjrtExecutorSpec extends CatsEffectSuite with NeedsPlugin:
       }
     }
 
+  test("a compiled loop's explain shows its module: one while per chunk"):
+    PjrtTesting.executor.use(_.compileLoop(LoopSuite.toTen, Sizing.empty)).map { c =>
+      val lines = c.explain.linesIterator.toList
+      assert(lines.head.startsWith("compiled loop counter, on PJRT ("), lines.head)
+      assert(lines.head.endsWith("each chunk of iterations between snapshots runs as one execution of @main"), lines.head)
+      assert(lines.exists(_.contains("\"stablehlo.while\"")), c.explain)
+      assert(lines.exists(_.contains("func.func private @condition")), c.explain)
+    }
+
 end PjrtExecutorSpec

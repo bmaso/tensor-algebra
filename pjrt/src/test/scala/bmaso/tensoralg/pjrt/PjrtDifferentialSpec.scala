@@ -1,5 +1,7 @@
 package bmaso.tensoralg.pjrt
 
+import cats.effect.{IO, Resource}
+import cats.effect.unsafe.implicits.global
 import munit.ScalaCheckSuite
 import org.scalacheck.{Gen, Prop}
 import org.scalacheck.Prop.forAll
@@ -106,6 +108,52 @@ class PjrtDifferentialSpec extends ScalaCheckSuite with NeedsPlugin:
       val cpu    = resultAsSync[I64, I32](s)(values)(ix => t.gather(ix, policy))
       val other  = resultAsSync[I64, I32](s, pjrt)(values)(ix => t.gather(ix, policy))
       Prop(cpu == other) :| s"$table at $indices, clamp $clamp: cpu $cpu, pjrt $other"
+    }
+
+  // --- loops ----------------------------------------------------------------------------
+
+  // A body from a random chain: the chain's result if it keeps the state's shape; otherwise
+  // its maximum, spread over the state's shape. Either way, combined with the state so that
+  // the state keeps changing for a while.
+  private def loopBody(s: Shape, steps: List[Step])(e: Expr[U8]): Expr[U8] =
+    val c   = chain[U8](s, steps)(e)
+    val out = steps.foldLeft(s)(nextShape)
+    val fit =
+      if out == s then c
+      else
+        val max = if out.support.isEmpty then c else c.reduce(out.support.toList*)(Reduction.Max)
+        if s.support.isEmpty then max else max.broadcast(s.support.toList.map(d => d := s(d))*)
+    (fit > e).select(fit, e.translate(Offset(_X := 1)))
+
+  private def snapshots(
+      ex: Resource[IO, Executor[IO]], loop: Loop[Input[U8]], s: Shape, values: Index => Int, every: Int, max: Long
+  ): List[(Long, List[Int], Option[LoopStop])] =
+    ex.use { e =>
+      e.compileLoop(loop, Sizing.empty).flatMap { c =>
+        HostTensor.tabulate[IO, U8](s)(values).use { t =>
+          c.stream(t, every, Some(max)).map(sn => (sn.iteration, sn.state.toArray.toList, sn.stopped)).compile.toList
+        }
+      }
+    }.unsafeRunSync()
+
+  property("loops with random bodies give the same snapshots on both executors"):
+    val gen =
+      for
+        (s, steps) <- genStart
+        every      <- Gen.choose(1, 5)
+        max        <- Gen.choose(0L, 12L)
+        threshold  <- Gen.option(Gen.choose(0, 255))
+      yield (s, steps, every, max, threshold)
+    forAll(gen) { (s, steps, every, max, threshold) =>
+      val state = Input[U8]("state", s)
+      val plain = Loop("random")(state)(loopBody(s, steps))
+      val loop = threshold.fold(plain) { t =>
+        plain.until(x => (if s.support.isEmpty then x else x.reduce(s.support.toList*)(Reduction.Max)) >= t)
+      }
+      val values = (i: Index) => (code(s, i) & 0xff).toInt
+      val cpu    = snapshots(CpuExecutor.resource[IO], loop, s, values, every, max)
+      val other  = snapshots(pjrt, loop, s, values, every, max)
+      Prop(cpu == other) :| s"$s, $steps, every $every, max $max, threshold $threshold: cpu $cpu, pjrt $other"
     }
 
 end PjrtDifferentialSpec

@@ -594,6 +594,19 @@ v.crossCorrelate(k, anchor = Some(Index.origin)) // [321, 432, 43, 4]
 m.crossCorrelate(k)   // [[4, 6, 4], [12, 23, 15], [17, 33, 27]]
 ```
 
+## Loops
+
+A loop isn't an operation: it is built from a body and a condition, which are ordinary
+expressions of its state, and compiled with `compileLoop` (see
+[Loops](guide.md#loops) in the guide). On the PJRT executor, a loop becomes one StableHLO
+module whose `@main` takes the state and a count of iterations to run, and returns the new
+state, the number of iterations run, and whether the condition holds. Inside it, a
+`stablehlo.while` carries an iteration counter, the count, a flag for the condition, and the
+state; the body and the condition are private functions, called from its regions with
+`func.call`. The condition is computed once before the `while` and once after each
+iteration, and the `while` continues while the counter is below the count and the flag is
+false.
+
 ## Patterns
 
 ### Element-wise arithmetic from `join` and `reduce`

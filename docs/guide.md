@@ -513,9 +513,26 @@ belongs to the loop, which releases it once the next state has been computed, an
 the last when the stream ends. A compiled loop holds no mutable state, so runs can go on
 concurrently.
 
-On both executors, for now, each iteration runs the body as a program on device tensors:
-one run of the body, plus, with a condition, a run of the condition and a one-byte copy to
-the host. A snapshot copies the whole state to the host.
+### How executors run a loop
+
+An executor runs the iterations between two snapshots as a **chunk**: up to the next
+iteration divisible by `every`, or to the limit, stopping early if the condition holds.
+Chunks never change the snapshots, only how much work each device execution does.
+
+- **The PJRT executor** runs each chunk as one execution of a StableHLO module: a `while`
+  that calls the body, then the condition, as functions, with the state staying on the
+  device. Only the number of iterations run and whether the condition holds, a few bytes,
+  come back to the host after a chunk. A chunk can't be stopped partway, so interrupting the
+  stream takes effect when the current chunk ends: with a large `every` and no limit, that
+  can be a while.
+- **The CPU executor** runs one iteration per chunk: a run of the body as a program, then a
+  run of the condition and a one-byte copy to the host. Interrupting it takes effect after
+  the current iteration.
+
+On either, a snapshot copies the whole state to the host. A chunk's input buffers are never
+reused for its outputs, so a loop needs room for two copies of its state on the device: the
+current one, and the next. `explain` on a compiled loop shows how it will run: the PJRT
+executor's module, or the CPU executor's body and condition programs.
 
 ## `explain` and memory
 
@@ -602,7 +619,7 @@ measurements in [Life](life.md#the-big-run).
   `scatter`; custom reductions; multi-dimensional and batched `gather`; wrap-around
   boundaries for `translate`; reshapes of symbolic shapes; a general `permute`.
 - **Running programs:** a planner (fusing operations, reusing buffers, dividing the work),
-  keeping constants between runs, running a whole loop as one compiled program, and GPU
+  keeping constants between runs, reusing a loop's state buffers on the device, and GPU
   executors.
 - **Data:** other element types (`I8`, `I16`, `U16`, `U32`, `F16`, …), host tensors backed by
   memory-mapped files for data larger than RAM, and copying data to and from a GPU.

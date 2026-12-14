@@ -59,6 +59,62 @@ private[pjrt] object StableHlo:
   def module(program: Program[?, ?], shapes: Map[Expr[?], Shape]): String =
     Emitter(program, shapes).emit()
 
+  /** The module running a chunk of `loop`'s iterations as one `while`, with each node's
+    * concrete shape in `bodyShapes` and `conditionShapes`.
+    *
+    * `@main` takes the state's tensors and a scalar `i64`, the most iterations to run. Before
+    * each iteration, including the first, it stops if the loop's condition holds for the
+    * state. It returns the new state, the number of iterations run, and whether the condition
+    * holds for the new state. The body and the condition are private functions, called from
+    * the `while`'s regions; with no condition, a constant `false` takes its place.
+    */
+  def loopModule(loop: Loop[?], bodyShapes: Map[Expr[?], Shape], conditionShapes: Map[Expr[?], Shape]): String =
+    val state   = loop.state.map(in => tensorType(bodyShapes(in), in.elemType.kind))
+    val n       = state.size
+    val i64     = "tensor<i64>"
+    val i1      = "tensor<i1>"
+    val carried = List(i64, i64, i1) ++ state
+    def tuple(ts: List[String]) = ts.mkString("(", ", ", ")")
+    def call(result: String, f: String, args: List[String], results: List[String], indent: String): String =
+      val out = if results.size == 1 then results.head else tuple(results)
+      s"$indent$result = func.call @$f(${args.mkString(", ")}) : ${tuple(state)} -> $out"
+    val falseConst = s""""stablehlo.constant"() {value = dense<false> : $i1} : () -> $i1"""
+    def held(result: String, args: List[String], indent: String): String =
+      if loop.condition.isDefined then call(result, "condition", args, List(i1), indent)
+      else s"$indent$result = $falseConst"
+
+    val args   = state.indices.map(k => s"%arg$k").toList
+    val sArgs  = state.indices.map(k => s"%s$k").toList
+    val next   = if n == 1 then List("%next") else (0 until n).map(k => s"%next#$k").toList
+    val nextDecl = if n == 1 then "%next" else s"%next:$n"
+    val block  = s"^bb0(%k: $i64, %n: $i64, %h: $i1, ${sArgs.zip(state).map((a, t) => s"$a: $t").mkString(", ")}):"
+    val results = (3 until 3 + n).map(k => s"%loop#$k").toList ++ List("%loop#0", "%loop#2")
+
+    val body = Emitter(loop.body, bodyShapes).function("body", isPrivate = true)
+    val condition = loop.condition.toList.flatMap(c => Emitter(c, conditionShapes).function("condition", isPrivate = true))
+    val main = List(
+      s"  func.func @main(${args.zip(state).map((a, t) => s"$a: $t").mkString(", ")}, %steps: $i64) -> ${tuple(state ++ List(i64, i1))} {",
+      s"""    %zero = "stablehlo.constant"() {value = dense<0> : $i64} : () -> $i64""",
+      held("%held", args, "    "),
+      s"""    %loop:${carried.size} = "stablehlo.while"(%zero, %steps, %held, ${args.mkString(", ")}) ({""",
+      s"    $block",
+      s"""      %more = "stablehlo.compare"(%k, %n) {comparison_direction = #stablehlo<comparison_direction LT>, compare_type = #stablehlo<comparison_type SIGNED>} : ($i64, $i64) -> $i1""",
+      s"""      %go = "stablehlo.not"(%h) : ($i1) -> $i1""",
+      s"""      %c = "stablehlo.and"(%more, %go) : ($i1, $i1) -> $i1""",
+      s"""      "stablehlo.return"(%c) : ($i1) -> ()""",
+      "    }, {",
+      s"    $block",
+      call(nextDecl, "body", sArgs, state, "      "),
+      held("%h2", next, "      "),
+      s"""      %one = "stablehlo.constant"() {value = dense<1> : $i64} : () -> $i64""",
+      s"""      %k2 = "stablehlo.add"(%k, %one) : ($i64, $i64) -> $i64""",
+      s"""      "stablehlo.return"(%k2, %n, %h2, ${next.mkString(", ")}) : ${tuple(carried)} -> ()""",
+      s"    }) : ${tuple(carried)} -> ${tuple(carried)}",
+      s"    func.return ${results.mkString(", ")} : ${(state ++ List(i64, i1)).mkString(", ")}",
+      "  }"
+    )
+    (List("module {") ++ body ++ condition ++ main ++ List("}")).mkString("", "\n", "\n")
+
   /** `module` with every constant over 64 bytes shortened, for reading in `explain`. */
   def abbreviated(module: String): String =
     """dense<"0x([0-9A-F]+)">""".r.replaceAllIn(
@@ -225,23 +281,23 @@ private[pjrt] object StableHlo:
     private def reshaped(result: String, value: String, from: String, to: String): String =
       if from == to then value else op(result, "reshape", List((value, from)), "", to)
 
-    def emit(): String =
+    def emit(): String = (List("module {") ++ function("main", isPrivate = false) ++ List("}")).mkString("", "\n", "\n")
+
+    /** The program as a function named `name`, one line per element, indented for a module. */
+    def function(name: String, isPrivate: Boolean): List[String] =
       val args = program.inputs.zipWithIndex.map((in, k) => (in, s"%arg$k"))
-      args.foreach((in, name) => values(in) = name)
+      args.foreach((in, arg) => values(in) = arg)
       program.nodes.iterator.zipWithIndex.foreach { (node, k) =>
         if !values.contains(node) then values(node) = translate(node, s"%v$k")
       }
-      val signature = args.map((in, name) => s"$name: ${typeOf(in)}").mkString(", ")
-      val results   = program.outputs.map((_, e) => typeOf(e))
-      val returned  = program.outputs.map((_, e) => values(e))
-      (List(
-        "module {",
-        s"  func.func @main($signature) -> (${results.mkString(", ")}) {"
-      ) ++ lines ++ List(
+      val signature  = args.map((in, arg) => s"$arg: ${typeOf(in)}").mkString(", ")
+      val results    = program.outputs.map((_, e) => typeOf(e))
+      val returned   = program.outputs.map((_, e) => values(e))
+      val visibility = if isPrivate then "private " else ""
+      List(s"  func.func $visibility@$name($signature) -> (${results.mkString(", ")}) {") ++ lines ++ List(
         s"    func.return ${returned.mkString(", ")} : ${results.mkString(", ")}",
-        "  }",
-        "}"
-      )).mkString("", "\n", "\n")
+        "  }"
+      )
 
     private def translate(node: Expr[?], name: String): String =
       val kind = node.elemType.kind

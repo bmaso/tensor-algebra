@@ -269,4 +269,47 @@ class StableHloSpec extends FunSuite:
     assert(text.contains(small), text)
     assert(text.contains("""dense<"0xABABABABABABABAB…"> /* 100 bytes */ : tensor<100xui8>"""), text)
 
+  // --- loops ----------------------------------------------------------------------------
+
+  private def loopModuleOf(loop: Loop[?]): String =
+    StableHlo.loopModule(
+      loop,
+      Checks.bindShapes(loop.body, Sizing.empty),
+      loop.condition.fold(Map.empty[Expr[?], Shape])(Checks.bindShapes(_, Sizing.empty))
+    )
+
+  private def assertLines(module: String, expected: String*): Unit =
+    val lines = module.linesIterator.map(_.trim).toSet
+    expected.foreach(l => assert(lines.contains(l), s"missing line: $l\nin:\n$module"))
+
+  test("a loop of one tensor, with no condition: the body as a function, called from a while"):
+    val m = loopModuleOf(LoopSuite.counter)
+    assert(!m.contains("@condition"), m)
+    assertLines(
+      m,
+      "func.func private @body(%arg0: tensor<i32>) -> (tensor<i32>) {",
+      "func.func @main(%arg0: tensor<i32>, %steps: tensor<i64>) -> (tensor<i32>, tensor<i64>, tensor<i1>) {",
+      """%held = "stablehlo.constant"() {value = dense<false> : tensor<i1>} : () -> tensor<i1>""",
+      """%loop:4 = "stablehlo.while"(%zero, %steps, %held, %arg0) ({""",
+      "^bb0(%k: tensor<i64>, %n: tensor<i64>, %h: tensor<i1>, %s0: tensor<i32>):",
+      """%c = "stablehlo.and"(%more, %go) : (tensor<i1>, tensor<i1>) -> tensor<i1>""",
+      "%next = func.call @body(%s0) : (tensor<i32>) -> tensor<i32>",
+      """"stablehlo.return"(%k2, %n, %h2, %next) : (tensor<i64>, tensor<i64>, tensor<i1>, tensor<i32>) -> ()""",
+      "}) : (tensor<i64>, tensor<i64>, tensor<i1>, tensor<i32>) -> (tensor<i64>, tensor<i64>, tensor<i1>, tensor<i32>)",
+      "func.return %loop#3, %loop#0, %loop#2 : tensor<i32>, tensor<i64>, tensor<i1>"
+    )
+
+  test("a loop of two tensors, with a condition: checked before the while and after each iteration"):
+    val m = loopModuleOf(LoopSuite.flipping)
+    assertLines(
+      m,
+      "func.func private @body(%arg0: tensor<i64>, %arg1: tensor<i1>) -> (tensor<i64>, tensor<i1>) {",
+      "func.func private @condition(%arg0: tensor<i64>, %arg1: tensor<i1>) -> (tensor<i1>) {",
+      "%held = func.call @condition(%arg0, %arg1) : (tensor<i64>, tensor<i1>) -> tensor<i1>",
+      """%loop:5 = "stablehlo.while"(%zero, %steps, %held, %arg0, %arg1) ({""",
+      "%next:2 = func.call @body(%s0, %s1) : (tensor<i64>, tensor<i1>) -> (tensor<i64>, tensor<i1>)",
+      "%h2 = func.call @condition(%next#0, %next#1) : (tensor<i64>, tensor<i1>) -> tensor<i1>",
+      "func.return %loop#3, %loop#4, %loop#0, %loop#2 : tensor<i64>, tensor<i1>, tensor<i64>, tensor<i1>"
+    )
+
 end StableHloSpec

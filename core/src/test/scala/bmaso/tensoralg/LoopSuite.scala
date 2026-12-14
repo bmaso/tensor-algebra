@@ -60,6 +60,36 @@ abstract class LoopSuite(executor: Resource[IO, Executor[IO]]) extends CatsEffec
       assertEquals(snaps, List((0L, 0L, 1L), (5L, 5L, 8L), (10L, 55L, 89L), (15L, 610L, 987L), (20L, 6765L, 10946L)))
     }
 
+  // --- chunk boundaries -------------------------------------------------------------------
+
+  test("every larger than the limit: the initial state and the last"):
+    counts(counter, 0, 10, Some(3L)).map(snaps => assertEquals(snaps, List((0L, 0, None), (3L, 3, Some(LoopStop.LimitReached)))))
+
+  test("a limit that isn't a multiple of every ends the last chunk early"):
+    counts(counter, 0, 4, Some(10L)).map { snaps =>
+      assertEquals(snaps, List((0L, 0, None), (4L, 4, None), (8L, 8, None), (10L, 10, Some(LoopStop.LimitReached))))
+    }
+
+  test("a condition that first holds partway through a chunk stops it there"):
+    counts(toTen, 0, 7).map(snaps => assertEquals(snaps, List((0L, 0, None), (7L, 7, None), (10L, 10, Some(LoopStop.ConditionHeld)))))
+
+  test("a condition that first holds at a chunk's end stops the loop there"):
+    counts(toTen, 0, 10).map(snaps => assertEquals(snaps, List((0L, 0, None), (10L, 10, Some(LoopStop.ConditionHeld)))))
+
+  test("a state with a bool: a counter and a flag that flips each iteration"):
+    executor.use { ex =>
+      ex.compileLoop(flipping, Sizing.empty).flatMap { c =>
+        (HostTensor.fromArray[IO, I64](Shape.scalar)(Array(0L)), HostTensor.fromArray[IO, Bool](Shape.scalar)(Array(false))).tupled.use { start =>
+          c.stream(start, 2).map(s => (s.iteration, s.state._1.toArray.head, s.state._2.toArray.head, s.stopped)).compile.toList
+        }
+      }
+    }.map { snaps =>
+      assertEquals(
+        snaps,
+        List((0L, 0L, false, None), (2L, 2L, false, None), (4L, 4L, false, None), (5L, 5L, true, Some(LoopStop.ConditionHeld)))
+      )
+    }
+
   // --- borrowed initial state -------------------------------------------------------------
 
   test("runs from one device tensor, at the same time, leave it alive and unchanged"):
@@ -169,7 +199,23 @@ object LoopSuite:
       (b, a.join(_X, b).reduce(_X)(Sum))
     }
 
+  /** A counter and a flag that flips each iteration, until the counter reaches 5. */
+  val flipping: Loop[(Input[I64], Input[Bool])] =
+    Loop("flipping")((Input[I64]("count", Shape.scalar), Input[Bool]("flag", Shape.scalar))) { (count, flag) =>
+      (count.join(_X, Const.scalar[I64](1L)).reduce(_X)(Sum), flag === false)
+    }.until((count, _) => count >= 5L)
+
 end LoopSuite
 
 /** On the CPU executor. */
-class LoopSpec extends LoopSuite(CpuExecutor.resource[IO])
+class LoopSpec extends LoopSuite(CpuExecutor.resource[IO]):
+
+  test("explain: each iteration runs the body, then the condition, as programs"):
+    CpuExecutor.resource[IO].use(_.compileLoop(toTen, Sizing.empty)).map { c =>
+      val lines = c.explain.linesIterator.toList
+      assertEquals(lines.head, "compiled loop counter: each iteration runs the body, then the condition, as programs")
+      assert(lines.contains("body:"), c.explain)
+      assert(lines.contains("condition:"), c.explain)
+    }
+
+end LoopSpec

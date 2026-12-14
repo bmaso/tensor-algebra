@@ -90,7 +90,22 @@ private[pjrt] final class PjrtExecutor[F[_]](val client: Client, val device: Dev
   // --- compiling ----------------------------------------------------------------------------
 
   def compileLoop[S](loop: Loop[S], sizing: Sizing): F[CompiledLoop[F, S]] =
-    Loops.compile(this, loop, sizing)
+    F.delay {
+      checkAlive(new CompileException(_))
+      val bodyShapes      = Checks.bindShapes(loop.body, sizing)
+      val conditionShapes = loop.condition.fold(Map.empty[Expr[?], Shape])(Checks.bindShapes(_, sizing))
+      Loops.checkShapes(loop, bodyShapes)
+      (bodyShapes, StableHlo.loopModule(loop, bodyShapes, conditionShapes))
+    }.flatMap { (bodyShapes, module) =>
+      load(module, s"loop ${loop.name}", loop.state.size + 2).map { executable =>
+        val stateShapes = loop.state.map(bodyShapes)
+        val header =
+          s"compiled loop ${loop.name}${Loops.boundSizes(sizing)}, on PJRT (${client.platformName}): " +
+            "each chunk of iterations between snapshots runs as one execution of @main"
+        val explain = (header :: StableHlo.abbreviated(module).linesIterator.map("  " + _).toList).mkString("\n")
+        new SteppedCompiledLoop[F, S](this, loop, sizing, stateShapes, new PjrtLoopStepper[F](this, loop, stateShapes, executable), explain)
+      }
+    }
 
   def compile[I, O](program: Program[I, O], sizing: Sizing): F[Compiled[F, I, O]] =
     F.delay {
@@ -98,20 +113,28 @@ private[pjrt] final class PjrtExecutor[F[_]](val client: Client, val device: Dev
       val shapes = Checks.bindShapes(program, sizing)
       (shapes, StableHlo.module(program, shapes))
     }.flatMap { (shapes, module) =>
-      F.uncancelable { _ =>
-        client.compile[F](module).allocated.flatTap((_, release) => F.delay(finalizers.add(release)))
-      }.flatMap { (executable, _) =>
-        F.delay {
-          if executable.devices.headOption.map(_.address) != Some(device.handle.address) then
-            throw new CompileException(
-              s"the PJRT plugin compiled ${program.name} for a different device than the executor's (device ${device.id})"
-            )
-          if executable.numOutputs != program.outputs.size then
-            throw new CompileException(
-              s"the PJRT plugin compiled ${program.name} with ${executable.numOutputs} outputs, not ${program.outputs.size}"
-            )
-          new PjrtCompiled[F, I, O](this, program, sizing, shapes, executable, module)
-        }
+      load(module, program.name, program.outputs.size).map { executable =>
+        new PjrtCompiled[F, I, O](this, program, sizing, shapes, executable, module)
+      }
+    }
+
+  /** `module` compiled and loaded, released with the executor, and checked: on this
+    * executor's device, with `outputs` outputs.
+    *
+    * @param what what was compiled, for messages: a program's name, or `loop life`
+    */
+  private def load(module: String, what: String, outputs: Int): F[Executable] =
+    F.uncancelable { _ =>
+      client.compile[F](module).allocated.flatTap((_, release) => F.delay(finalizers.add(release)))
+    }.flatMap { (executable, _) =>
+      F.delay {
+        if executable.devices.headOption.map(_.address) != Some(device.handle.address) then
+          throw new CompileException(
+            s"the PJRT plugin compiled $what for a different device than the executor's (device ${device.id})"
+          )
+        if executable.numOutputs != outputs then
+          throw new CompileException(s"the PJRT plugin compiled $what with ${executable.numOutputs} outputs, not $outputs")
+        executable
       }
     }
 
