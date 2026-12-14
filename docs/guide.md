@@ -9,7 +9,7 @@ programs, and running them. Every operation is described in the
 Contents: [Shapes and indices](#shapes-and-indices) · [Element types](#element-types) ·
 [Host tensors](#host-tensors) · [Programs](#programs) ·
 [Plain values in operations](#plain-values-in-operations) ·
-[Compiling and running](#compiling-and-running) · [`explain` and memory](#explain-and-memory) ·
+[Compiling and running](#compiling-and-running) · [Loops](#loops) · [`explain` and memory](#explain-and-memory) ·
 [Chunks and cancellation](#chunks-and-cancellation) · [What's not here yet](#whats-not-here-yet)
 
 ## Shapes and indices
@@ -433,6 +433,90 @@ On the CPU executor, the device's memory is host memory, so device tensors save 
 there. They are for executors whose devices have memory of their own, such as GPUs and TPUs,
 where copying a large tensor to the host and back on every run can cost more than the run.
 
+## Loops
+
+A `Loop` repeats a computation on a state, all inside the executor: on the PJRT executor, the
+state stays in the device's memory between iterations, and is copied to the host only when
+you ask for a snapshot.
+
+### Defining a loop
+
+A loop has a **state**, one or more inputs; a **body**, which computes the next state from
+the current one; and optionally a **condition**, which stops it:
+
+```scala
+val grid = Input[U8]("grid", ShapeExpr(_X := W, _Y := H))
+
+def next(g: Expr[U8]): Expr[U8] =
+  val s = g.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)
+  (s === 3).select(1, (s === 4).select(g, 0))
+
+val life      = Loop("life")(grid)(next)
+val untilDead = life.until(g => g.reduce(_X, _Y)(Max) === 0)
+```
+
+The body returns an expression for each state input, in the same order, with the same
+element type and the same shape: for a state of type `(Input[I64], Input[I64])` it returns
+an `(Expr[I64], Expr[I64])`, so a body of the wrong element types doesn't compile:
+
+```scala
+val fibonacci = Loop("fibonacci")((Input[I64]("a", Shape.scalar), Input[I64]("b", Shape.scalar))) {
+  (a, b) => (b, a.join(_X, b).reduce(_X)(Sum))                 // (a, b) to (b, a + b)
+}
+```
+
+Shapes are checked when the loop is built if they are concrete, and when it is compiled
+otherwise. The condition must be a scalar `Expr[Bool]`: reduce it with `Max` for "any
+element" or `Min` for "every element". Calling `until` again replaces the condition. `show`
+lists the body's program and the condition's.
+
+The loop runs like a `while` loop: **the condition is checked before each iteration,
+including the first**. A loop whose condition holds for its initial state runs no
+iterations.
+
+### Running a loop
+
+`compileLoop` compiles a loop for concrete sizes, as `compile` does a program. A compiled
+loop runs as an fs2 stream of `LoopSnapshot`s:
+
+```scala
+executor.compileLoop(life, Sizing(W := 64, H := 64)).flatMap { compiled =>
+  compiled
+    .stream(start, every = 10, maxIterations = Some(100))
+    .map(snapshot => (snapshot.iteration, snapshot.state.toBytes))
+    .compile
+    .toList
+}
+```
+
+- `stream(initial, every, maxIterations)` starts from host tensors, copied to the device
+  first. `streamOnDevice` starts from device tensors of the same executor.
+- A snapshot holds the iteration number, 0 for the initial state; the whole state, copied to
+  host tensors; and, for the last snapshot, why the loop stopped: `ConditionHeld` or
+  `LimitReached`. `last` tells you whether it is the last.
+- Snapshots are emitted at iteration 0, at every iteration divisible by `every`, and at the
+  iteration where the loop stops, once even when that iteration is also divisible by `every`.
+- **A snapshot's host tensors are valid until the next element of the stream is pulled**,
+  and are released then: copy what you need to keep, as `toBytes` does above.
+- The iteration limit belongs to each run, not to the loop: `None` runs until the condition
+  holds, or forever if there is none. When both stop the loop at the same iteration, the
+  reason given is `ConditionHeld`.
+- The stream runs the loop as it is pulled. Taking a few snapshots, or interrupting the
+  stream, stops it, and the state the loop made is released.
+- `every` must be at least 1, and `maxIterations` at least 0; otherwise the stream raises
+  an `IllegalArgumentException`.
+
+`streamOnDevice` **borrows its initial tensors**: the loop never releases them. Since device
+tensors never change, the same tensors can start several runs, at the same time or one after
+another, and still be inputs to ordinary programs afterwards. Each iteration's new state
+belongs to the loop, which releases it once the next state has been computed, and releases
+the last when the stream ends. A compiled loop holds no mutable state, so runs can go on
+concurrently.
+
+On both executors, for now, each iteration runs the body as a program on device tensors:
+one run of the body, plus, with a condition, a run of the condition and a one-byte copy to
+the host. A snapshot copies the whole state to the host.
+
 ## `explain` and memory
 
 `explain` describes how a compiled program will run: each node with its concrete shape, and
@@ -518,7 +602,7 @@ measurements in [Life](life.md#the-big-run).
   `scatter`; custom reductions; multi-dimensional and batched `gather`; wrap-around
   boundaries for `translate`; reshapes of symbolic shapes; a general `permute`.
 - **Running programs:** a planner (fusing operations, reusing buffers, dividing the work),
-  keeping constants between runs, iterating a program inside the program (`iterate`/`scan`;
-  Life loops in Scala), and GPU executors.
+  keeping constants between runs, running a whole loop as one compiled program, and GPU
+  executors.
 - **Data:** other element types (`I8`, `I16`, `U16`, `U32`, `F16`, …), host tensors backed by
   memory-mapped files for data larger than RAM, and copying data to and from a GPU.

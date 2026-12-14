@@ -22,3 +22,4 @@ class PjrtLifeMilestoneSpec extends munit.CatsEffectSuite with NeedsPlugin:
     }
 
 end PjrtLifeMilestoneSpec
+class PjrtLifeLoopSpec      extends LifeLoopSuite(PjrtTesting.executor) with NeedsPlugin

@@ -89,6 +89,9 @@ private[pjrt] final class PjrtExecutor[F[_]](val client: Client, val device: Dev
 
   // --- compiling ----------------------------------------------------------------------------
 
+  def compileLoop[S](loop: Loop[S], sizing: Sizing): F[CompiledLoop[F, S]] =
+    Loops.compile(this, loop, sizing)
+
   def compile[I, O](program: Program[I, O], sizing: Sizing): F[Compiled[F, I, O]] =
     F.delay {
       checkAlive(new CompileException(_))

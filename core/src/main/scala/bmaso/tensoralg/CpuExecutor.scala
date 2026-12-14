@@ -92,6 +92,9 @@ private final class CpuExecutor[F[_]](policy: StoragePolicy, chunkElements: Long
 
   override def toString: String = "CPU executor"
 
+  def compileLoop[S](loop: Loop[S], sizing: Sizing): F[CompiledLoop[F, S]] =
+    Loops.compile(this, loop, sizing)
+
   def compile[I, O](program: Program[I, O], sizing: Sizing): F[Compiled[F, I, O]] =
     S.delay {
       val shapes = Checks.bindShapes(program, sizing)

@@ -53,3 +53,4 @@ class PjrtCrossCorrelateSpec extends CrossCorrelateSuite(PjrtTesting.executor) w
 class PjrtCompareSpec        extends CompareSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtSelectSpec         extends SelectSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtWindowSpec         extends WindowSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtLoopSpec           extends LoopSuite(PjrtTesting.executor) with NeedsPlugin

@@ -178,6 +178,9 @@ trait InputPorts[I]:
   /** The tensors in a value of type `InputsOf[T, I]`, for any tensor type `T`, in port order. */
   private[tensoralg] def elements(data: Any): List[Any]
 
+  /** A value of type `InputsOf[T, I]` holding `tensors`, in port order. */
+  private[tensoralg] def assemble(tensors: List[Any]): Any
+
 /** Instances for a single input, no inputs, and tuples of inputs. */
 object InputPorts:
 
@@ -185,11 +188,13 @@ object InputPorts:
   given single[E]: InputPorts[Input[E]] with
     def list(inputs: Input[E]): List[Input[?]] = List(inputs)
     private[tensoralg] def elements(data: Any): List[Any] = List(data)
+    private[tensoralg] def assemble(tensors: List[Any]): Any = tensors.head
 
   /** No inputs. */
   given empty: InputPorts[EmptyTuple] with
     def list(inputs: EmptyTuple): List[Input[?]] = Nil
     private[tensoralg] def elements(data: Any): List[Any] = Nil
+    private[tensoralg] def assemble(tensors: List[Any]): Any = EmptyTuple
 
   /** A tuple of inputs: the first, then the rest. */
   given cons[E, T <: Tuple](using tail: InputPorts[T]): InputPorts[Input[E] *: T] with
@@ -197,6 +202,8 @@ object InputPorts:
     private[tensoralg] def elements(data: Any): List[Any] =
       val t = data.asInstanceOf[Any *: Tuple]
       t.head :: tail.elements(t.tail)
+    private[tensoralg] def assemble(tensors: List[Any]): Any =
+      tensors.head *: tail.assemble(tensors.tail).asInstanceOf[Tuple]
 
 end InputPorts
 
