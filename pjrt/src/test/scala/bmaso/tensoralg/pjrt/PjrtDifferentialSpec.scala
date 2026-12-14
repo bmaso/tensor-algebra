@@ -26,6 +26,7 @@ class PjrtDifferentialSpec extends ScalaCheckSuite with NeedsPlugin:
   private def floatingSums(steps: List[Step]): Boolean =
     steps.exists {
       case Step.ReduceS(_, Reduction.Sum | Reduction.Product) => true
+      case Step.WindowS(_, Reduction.Sum | Reduction.Product) => true
       case _                                                  => false
     }
 

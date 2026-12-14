@@ -325,6 +325,13 @@ class DocExamplesSpec extends CatsEffectSuite:
     check((v > 2).select(v, 0), List(0, 5, 3)) *>
       check((v === 3).select[I32](-1, 7), List(7, 7, -1))
 
+  test("operations.md › reduceWindow"):
+    val v = i32(Shape(_X := 4))(1, 2, 3, 4)
+    check(v.reduceWindow(Shape(_X := 3))(Sum), List(3, 6, 9, 7)) *>
+      check(v.reduceWindow(Shape(_X := 3))(Max), List(2, 3, 4, 4)) *>
+      check(v.reduceWindow(Shape(_X := 3), fill = Some(100))(Sum), List(103, 6, 9, 107)) *>
+      check(v.reduceWindow(Shape(_X := 2), anchor = Some(Index.origin))(Sum), List(3, 5, 7, 4))
+
 end DocExamplesSpec
 
 object DocExamplesSpec:

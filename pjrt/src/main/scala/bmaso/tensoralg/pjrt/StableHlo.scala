@@ -83,21 +83,7 @@ private[pjrt] object StableHlo:
     finally arena.close()
 
   /** The initial value of a reduction: the identity of its combining operation. */
-  def initial(op: Reduction, kind: ElemKind): Any =
-    val et = ElemType.of(kind)
-    op match
-      case Reduction.Sum     => et.zero
-      case Reduction.Product => et.one
-      case Reduction.Max =>
-        kind match
-          case ElemKind.F32 => Float.NegativeInfinity
-          case ElemKind.F64 => Double.NegativeInfinity
-          case _            => integerRange(kind)._1
-      case Reduction.Min =>
-        kind match
-          case ElemKind.F32 => Float.PositiveInfinity
-          case ElemKind.F64 => Double.PositiveInfinity
-          case _            => integerRange(kind)._2
+  def initial(op: Reduction, kind: ElemKind): Any = Reduction.identity(op, kind)
 
   /** The StableHLO operation combining elements for a reduction. */
   def combiner(op: Reduction): String = op match
@@ -190,6 +176,23 @@ private[pjrt] object StableHlo:
 
     private def select(result: String, pred: String, onTrue: String, onFalse: String, t: String, sizes: List[Long]): String =
       op(result, "select", List((pred, tensorTypeOf(sizes, "i1")), (onTrue, t), (onFalse, t)), "", t)
+
+    // A reduction's body region: `^bb0(a, b):`, the combination, and its return, for the lines
+    // between a reduce's `({` and `})`.
+    private def body(name: String, op: Reduction, kind: ElemKind): Unit =
+      val scalar = tensorType(Nil, kind)
+      val (a, b) = (s"${name}_a", s"${name}_b")
+      lines += s"""    ^bb0($a: $scalar, $b: $scalar):"""
+      indent = "      "
+      val result = (op, kind.isInteger) match
+        case (Reduction.Max, _) if kind == ElemKind.Bool =>
+          this.op(s"${name}_r", "or", List((a, scalar), (b, scalar)), "", scalar)
+        case (Reduction.Min, _) if kind == ElemKind.Bool =>
+          this.op(s"${name}_r", "and", List((a, scalar), (b, scalar)), "", scalar)
+        case (Reduction.Max | Reduction.Min, false) => floatingExtreme(name, op == Reduction.Max, a, b, kind)
+        case (other, _) => this.op(s"${name}_r", StableHlo.combiner(other), List((a, scalar), (b, scalar)), "", scalar)
+      lines += s"""$indent"stablehlo.return"($result) : ($scalar) -> ()"""
+      indent = "    "
 
     // The larger (`max`) or smaller of the scalars `a` and `b`, written out with comparisons
     // and selects: NaN wins, and -0.0 is smaller than 0.0. StableHLO's own `maximum` and
@@ -336,21 +339,45 @@ private[pjrt] object StableHlo:
           else
             val scalar = tensorType(Nil, kind)
             val init   = splat(s"${name}_init", kind, StableHlo.initial(r.op, kind), Nil)
-            val (a, b) = (s"${name}_a", s"${name}_b")
             lines += s"""    $name = "stablehlo.reduce"(${values(r.input)}, $init) ({"""
-            lines += s"""    ^bb0($a: $scalar, $b: $scalar):"""
-            indent = "      "
-            val result = (r.op, kind.isInteger) match
-              case (Reduction.Max, _) if kind == ElemKind.Bool =>
-                this.op(s"${name}_r", "or", List((a, scalar), (b, scalar)), "", scalar)
-              case (Reduction.Min, _) if kind == ElemKind.Bool =>
-                this.op(s"${name}_r", "and", List((a, scalar), (b, scalar)), "", scalar)
-              case (Reduction.Max | Reduction.Min, false) => floatingExtreme(name, r.op == Reduction.Max, a, b, kind)
-              case (op, _) => this.op(s"${name}_r", StableHlo.combiner(op), List((a, scalar), (b, scalar)), "", scalar)
-            lines += s"""$indent"stablehlo.return"($result) : ($scalar) -> ()"""
-            indent = "    "
+            body(name, r.op, kind)
             lines += s"""    }) {dimensions = ${i64s(reduced)}} : (${typeOf(r.input)}, $scalar) -> ${typeOf(r)}"""
             name
+
+        case w: ReduceWindow[?] =>
+          // On the axes of the input's support and the window's dimensions, highest first;
+          // dimensions the input lacks get size-1 axes, and come off again at the end.
+          val in        = shapes(w.input)
+          val scalar    = tensorType(Nil, kind)
+          val workDims  = (in.support.toList ++ w.window.support.toList).distinct.sortBy(_.ordinal).reverse
+          val workSizes = workDims.map(in(_))
+          val workT     = tensorType(workSizes, kind)
+          val x         = reshaped(s"${name}_in", values(w.input), typeOf(w.input), workT)
+          val lo        = workDims.map(w.anchor(_))
+          val hi        = workDims.map(d => w.window(d) - 1 - w.anchor(d))
+          val identity  = Reduction.identity(w.op, kind)
+          val init      = splat(s"${name}_init", kind, identity, Nil)
+          // reduce_window pads with its initial value, which must be the identity; any other
+          // fill is padded in first
+          val (operand, operandT, padding) =
+            if w.fillAny.equals(identity) then (x, workT, lo.zip(hi)) // bit for bit: -0.0 isn't 0.0 here
+            else
+              val fill   = splat(s"${name}_fill", kind, w.fillAny, Nil)
+              val padT   = tensorType(workSizes.indices.toList.map(k => workSizes(k) + lo(k) + hi(k)), kind)
+              val padded = op(
+                s"${name}_pad",
+                "pad",
+                List((x, workT), (fill, scalar)),
+                s"edge_padding_low = ${i64s(lo)}, edge_padding_high = ${i64s(hi)}, interior_padding = ${i64s(lo.map(_ => 0L))}",
+                padT
+              )
+              (padded, padT, lo.map(_ => (0L, 0L)))
+          val result      = if workT == typeOf(w) then name else s"${name}_w"
+          val paddingAttr = padding.map((l, h) => s"[$l, $h]").mkString("dense<[", ", ", s"]> : tensor<${padding.size}x2xi64>")
+          lines += s"""    $result = "stablehlo.reduce_window"($operand, $init) ({"""
+          body(name, w.op, kind)
+          lines += s"""    }) {window_dimensions = ${i64s(workDims.map(w.window(_)))}, padding = $paddingAttr} : ($operandT, $scalar) -> $workT"""
+          reshaped(name, result, workT, typeOf(w))
 
         case c: Cast[?] =>
           val from = c.input.elemType.kind

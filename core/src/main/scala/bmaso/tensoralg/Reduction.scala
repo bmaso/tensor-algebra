@@ -27,4 +27,31 @@ enum Reduction(val name: String):
   case Max     extends Reduction("max")
   case Min     extends Reduction("min")
 
+object Reduction:
+
+  /** The identity of `op` for elements of kind `kind`, as a host value: what an element can be
+    * combined with without changing it. 0 for `Sum`, 1 for `Product`, the lowest value (−∞ for
+    * floating point, `false` for `Bool`) for `Max`, the highest for `Min`. `Bool` has no `Sum`
+    * or `Product`; their identities are given as `false` and `true` for completeness.
+    */
+  private[tensoralg] def identity(op: Reduction, kind: ElemKind): Any =
+    val et = ElemType.of(kind)
+    (op, kind) match
+      case (Sum, _)                 => et.zero
+      case (Product, _)             => et.one
+      case (Max, ElemKind.U8)       => 0
+      case (Max, ElemKind.I32)      => Int.MinValue
+      case (Max, ElemKind.I64)      => Long.MinValue
+      case (Max, ElemKind.F32)      => Float.NegativeInfinity
+      case (Max, ElemKind.F64)      => Double.NegativeInfinity
+      case (Max, ElemKind.Bool)     => false
+      case (Min, ElemKind.U8)       => 255
+      case (Min, ElemKind.I32)      => Int.MaxValue
+      case (Min, ElemKind.I64)      => Long.MaxValue
+      case (Min, ElemKind.F32)      => Float.PositiveInfinity
+      case (Min, ElemKind.F64)      => Double.PositiveInfinity
+      case (Min, ElemKind.Bool)     => true
+
+end Reduction
+
 export Reduction.{Sum, Product, Max, Min}

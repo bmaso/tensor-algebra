@@ -87,6 +87,19 @@ object ReferenceModel:
             case Comparison.Gt => c > 0
             case Comparison.Ge => c >= 0
 
+  /** Each element of `f` (of `shape`) combined with `combine` over `window`, anchored at
+    * `anchor`: at `i`, the fold, in `window`'s layout order, of `f(i + j − anchor)` for each
+    * `j` of the window, or `fill` where that lies outside `shape`. */
+  def reduceWindow[A](shape: Shape, f: Index => A, window: Shape, anchor: Index, fill: A, combine: (A, A) => A): Index => A =
+    i =>
+      window.indices.toList
+        .map { j =>
+          val dims   = (shape.support.toList ++ window.support.toList ++ i.support.toList).distinct
+          val coords = dims.map(d => d -> (i(d) + j(d) - anchor(d)))
+          if coords.forall((d, c) => c >= 0 && c < shape(d)) then f(Index(coords.map((d, c) => d := c)*)) else fill
+        }
+        .reduceLeft(combine)
+
   /** `onTrue(i)` where `p(i)` holds, `onFalse(i)` elsewhere. */
   def select[A](p: Index => Boolean, onTrue: Index => A, onFalse: Index => A): Index => A =
     i => if p(i) then onTrue(i) else onFalse(i)

@@ -49,14 +49,11 @@ abstract class LifeRulesSuite(executor: Resource[IO, Executor[IO]], cpu: Boolean
       assert(lines.last.contains("8.0 KiB for intermediates"), lines.last)
     }
 
-  test("compare and select express the rule: one generation from the neighbour count equals the reference"):
-    // The neighbour count is the eight translations summed: phase 1's codes without the nine
-    // copies of the grid (slice 7's windowed sum will give it directly).
-    val offsets = for dy <- List(-1L, 0L, 1L); dx <- List(-1L, 0L, 1L) if dx != 0L || dy != 0L yield Offset(_X := dx, _Y := dy)
+  test("a window, compare and select express the rule: one generation equals the reference"):
+    // s is each cell plus its eight neighbours: alive next if s == 3, or s == 4 and alive now
     def next(grid: Expr[U8]): Expr[U8] =
-      val parts = offsets.map(o => grid.translate(o))
-      val n     = parts.head.join(_Z, parts.tail*).reduce(_Z)(Sum)
-      (n === 3).select(1, (n === 2).select(grid, 0))
+      val s = grid.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)
+      (s === 3).select(1, (s === 4).select(grid, 0))
     val (w, h) = (48, 40)
     val shape  = Shape(_X := w, _Y := h)
     val p      = Program("rule")(Input[U8]("grid", shape))(next)

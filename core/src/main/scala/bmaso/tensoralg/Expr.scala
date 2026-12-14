@@ -200,6 +200,48 @@ sealed abstract class Expr[E]:
       }
       new Reduce[E](this, dims.toList, op)
 
+  /** Each element combined with its neighbours in a window around it: `grid.reduceWindow(Shape(_X
+    * := 3, _Y := 3))(Sum)` gives each cell the sum of the 3×3 block centred on it.
+    *
+    * The result's element at `i` combines, with `op`, this tensor's elements at `i + j − anchor`
+    * for every index `j` of `window`, in `window`'s layout order; positions outside this tensor
+    * read `fill`. The result has this tensor's shape.
+    *
+    * @param window the window's size along each dimension: any dimensions, in this tensor's
+    *   support or not
+    * @param anchor the window position that lines up with each element; by default the
+    *   window's centre, which needs an odd size along every dimension
+    * @param fill   what positions outside this tensor read; by default the identity of `op` (0
+    *   for `Sum`, 1 for `Product`, the lowest value for `Max`, the highest for `Min`), so that
+    *   they count for nothing
+    * @param op     how elements are combined, with `reduce`'s semantics
+    * @throws IllegalArgumentException if the window has an even size along a dimension and no
+    *   anchor is given, the anchor lies outside the window, `fill` isn't a valid element value,
+    *   or `op` is `Sum` or `Product` for `Bool`
+    */
+  final def reduceWindow(using et: ElemType[E])(
+      window: Shape,
+      anchor: Option[Index] = None,
+      fill: Option[et.Host] = None
+  )(op: Reduction): Expr[E] =
+    checkArg(
+      elemType.kind != ElemKind.Bool || op == Reduction.Max || op == Reduction.Min,
+      s"`reduceWindow` with ${op.toString} isn't defined for bool: use Max for any, Min for all, or cast to an integer type to count"
+    )
+    val at = anchor.getOrElse {
+      window.support.find(d => window(d) % 2 == 0).foreach { d =>
+        checkArg(false, s"reduceWindow needs an anchor for a window of even size ${window(d)} along ${d.name}")
+      }
+      Index(window.support.toList.map(d => d := window(d) / 2)*)
+    }
+    checkArg(
+      at.support.forall(d => at(d) < window(d)),
+      s"reduceWindow's anchor ${at.render} lies outside the window ${window.toExpr.render}"
+    )
+    val f = fill.map(et.check).getOrElse(Reduction.identity(op, elemType.kind))
+    if window.elementCount == 1 then this
+    else new ReduceWindow[E](this, window, at, op, f)
+
   /** This tensor's elements converted to element type `T`: `counts.cast[I32]`.
     *
     *  - Widening an integer (`U8` to `I32` or `I64`, `I32` to `I64`) is exact.
@@ -649,6 +691,38 @@ private[tensoralg] object Join:
       s"but part ${a + 1} has $aSize and part ${b + 1} has $bSize"
 
 end Join
+
+/** Each element combined with its neighbours in a window; see [[Expr.reduceWindow]].
+  *
+  * @param input  the tensor reduced
+  * @param window the window's size along each dimension
+  * @param anchor the window position lined up with each element
+  * @param op     how elements are combined
+  */
+final class ReduceWindow[E] private[tensoralg] (
+    val input: Expr[E],
+    val window: Shape,
+    val anchor: Index,
+    val op: Reduction,
+    private val fillValue: Any // a valid host value of the element type
+) extends Expr[E]:
+
+  def elemType: ElemType[E]   = input.elemType
+  def shape: ShapeExpr        = input.shape
+  def children: List[Expr[?]] = List(input)
+
+  /** What positions outside the input read, untyped, for printing and executors. */
+  private[tensoralg] def fillAny: Any = fillValue
+
+  /** For each window position `j`, in the window's layout order, the offset translating the
+    * input so that its element at `i + j − anchor` lands at `i`: `anchor − j`. */
+  private[tensoralg] def offsets: List[Offset] =
+    val dims = window.support.toList
+    window.indices.toList.map(j => Offset(dims.map(d => d := anchor(d) - j(d))*))
+
+  override def toString: String = s"ReduceWindow(${elemType.name}${shape.render} ${window.toExpr.render} ${op.name})"
+
+end ReduceWindow
 
 /** Two tensors compared element by element; see [[Expr.compare]].
   *

@@ -11,7 +11,7 @@ program is compiled, and raise a `CompileException` with the same kind of messag
 There are two kinds of operation:
 
 - **Primitives** are the nodes of a program: `translate`, `slice`, `broadcast`, `reshape`,
-  `pivot`, `join`, `reduce`, `cast`, `gather`, `compare` and `select`. Each is described below in the same way:
+  `pivot`, `join`, `reduce`, `reduceWindow`, `cast`, `gather`, `compare` and `select`. Each is described below in the same way:
   what it computes, its shape rules, its errors, how the CPU executor stores it, and an
   example with its result.
 - **Derived operations**, `matmul` and `crossCorrelate`, are library functions built from the
@@ -25,6 +25,7 @@ varying fastest.
 
 Contents: [`translate`](#translate) · [`slice`](#slice) · [`broadcast`](#broadcast) ·
 [`reshape`](#reshape) · [`pivot`](#pivot) · [`join`](#join) · [`reduce`](#reduce) ·
+[`reduceWindow`](#reducewindow) ·
 [`cast`](#cast) · [`gather`](#gather) · [`compare`](#compare) · [`select`](#select) ·
 [`matmul`](#matmul) ·
 [`crossCorrelate`](#crosscorrelate) · [Patterns](#patterns)
@@ -282,6 +283,69 @@ The reductions are a closed set. Custom reductions need a combining function tha
 executor can translate, including a GPU's; that comes with the scalar-function language,
 after phase 1.
 
+### `reduceWindow`
+
+```scala
+def reduceWindow(window: Shape, anchor: Option[Index] = None, fill: Option[Host] = None)(op: Reduction): Expr[E]
+```
+
+**Computes:** each element combined with its neighbours in a window around it: the result's
+element at `i` combines, with `op`, the input's elements at `i + j − anchor` for every index
+`j` of `window`, in `window`'s layout order. Positions outside the input read `fill`.
+
+- **The window** gives a size along each dimension: any dimensions, in the input's support or
+  not.
+- **The anchor** is the window position that lines up with each element. By default it is the
+  window's centre, which needs an odd size along every windowed dimension; an even-sized
+  window needs one given, as for [`crossCorrelate`](#crosscorrelate).
+- **The fill** is by default the identity of `op`, so that positions outside the input count
+  for nothing:
+
+  | `op` | default fill |
+  |---|---|
+  | `Sum` | 0 |
+  | `Product` | 1 |
+  | `Max` | the lowest value: −∞ for floating point, `false` for `Bool` |
+  | `Min` | the highest value: +∞ for floating point, `true` for `Bool` |
+
+The reductions behave as in [`reduce`](#reduce): integers wrap, floating-point `Max` and `Min`
+let NaN win and count −0.0 as smaller than 0.0, and `Bool` has `Max` and `Min` only.
+
+**Shape:** the input's shape, size variables included. A window of size 1 everywhere gives the
+input itself.
+
+**Errors**, when the node is built:
+
+- an even size with no anchor: `reduceWindow needs an anchor for a window of even size 2 along _X`;
+- an anchor outside the window: `reduceWindow's anchor {_X: 3} lies outside the window {_X: 3}`;
+- a fill that isn't valid for the element type: `256 is not a valid u8`;
+- `Sum` or `Product` on `Bool`.
+
+**On the CPU:** a new tensor. The window is the input's translation by each window offset,
+joined along a dimension the input doesn't use and reduced along it: the translations and the
+join are views of the input, costing no memory, and `explain` says how many.
+
+**Example:**
+
+```scala
+// v = [1, 2, 3, 4]
+v.reduceWindow(Shape(_X := 3))(Sum)                       // [3, 6, 9, 7]
+v.reduceWindow(Shape(_X := 3))(Max)                       // [2, 3, 4, 4]
+v.reduceWindow(Shape(_X := 3), fill = Some(100))(Sum)     // [103, 6, 9, 107]
+v.reduceWindow(Shape(_X := 2), anchor = Some(Index.origin))(Sum)   // [3, 5, 7, 4]
+```
+
+Game of Life with a window: `s`, the 3×3 sum, counts each cell together with its neighbours,
+and the rule is `(s === 3).select(1, (s === 4).select(grid, 0))`:
+
+| Cell | Neighbours | `s` | Next |
+|---|---|---|---|
+| alive | 2 | 3 | alive: survives |
+| dead | 3 | 3 | alive: a birth |
+| alive | 3 | 4 | alive: survives (the cell as it is) |
+| dead | 4 | 4 | dead (the cell as it is) |
+| either | any other | anything else | dead |
+
 ### `cast`
 
 ```scala
@@ -513,6 +577,11 @@ input itself), joined along a scratch dimension; the kernel reshaped along that 
 broadcast to the input's shape; the two joined along a second scratch dimension, multiplied by
 reducing it with `Product`, and summed. On the CPU the translations, joins, reshape and
 broadcast are views; the products and the result are new tensors.
+
+**Compared with `reduceWindow`:** `crossCorrelate` weights each window position by its
+kernel element and sums; [`reduceWindow`](#reducewindow) combines the window's elements without
+weights, with any reduction, `Max` and `Min` included. A 3×3 kernel of ones and a 3×3 `Sum`
+window give the same result.
 
 **Example:**
 
