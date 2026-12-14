@@ -43,6 +43,40 @@ abstract class LifeSimulationSuite(executor: Resource[IO, Executor[IO]], cpu: Bo
       assertEquals(e.getMessage, "every must be >= 1, got 0")
     }
 
+  // --- loop runs ---------------------------------------------------------------------------
+
+  private def intervals(every: Int, generations: Long, ex: Resource[IO, Executor[IO]] = lifeExecutor) =
+    LifeSimulation.loopIntervals[IO](20, 12, start, every, generations, ex)
+
+  test("a loop run's intervals end every `every` generations, and at the last"):
+    intervals(every = 3, generations = 10).compile.toList.map { is =>
+      assertEquals(is.map(i => (i.first, i.last)), List((0L, 0L), (1L, 3L), (4L, 6L), (7L, 9L), (10L, 10L)))
+      val reference = LifeReference.run(20, 12, start, 10)
+      is.foreach(i => assertEquals(i.snapshot.cells.toList, reference(i.last.toInt).toList, s"generation ${i.last}"))
+    }
+
+  test("a loop run's generation 0 took no time; the others are timed"):
+    intervals(every = 2, generations = 4).compile.toList.map { is =>
+      assertEquals(is.head.elapsed, Duration.Zero)
+      is.foreach(i => assert(i.elapsed >= Duration.Zero, i))
+    }
+
+  test("stopping a loop run early releases the executor"):
+    Ref[IO].of(false).flatMap { released =>
+      intervals(every = 1, generations = 100, lifeExecutor.onFinalize(released.set(true))).take(3).compile.drain *>
+        released.get.map(assert(_))
+    }
+
+  test("a loop run's every must be at least 1"):
+    intervals(every = 0, generations = 4).compile.drain.intercept[IllegalArgumentException].map { e =>
+      assertEquals(e.getMessage, "every must be >= 1, got 0")
+    }
+
+  test("a classic run can also snapshot a generation that isn't a multiple of every"):
+    LifeSimulation.steps[IO](20, 12, start, 4, lifeExecutor, alsoAt = Some(6L)).take(9).map(_.snapshot.map(_.generation)).unNone.compile.toList.map { gs =>
+      assertEquals(gs, List(0L, 4L, 6L, 8L))
+    }
+
 end LifeSimulationSuite
 
 /** On the CPU executor. */

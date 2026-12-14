@@ -23,3 +23,20 @@ class PjrtLifeMilestoneSpec extends munit.CatsEffectSuite with NeedsPlugin:
 
 end PjrtLifeMilestoneSpec
 class PjrtLifeLoopSpec      extends LifeLoopSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtLifeVersionsSpec  extends LifeVersionsSuite(PjrtTesting.executor) with NeedsPlugin
+
+/** The natural version against phase 1's, on the PJRT executor, over a longer run. */
+class PjrtLifeLoopMilestoneSpec extends munit.CatsEffectSuite with NeedsPlugin:
+
+  test("200 generations of a random 512×512 grid: the loop's snapshots equal the classic program's"):
+    val start = Grid.random(512, 512, seed = 2027L, density = 0.35)
+    val classic = LifeSimulation.snapshots[IO](512, 512, start, 50, PjrtTesting.executor).take(5).map(s => (s.generation, s.cells.toList))
+    val loop    = LifeSimulation.loopSnapshots[IO](512, 512, start, 50, 200L, PjrtTesting.executor).map(s => (s.generation, s.cells.toList))
+    for
+      c <- classic.compile.toList
+      l <- loop.compile.toList
+    yield
+      assertEquals(l.map(_._1), List(0L, 50L, 100L, 150L, 200L))
+      assertEquals(l, c)
+
+end PjrtLifeLoopMilestoneSpec

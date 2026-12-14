@@ -230,37 +230,43 @@ class StableHloSpec extends FunSuite:
     val all = moduleOf(Program("r")(Input[Bool]("v", Shape(_X := 3)))(_.reduce(_X)(Min)))
     assert(all.contains("\"stablehlo.and\"") && all.contains("dense<true> : tensor<i1>"), all)
 
-  test("reduceWindow: a reduce_window, padded by the anchor with the identity"):
-    val p = Program("w")(Input[U8]("g", Shape(_X := 4, _Y := 3)))(_.reduceWindow(Shape(_X := 3, _Y := 3))(Sum))
-    expect(
-      p,
-      """module {
-        |  func.func @main(%arg0: tensor<3x4xui8>) -> (tensor<3x4xui8>) {
-        |    %v1_init = "stablehlo.constant"() {value = dense<"0x00"> : tensor<ui8>} : () -> tensor<ui8>
-        |    %v1 = "stablehlo.reduce_window"(%arg0, %v1_init) ({
-        |    ^bb0(%v1_a: tensor<ui8>, %v1_b: tensor<ui8>):
-        |      %v1_r = "stablehlo.add"(%v1_a, %v1_b) : (tensor<ui8>, tensor<ui8>) -> tensor<ui8>
-        |      "stablehlo.return"(%v1_r) : (tensor<ui8>) -> ()
-        |    }) {window_dimensions = array<i64: 3, 3>, padding = dense<[[1, 1], [1, 1]]> : tensor<2x2xi64>} : (tensor<3x4xui8>, tensor<ui8>) -> tensor<3x4xui8>
-        |    func.return %v1 : tensor<3x4xui8>
-        |  }
-        |}"""
+  test("a small reduceWindow: shifted copies padded with the fill, stacked and reduced"):
+    val m = moduleOf(Program("w")(Input[U8]("g", Shape(_X := 4, _Y := 3)))(_.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)))
+    assert(!m.contains("reduce_window"), m)
+    assertEquals(m.linesIterator.count(_.contains("\"stablehlo.pad\"")), 8, m)
+    assert(
+      m.contains("""%v1_0 = "stablehlo.pad"(%arg0, %v1_fill) {edge_padding_low = array<i64: 1, 1>, edge_padding_high = array<i64: -1, -1>"""),
+      m
     )
+    assert(m.contains("""%v1_4s = "stablehlo.reshape"(%arg0) : (tensor<3x4xui8>) -> tensor<1x3x4xui8>"""), m)
+    assert(m.contains("-> tensor<9x3x4xui8>"), m)
+    assert(m.contains("""%v1 = "stablehlo.reduce"(%v1_stack, %v1_init) ({"""), m)
+    assert(m.contains("""}) {dimensions = array<i64: 0>} : (tensor<9x3x4xui8>, tensor<ui8>) -> tensor<3x4xui8>"""), m)
 
-  test("reduceWindow with another fill: a pad of the fill, then an unpadded reduce_window"):
+  test("a small reduceWindow with another fill pads with it"):
     val m = moduleOf(Program("w")(Input[I32]("v", Shape(_X := 4)))(_.reduceWindow(Shape(_X := 3), fill = Some(7))(Sum)))
-    assert(m.contains("""= "stablehlo.pad"(%arg0, %v1_fill) {edge_padding_low = array<i64: 1>, edge_padding_high = array<i64: 1>"""), m)
-    assert(m.contains("padding = dense<[[0, 0]]> : tensor<1x2xi64>} : (tensor<6xi32>, tensor<i32>) -> tensor<4xi32>"), m)
+    assert(m.contains("""%v1_fill = "stablehlo.constant"() {value = dense<"0x07000000"> : tensor<i32>}"""), m)
+    assert(m.contains("""%v1_0 = "stablehlo.pad"(%arg0, %v1_fill) {edge_padding_low = array<i64: 1>, edge_padding_high = array<i64: -1>"""), m)
 
-  test("reduceWindow along a dimension the input lacks: reshapes on and off"):
+  test("a small reduceWindow along a dimension the input lacks: the fill there, reshapes on and off"):
     val m = moduleOf(Program("w")(Input[I32]("v", Shape(_X := 4)))(_.reduceWindow(Shape(_Y := 3))(Max)))
     assert(m.contains("""%v1_in = "stablehlo.reshape"(%arg0) : (tensor<4xi32>) -> tensor<1x4xi32>"""), m)
-    assert(m.contains("window_dimensions = array<i64: 3, 1>"), m)
+    assert(m.contains("""%v1_0 = "stablehlo.broadcast_in_dim"(%v1_fill)"""), m)
     assert(m.contains("""%v1 = "stablehlo.reshape"(%v1_w) : (tensor<1x4xi32>) -> tensor<4xi32>"""), m)
 
-  test("reduceWindow with floating-point Max uses the written-out comparisons"):
+  test("a small reduceWindow with floating-point Max uses the written-out comparisons"):
     val m = moduleOf(Program("w")(Input[F64]("v", Shape(_X := 4)))(_.reduceWindow(Shape(_X := 3))(Max)))
-    assert(m.contains("stablehlo.reduce_window") && m.contains("comparison_direction NE") && !m.contains("stablehlo.maximum"), m)
+    assert(!m.contains("reduce_window") && m.contains("comparison_direction NE") && !m.contains("stablehlo.maximum"), m)
+
+  test("a large reduceWindow: a reduce_window, padded by the anchor with the identity"):
+    val m = moduleOf(Program("w")(Input[U8]("g", Shape(_X := 40)))(_.reduceWindow(Shape(_X := 33))(Sum)))
+    assert(m.contains("""%v1 = "stablehlo.reduce_window"(%arg0, %v1_init) ({"""), m)
+    assert(m.contains("window_dimensions = array<i64: 33>, padding = dense<[[16, 16]]> : tensor<1x2xi64>} : (tensor<40xui8>, tensor<ui8>) -> tensor<40xui8>"), m)
+
+  test("a large reduceWindow with another fill: a pad of the fill, then an unpadded reduce_window"):
+    val m = moduleOf(Program("w")(Input[I32]("v", Shape(_X := 40)))(_.reduceWindow(Shape(_X := 33), fill = Some(7))(Sum)))
+    assert(m.contains("""= "stablehlo.pad"(%arg0, %v1_fill) {edge_padding_low = array<i64: 16>, edge_padding_high = array<i64: 16>"""), m)
+    assert(m.contains("padding = dense<[[0, 0]]> : tensor<1x2xi64>} : (tensor<72xi32>, tensor<i32>) -> tensor<40xi32>"), m)
 
   test("explain abbreviates large constants, and only those"):
     val small = """%v1 = "stablehlo.constant"() {value = dense<"0x0102"> : tensor<2xui8>} : () -> tensor<2xui8>"""

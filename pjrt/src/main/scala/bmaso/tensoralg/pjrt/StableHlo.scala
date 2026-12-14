@@ -55,6 +55,10 @@ private[pjrt] object StableHlo:
   /** The StableHLO type of a tensor of `shape` and `kind`. */
   def tensorType(shape: Shape, kind: ElemKind): String = tensorType(sizes(shape), kind)
 
+  /** Windows of at most this many positions are written as shifted copies, stacked and
+    * reduced; larger ones as a `reduce_window`. */
+  val UnrolledWindowLimit: Long = 32L
+
   /** The module for `program`, with each node's concrete shape in `shapes`. */
   def module(program: Program[?, ?], shapes: Map[Expr[?], Shape]): String =
     Emitter(program, shapes).emit()
@@ -399,6 +403,46 @@ private[pjrt] object StableHlo:
             body(name, r.op, kind)
             lines += s"""    }) {dimensions = ${i64s(reduced)}} : (${typeOf(r.input)}, $scalar) -> ${typeOf(r)}"""
             name
+
+        case w: ReduceWindow[?] if w.window.elementCount <= StableHlo.UnrolledWindowLimit =>
+          // A small window as what it stands for: one copy of the input per window position,
+          // shifted by that position's offset and padded with the fill value, stacked along a
+          // new outer axis and reduced over it. XLA fuses this into one loop, where its CPU
+          // backend computes `reduce_window` much more slowly. On the axes of the input's
+          // support and the window's dimensions, as below.
+          val in        = shapes(w.input)
+          val scalar    = tensorType(Nil, kind)
+          val workDims  = (in.support.toList ++ w.window.support.toList).distinct.sortBy(_.ordinal).reverse
+          val workSizes = workDims.map(in(_))
+          val workT     = tensorType(workSizes, kind)
+          val x         = reshaped(s"${name}_in", values(w.input), typeOf(w.input), workT)
+          val fill      = splat(s"${name}_fill", kind, w.fillAny, Nil)
+          val stackT    = tensorType(1L :: workSizes, kind)
+          val parts = w.offsets.zipWithIndex.map { (o, k) =>
+            val shifted =
+              if workDims.forall(d => o(d) == 0L) then x
+              else if workDims.exists(d => math.abs(o(d)) >= in(d)) then
+                // shifted out entirely: the fill value everywhere
+                op(s"${name}_$k", "broadcast_in_dim", List((fill, scalar)), s"broadcast_dimensions = ${i64s(Nil)}", workT)
+              else
+                op(
+                  s"${name}_$k",
+                  "pad",
+                  List((x, workT), (fill, scalar)),
+                  s"edge_padding_low = ${i64s(workDims.map(o(_)))}, edge_padding_high = ${i64s(workDims.map(d => -o(d)))}, " +
+                    s"interior_padding = ${i64s(workDims.map(_ => 0L))}",
+                  workT
+                )
+            (op(s"${name}_${k}s", "reshape", List((shifted, workT)), "", stackT), stackT)
+          }
+          val stackedT = tensorType(parts.size.toLong :: workSizes, kind)
+          val stacked  = op(s"${name}_stack", "concatenate", parts, "dimension = 0 : i64", stackedT)
+          val init     = splat(s"${name}_init", kind, StableHlo.initial(w.op, kind), Nil)
+          val result   = if workT == typeOf(w) then name else s"${name}_w"
+          lines += s"""    $result = "stablehlo.reduce"($stacked, $init) ({"""
+          body(name, w.op, kind)
+          lines += s"""    }) {dimensions = ${i64s(List(0L))}} : ($stackedT, $scalar) -> $workT"""
+          reshaped(name, result, workT, typeOf(w))
 
         case w: ReduceWindow[?] =>
           // On the axes of the input's support and the window's dimensions, highest first;

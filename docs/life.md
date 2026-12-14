@@ -193,6 +193,12 @@ simple reference that other executors are checked against; making programs fast 
 operations, choosing loop orders and tiles, dividing the work between cores or a GPU's
 threads) is a planner's job.
 
+`LifeMain --program loop` runs a second version, `LifeLoop`, written the way the library
+allows since phase 2: each cell's 3 × 3 window sum with `reduceWindow`, the rule with
+comparisons and `select`, and the generations as a `Loop`, so that on the PJRT executor the
+grid stays on the device between snapshots. Its generations are exactly this program's. Both
+versions' times on both executors, at 10,000 × 10,000, are in [Measurements](measurements.md).
+
 ## Other automata
 
 The same two steps, encode then look up, run any cellular automaton whose rule depends on a

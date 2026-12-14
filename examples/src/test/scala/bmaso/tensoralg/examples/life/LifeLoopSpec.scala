@@ -11,14 +11,7 @@ import munit.CatsEffectSuite
   */
 abstract class LifeLoopSuite(executor: Resource[IO, Executor[IO]]) extends CatsEffectSuite:
 
-  private val grid = Input[U8]("grid", ShapeExpr(_X := Life.Width, _Y := Life.Height))
-
-  // Each cell plus its eight neighbours, s: alive next if s == 3, or s == 4 and alive now.
-  private def next(g: Expr[U8]): Expr[U8] =
-    val s = g.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)
-    (s === 3).select(1, (s === 4).select(g, 0))
-
-  private val life      = Loop("life")(grid)(next)
+  private val life      = LifeLoop.loop
   private val untilDead = life.until(g => g.reduce(_X, _Y)(Max) === 0)
 
   // (generation, cells, why it stopped) for each snapshot.
