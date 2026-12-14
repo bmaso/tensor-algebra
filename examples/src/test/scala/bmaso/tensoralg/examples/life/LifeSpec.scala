@@ -49,6 +49,28 @@ abstract class LifeRulesSuite(executor: Resource[IO, Executor[IO]], cpu: Boolean
       assert(lines.last.contains("8.0 KiB for intermediates"), lines.last)
     }
 
+  test("compare and select express the rule: one generation from the neighbour count equals the reference"):
+    // The neighbour count is the eight translations summed: phase 1's codes without the nine
+    // copies of the grid (slice 7's windowed sum will give it directly).
+    val offsets = for dy <- List(-1L, 0L, 1L); dx <- List(-1L, 0L, 1L) if dx != 0L || dy != 0L yield Offset(_X := dx, _Y := dy)
+    def next(grid: Expr[U8]): Expr[U8] =
+      val parts = offsets.map(o => grid.translate(o))
+      val n     = parts.head.join(_Z, parts.tail*).reduce(_Z)(Sum)
+      (n === 3).select(1, (n === 2).select(grid, 0))
+    val (w, h) = (48, 40)
+    val shape  = Shape(_X := w, _Y := h)
+    val p      = Program("rule")(Input[U8]("grid", shape))(next)
+    lifeExecutor.use { ex =>
+      ex.compile(p, Sizing.empty).flatMap { c =>
+        (1L to 5L).toList.foldLeft(IO.unit) { (acc, seed) =>
+          val cells = Grid.random(w, h, seed, density = 0.4)
+          acc *> HostTensor.fromBytes[IO](shape)(cells).use { t =>
+            c.run(t).use(out => IO(assertEquals(out.toBytes.toList, LifeReference.step(w, h, cells).toList, s"seed $seed")))
+          }
+        }
+      }
+    }
+
 end LifeRulesSuite
 
 /** On the CPU executor. */

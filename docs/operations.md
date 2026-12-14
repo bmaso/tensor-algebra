@@ -11,7 +11,7 @@ program is compiled, and raise a `CompileException` with the same kind of messag
 There are two kinds of operation:
 
 - **Primitives** are the nodes of a program: `translate`, `slice`, `broadcast`, `reshape`,
-  `pivot`, `join`, `reduce`, `cast` and `gather`. Each is described below in the same way:
+  `pivot`, `join`, `reduce`, `cast`, `gather`, `compare` and `select`. Each is described below in the same way:
   what it computes, its shape rules, its errors, how the CPU executor stores it, and an
   example with its result.
 - **Derived operations**, `matmul` and `crossCorrelate`, are library functions built from the
@@ -25,7 +25,8 @@ varying fastest.
 
 Contents: [`translate`](#translate) · [`slice`](#slice) · [`broadcast`](#broadcast) ·
 [`reshape`](#reshape) · [`pivot`](#pivot) · [`join`](#join) · [`reduce`](#reduce) ·
-[`cast`](#cast) · [`gather`](#gather) · [`matmul`](#matmul) ·
+[`cast`](#cast) · [`gather`](#gather) · [`compare`](#compare) · [`select`](#select) ·
+[`matmul`](#matmul) ·
 [`crossCorrelate`](#crosscorrelate) · [Patterns](#patterns)
 
 ## Primitives
@@ -273,6 +274,10 @@ m.reduce(_Y)(Product)    // [4, 10, 18]
 u.reduce(_X)(Sum)        // 44: 300 wraps around
 ```
 
+For `Bool`, `Max` is "any" and `Min` is "all". `Sum` and `Product` aren't defined for it,
+and are rejected when the node is built:
+`` `reduce` with Sum isn't defined for bool: use Max for any, Min for all, or cast to an integer type to count ``.
+
 The reductions are a closed set. Custom reductions need a combining function that every
 executor can translate, including a GPU's; that comes with the scalar-function language,
 after phase 1.
@@ -293,6 +298,8 @@ def cast[T]: Expr[T]
 | `F32` | `F64` | exact | |
 | `F64` | `F32` | nearest value; ±∞ out of range | 1e40 → ∞ |
 | floating point | integer | truncates towards zero, then saturates; NaN → 0 | 300.7 → 255 (u8); −2.9 → −2 (i32) |
+| any | `Bool` | whether the value isn't zero: NaN → true, −0.0 → false | 255 → true; 0.0 → false |
+| `Bool` | any | 1 or 0 | true → 1 (u8), 1.0 (f64) |
 
 The integer rules match how integer arithmetic wraps, and how C and GPUs convert. The
 floating-point rules match Java's conversions, and GPUs' saturating, round-towards-zero
@@ -360,6 +367,77 @@ squares.gather(positions)                      // [[0, 1, 4], [16, 16, 9]]
 squares.gather(strays)                         // [0, 4, 0, 0]       zero, the default
 squares.gather(strays, OutOfBounds.Fill(-1))   // [-1, 4, -1, -1]
 squares.gather(strays, OutOfBounds.Clamp)      // [0, 4, 16, 16]    entry 0 or entry 4
+```
+
+### `compare`
+
+```scala
+def compare(op: Comparison, other: Expr[E] | HostOf[E]): Expr[Bool]
+def ===(other: Expr[E] | HostOf[E]): Expr[Bool]   // and =!=, <, <=, >, >=
+```
+
+**Computes:** whether `this(i) op other(i)` holds, for each index `i`, as a `Bool`. `op` is
+`Eq`, `Ne`, `Lt`, `Le`, `Gt` or `Ge`; the operators `===`, `=!=`, `<`, `<=`, `>` and `>=` are
+the same comparisons. Integers compare exactly, and `U8` unsigned. Floating point follows IEEE
+754: NaN is unequal to everything, itself included, so only `Ne` holds for it, and −0.0
+equals 0.0. `Bool` orders `false` before `true`.
+
+`other` is a tensor of the same element type, or a plain value; see
+[Plain values in operations](guide.md#plain-values-in-operations).
+
+**Shape:** the operands' shape, which must be the same for both, size variables included.
+
+**Errors:**
+
+- operands of different shapes, when the node is built for numbers and when the program is
+  compiled for size variables:
+  `compare needs its operands to have the same shape, but the left operand has size 3 along _X and the right operand has 4`;
+- a plain value that isn't valid for the element type, when the node is built:
+  `300 is not a valid u8`.
+
+**On the CPU:** a new tensor of bytes, 0 or 1, reading its operands through views; a plain
+value is a broadcast constant, costing no memory.
+
+**Example:**
+
+```scala
+// v = [1, 5, 3], w = [1, 2, 3]
+v === 3            // [false, false, true]
+v > 2              // [false, true, true]
+v.compare(Le, w)   // [true, false, true]
+// F64 f = [NaN, -0.0]
+f === f            // [false, true]
+```
+
+### `select`
+
+```scala
+extension (p: Expr[Bool]) def select[E](onTrue: Expr[E] | HostOf[E], onFalse: Expr[E] | HostOf[E]): Expr[E]
+```
+
+**Computes:** `onTrue(i)` where `p(i)` is true, and `onFalse(i)` where it is false: an
+element-wise `p ? onTrue : onFalse`. Nested selects choose among more cases:
+`(n === 3).select(1, (n === 2).select(grid, 0))` is Life's rule.
+
+Either branch can be a plain value, taking the condition's shape and the other branch's
+element type; with two plain values the element type is written, `p.select[U8](1, 0)`. See
+[Plain values in operations](guide.md#plain-values-in-operations).
+
+**Shape:** the condition's shape, which both branches must have.
+
+**Errors:** branches of a different shape from the condition, when the node is built for
+numbers and when the program is compiled for size variables:
+`select needs its operands to have the same shape, but the condition has size 5 along _X and the false operand has 2`;
+a plain value that isn't valid for the element type.
+
+**On the CPU:** a new tensor, reading the condition and both branches through views.
+
+**Example:**
+
+```scala
+// v = [1, 5, 3]
+(v > 2).select(v, 0)           // [0, 5, 3]
+(v === 3).select[I32](-1, 7)   // [7, 7, -1]
 ```
 
 ## Derived operations

@@ -196,6 +196,40 @@ class StableHloSpec extends FunSuite:
     val clamp = moduleOf(Program("g")(Input[I64]("ix", Shape(_X := 3)))(ix => table.gather(ix, OutOfBounds.Clamp)))
     assert(!clamp.contains("\"stablehlo.or\"") && !clamp.contains("\"stablehlo.convert\""), clamp)
 
+  test("compare: a stablehlo.compare with its direction and comparison type"):
+    val f = moduleOf(Program("c")(Input[F32]("v", Shape(_X := 3)))(_ < 0.5f))
+    assert(f.contains("comparison_direction LT>, compare_type = #stablehlo<comparison_type FLOAT>"), f)
+    assert(f.contains("-> tensor<3xi1>"), f)
+    val u = moduleOf(Program("c")(Input[U8]("v", Shape(_X := 3)))(_ >= 200))
+    assert(u.contains("comparison_direction GE>, compare_type = #stablehlo<comparison_type UNSIGNED>"), u)
+    val i = moduleOf(Program("c")(Input[I64]("v", Shape(_X := 3)))(_ === 1L))
+    assert(i.contains("compare_type = #stablehlo<comparison_type SIGNED>"), i)
+
+  test("select: a stablehlo.select of a condition and two tensors"):
+    val p = Program("s")(Input[U8]("v", Shape(_X := 2)))(x => (x > 1).select(x, 0))
+    assert(moduleOf(p).contains("""= "stablehlo.select"("""), moduleOf(p))
+    assert(moduleOf(p).contains("(tensor<2xi1>, tensor<2xui8>, tensor<2xui8>) -> tensor<2xui8>"), moduleOf(p))
+
+  test("bool: i1, with constants written as true and false"):
+    assertEquals(StableHlo.tensorType(Shape(_X := 2), ElemKind.Bool), "tensor<2xi1>")
+    val c = Const.fromArray[Bool](Shape(_X := 3, _Y := 2))(Array(true, false, false, true, true, true))
+    val m = moduleOf(Program("b")(Input[Bool]("v", Shape(_X := 3, _Y := 2)))(_.join(_Z, c)))
+    assert(m.contains("dense<[[true, false, false], [true, true, true]]> : tensor<2x3xi1>"), m)
+    val splat = moduleOf(Program("b")(Input[Bool]("v", Shape(_X := 3)))(_.translate(Offset(_X := 1))))
+    assert(splat.contains("dense<false> : tensor<i1>"), splat)
+
+  test("casts to bool compare with zero; casts from bool convert"):
+    val to = moduleOf(Program("c")(Input[F64]("v", Shape(_X := 2)))(_.cast[Bool]))
+    assert(to.contains("comparison_direction NE>, compare_type = #stablehlo<comparison_type FLOAT>"), to)
+    val from = moduleOf(Program("c")(Input[Bool]("v", Shape(_X := 2)))(_.cast[I32]))
+    assert(from.contains("""%v1 = "stablehlo.convert"(%arg0) : (tensor<2xi1>) -> tensor<2xi32>"""), from)
+
+  test("bool reductions: or for Max, and for Min"):
+    val any = moduleOf(Program("r")(Input[Bool]("v", Shape(_X := 3)))(_.reduce(_X)(Max)))
+    assert(any.contains("\"stablehlo.or\"") && any.contains("dense<false> : tensor<i1>"), any)
+    val all = moduleOf(Program("r")(Input[Bool]("v", Shape(_X := 3)))(_.reduce(_X)(Min)))
+    assert(all.contains("\"stablehlo.and\"") && all.contains("dense<true> : tensor<i1>"), all)
+
   test("explain abbreviates large constants, and only those"):
     val small = """%v1 = "stablehlo.constant"() {value = dense<"0x0102"> : tensor<2xui8>} : () -> tensor<2xui8>"""
     val large = s"""%v2 = "stablehlo.constant"() {value = dense<"0x${"AB" * 100}"> : tensor<100xui8>} : () -> tensor<100xui8>"""

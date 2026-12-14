@@ -180,6 +180,7 @@ private[pjrt] object Layout:
   val PJRT_Buffer_Type_S64 = 5
   val PJRT_Buffer_Type_F32 = 11
   val PJRT_Buffer_Type_F64 = 12
+  val PJRT_Buffer_Type_PRED = 1
   val PJRT_HostBufferSemantics_kImmutableOnlyDuringCall = 0
   val PJRT_Error_Code_OK = 0
   val PJRT_Error_Code_CANCELLED = 1

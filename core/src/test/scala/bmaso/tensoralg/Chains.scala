@@ -45,6 +45,9 @@ object Chains:
     /** Join with a translation of itself along `d`. */
     case StackS(d: Dim, offset: Offset)
     case ReduceS(dims: List[Dim], op: Reduction)
+    /** Where the tensor compares by `op` with the plain value `threshold` (an `I64`, cast to
+      * the element type), itself; elsewhere a translation of itself. */
+    case CompareSelectS(op: Comparison, threshold: Long, offset: Offset)
 
   /** `s` with size `n` along `d`. */
   def withSize(s: Shape, d: Dim, n: Long): Shape =
@@ -65,6 +68,10 @@ object Chains:
       e.slice(Index(d := cut), withSize(s, d, s(d) - cut)).join(d, e.slice(Index.origin, withSize(s, d, cut)))
     case Step.StackS(d, offset) => e.join(d, e.translate(offset))
     case Step.ReduceS(dims, op) => e.reduce(dims*)(op)
+    case Step.CompareSelectS(op, threshold, offset) =>
+      val et = summon[ElemType[E]]
+      val t  = ReferenceModel.cast(ElemKind.I64, et.kind, threshold).asInstanceOf[HostOf[E]]
+      e.compare(op, t).select(e, e.translate(offset))
 
   /** The shape after `step`. */
   def nextShape(s: Shape, step: Step): Shape = step match
@@ -80,6 +87,7 @@ object Chains:
     case Step.RollS(_, _)       => s
     case Step.StackS(d, _)      => withSize(s, d, s(d) * 2)
     case Step.ReduceS(dims, _)  => Shape(s.support.toList.filterNot(dims.contains).map(d => d := s(d))*)
+    case Step.CompareSelectS(_, _, _) => s
 
   /** The element type's arithmetic for `op`, on host values. */
   def combiner[E](op: Reduction)(using et: ElemType[E]): (et.Host, et.Host) => et.Host = op match
@@ -98,6 +106,13 @@ object Chains:
       case Step.RollS(d, cut)      => i => f(withCoord(i, d, (i(d) + cut) % s(d)))
       case Step.StackS(d, offset)  => ReferenceModel.join(d, List((s, f), (s, ReferenceModel.translate(s, f, offset, zero))))
       case Step.ReduceS(dims, op)  => ReferenceModel.reduce(s, f, dims.toSet, combiner[E](op))
+      case Step.CompareSelectS(op, threshold, offset) =>
+        val t = ReferenceModel.cast(ElemKind.I64, et.kind, threshold).asInstanceOf[et.Host]
+        ReferenceModel.select(
+          ReferenceModel.compare(f, (_: Index) => t, et.kind, op),
+          f,
+          ReferenceModel.translate(s, f, offset, zero)
+        )
 
   val smallDims = List(_X, _Y, _Z, _W)
 
@@ -146,7 +161,13 @@ object Chains:
         dims <- Gen.someOf((s.support.toList ++ smallDims).distinct).map(_.toList)
         op   <- Gen.oneOf(Reduction.values.toList)
       yield Step.ReduceS(dims, op)
-    Gen.oneOf(slice, broadcast, pivot, reshape, translate, roll, stack, reduce)
+    val compareSelect =
+      for
+        op      <- Gen.oneOf(Comparison.values.toList)
+        t       <- Gen.choose(-3L, 300L)
+        amounts <- Gen.listOfN(s.order, Gen.choose(-2L, 2L))
+      yield Step.CompareSelectS(op, t, Offset(s.support.toList.zip(amounts).map((d, a) => d := a)*))
+    Gen.oneOf(slice, broadcast, pivot, reshape, translate, roll, stack, reduce, compareSelect)
 
   def genChain(s: Shape, length: Int): Gen[List[Step]] =
     if length == 0 then Gen.const(Nil)

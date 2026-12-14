@@ -66,4 +66,9 @@ abstract class SliceSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolea
           }
     }
 
+
+  test("bool"):
+    result[Bool](Shape(_X := 4))(Array(true, false, false, true))(_.slice(Index(_X := 1), Shape(_X := 3)))
+      .map(assertEquals(_, List(false, false, true)))
+
 end SliceSuite

@@ -124,6 +124,22 @@ abstract class CastSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean
   test("f64 to f32: the nearest value, infinite out of range, NaN kept"):
     check[F64, F32](Array(1e40, -1e40, 0.1, Double.NaN), List(Float.PositiveInfinity, Float.NegativeInfinity, 0.1f, Float.NaN))
 
+
+  // --- bool ---------------------------------------------------------------------------------
+
+  test("to bool: whether the value isn't zero, so NaN is true and -0.0 false"):
+    check[U8, Bool](Array(0, 1, 255), List(false, true, true)) *>
+      check[I64, Bool](Array(0L, Long.MinValue), List(false, true)) *>
+      check[F64, Bool](Array(0.0, -0.0, Double.NaN, 0.5, Double.NegativeInfinity), List(false, false, true, true, true)) *>
+      check[F32, Bool](Array(-0.0f, Float.NaN), List(false, true))
+
+  test("from bool: 1 and 0"):
+    check[Bool, U8](Array(true, false), List(1, 0)) *>
+      check[Bool, I32](Array(true, false), List(1, 0)) *>
+      check[Bool, I64](Array(true, false), List(1L, 0L)) *>
+      check[Bool, F32](Array(true, false), List(1f, 0f)) *>
+      check[Bool, F64](Array(true, false), List(1.0, 0.0))
+
 end CastSuite
 
 /** The cast tests on the CPU executor. */

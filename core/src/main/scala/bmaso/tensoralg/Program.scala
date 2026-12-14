@@ -155,6 +155,8 @@ object Program:
       case c: Cast[?] => s"cast ${ref(c.input)} to ${c.elemType.name}"
       case g: Gather[?] =>
         s"gather ${ref(g.indices)} from ${ref(g.table)}, out of bounds ${g.outOfBounds.render}"
+      case c: Compare[?] => s"compare ${ref(c.a)} ${c.op.name} ${ref(c.b)}"
+      case s: Select[?]  => s"select ${ref(s.p)}, ${ref(s.onTrue)}, ${ref(s.onFalse)}"
 
   /** At most this many values of a constant are printed in full. */
   private val MaxPrintedValues = 16

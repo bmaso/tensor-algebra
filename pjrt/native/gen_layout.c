@@ -130,6 +130,7 @@ int main(void) {
   printf("\n  // enums\n");
   ENUM(PJRT_Buffer_Type_U8); ENUM(PJRT_Buffer_Type_S32); ENUM(PJRT_Buffer_Type_S64);
   ENUM(PJRT_Buffer_Type_F32); ENUM(PJRT_Buffer_Type_F64);
+  ENUM(PJRT_Buffer_Type_PRED);
   ENUM(PJRT_HostBufferSemantics_kImmutableOnlyDuringCall);
   ENUM(PJRT_Error_Code_OK); ENUM(PJRT_Error_Code_CANCELLED); ENUM(PJRT_Error_Code_UNKNOWN);
   ENUM(PJRT_Error_Code_INVALID_ARGUMENT); ENUM(PJRT_Error_Code_DEADLINE_EXCEEDED);

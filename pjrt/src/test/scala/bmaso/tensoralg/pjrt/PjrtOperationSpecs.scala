@@ -50,3 +50,5 @@ class PjrtCastSpec           extends CastSuite(PjrtTesting.executor) with NeedsP
 class PjrtGatherSpec         extends GatherSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtMatmulSpec         extends MatmulSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtCrossCorrelateSpec extends CrossCorrelateSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtCompareSpec        extends CompareSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtSelectSpec         extends SelectSuite(PjrtTesting.executor) with NeedsPlugin

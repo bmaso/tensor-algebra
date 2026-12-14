@@ -186,6 +186,13 @@ abstract class GatherSuite(executor: Resource[IO, Executor[IO]], bothWays: Boole
       result[U8](Shape(_X := 4, _Y := 4))(grid("....", ".##.", ".##.", "...."))(life)
         .map(assertEquals(_, grid("....", ".##.", ".##.", "....").toList))
 
+
+  test("a bool table"):
+    lookup[Bool, U8](v(3), Array(true, false, true), v(4), Array(0, 1, 2, 5))
+      .map(assertEquals(_, List(true, false, true, false))) *>
+      lookup[Bool, U8](v(3), Array(true, false, true), v(2), Array(1, 9), OutOfBounds.Clamp)
+        .map(assertEquals(_, List(false, true)))
+
 end GatherSuite
 
 /** The gather tests on the CPU executor. */

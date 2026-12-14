@@ -8,6 +8,7 @@ programs, and running them. Every operation is described in the
 
 Contents: [Shapes and indices](#shapes-and-indices) · [Element types](#element-types) ·
 [Host tensors](#host-tensors) · [Programs](#programs) ·
+[Plain values in operations](#plain-values-in-operations) ·
 [Compiling and running](#compiling-and-running) · [`explain` and memory](#explain-and-memory) ·
 [Chunks and cancellation](#chunks-and-cancellation) · [What's not here yet](#whats-not-here-yet)
 
@@ -139,6 +140,7 @@ everything the library knows about one.
 | `I64` | signed 64-bit integers | `Long` | 8 |
 | `F32` | 32-bit IEEE 754 floating point | `Float` | 4 |
 | `F64` | 64-bit IEEE 754 floating point | `Double` | 8 |
+| `Bool` | `true` or `false`: comparisons' results, `select`'s conditions | `Boolean` | 1 |
 
 The **host type** is the Scala type you write element values in. `U8` uses `Int`, not
 `Byte`: Scala's `Byte` is signed (so 200 would be −56), and Scala arithmetic produces `Int`
@@ -150,8 +152,14 @@ u8.check(200)      // 200, an Int
 u8.check(256)      // throws IllegalArgumentException: 256 is not a valid u8
 ```
 
-Only `U8` restricts its host type; every `Int`, `Long`, `Float` or `Double` is a valid value
-of the other types, including NaN and infinities for the floating-point types.
+Only `U8` restricts its host type; every `Int`, `Long`, `Float`, `Double` or `Boolean` is a
+valid value of the other types, including NaN and infinities for the floating-point types.
+
+`Bool` is what [`compare`](operations.md#compare) gives and [`select`](operations.md#select)
+takes. It orders `false` before `true`; its `max` is "or" and its `min` "and", so
+`reduce(…)(Max)` asks whether any element is true and `reduce(…)(Min)` whether all are.
+`Sum` and `Product` aren't defined for it: cast to an integer type to count. Casting to `Bool`
+gives whether a value isn't zero; casting from it gives 1 or 0.
 
 ### Arithmetic
 
@@ -295,6 +303,44 @@ program demo
   out "next" = %0
   out "out1" = %1
 ```
+
+## Plain values in operations
+
+Some operations take a plain value where a tensor operand is expected: `n === 3` compares a
+tensor with the number 3, and `p.select(grid, 0)` picks `grid`'s element or 0. The
+operations that accept them are [`compare`](operations.md#compare) and its operators (`===`,
+`=!=`, `<`, `<=`, `>`, `>=`), and [`select`](operations.md#select).
+
+A plain value stands for a tensor filled with that value:
+
+- **Its shape** is the shape of the tensor it's used with: for `compare`, the tensor compared
+  (the one the method is called on); for `select`, the condition. Size variables included:
+  with `n` of shape `{_X: w, _Y: h}`, `n === 3` compares with a `{_X: w, _Y: h}` tensor of 3s.
+- **Its element type** is the tensor operand's: in `n === 3`, the 3 is a `U8` if `n` is; in
+  `p.select(grid, 0)`, the 0 has `grid`'s type.
+- **Two plain values,** as in `select(1, 0)`, leave nothing to give the element type, so it's
+  written: `p.select[U8](1, 0)`. Without it the expression doesn't compile.
+- **An invalid value** is rejected when the node is built: `n === 300`, with a `U8` `n`, throws
+  `300 is not a valid u8`.
+
+A call always has a tensor in it to give the shape, since `compare` and `select` are methods
+on a tensor (the compared tensor, or the condition): there is no "both operands plain".
+
+In the program, a plain value is a scalar constant broadcast to the shape, and `show` and
+`explain` list both nodes like any others:
+
+```
+program p
+  %0 = input "n" : u8{_X: w, _Y: h}
+  %1 = const : u8{} = [3]
+  %2 = broadcast %1 to {_X: w, _Y: h} : u8{_X: w, _Y: h}
+  %3 = compare %0 eq %2 : bool{_X: w, _Y: h}
+  out "out0" = %3
+```
+
+These are operands. The values some operations take as *settings* are different:
+`translate`'s `fill` and `gather`'s `OutOfBounds.Fill(v)` are parameters of the operation,
+not tensors, and have no shape of their own.
 
 ## Compiling and running
 
@@ -474,5 +520,5 @@ measurements in [Life](life.md#the-big-run).
 - **Running programs:** a planner (fusing operations, reusing buffers, dividing the work),
   keeping constants between runs, iterating a program inside the program (`iterate`/`scan`;
   Life loops in Scala), and GPU executors.
-- **Data:** other element types (`I8`, `I16`, `U16`, `U32`, `Bool`, …), host tensors backed by
+- **Data:** other element types (`I8`, `I16`, `U16`, `U32`, `F16`, …), host tensors backed by
   memory-mapped files for data larger than RAM, and copying data to and from a GPU.

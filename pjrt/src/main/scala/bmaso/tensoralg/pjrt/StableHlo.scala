@@ -31,6 +31,13 @@ private[pjrt] object StableHlo:
     case ElemKind.I64 => "i64"
     case ElemKind.F32 => "f32"
     case ElemKind.F64 => "f64"
+    case ElemKind.Bool => "i1"
+
+  /** How `stablehlo.compare` compares elements of `kind`. */
+  def comparisonType(kind: ElemKind): String = kind match
+    case ElemKind.F32 | ElemKind.F64  => "FLOAT"
+    case ElemKind.I32 | ElemKind.I64  => "SIGNED"
+    case ElemKind.U8 | ElemKind.Bool  => "UNSIGNED"
 
   /** The dimensions of `shape` that have axes, outermost first. */
   def axes(shape: Shape): List[Dim] = shape.support.toList.reverse
@@ -61,9 +68,6 @@ private[pjrt] object StableHlo:
         if hex.length <= 128 then java.util.regex.Matcher.quoteReplacement(m.matched)
         else java.util.regex.Matcher.quoteReplacement(s"""dense<"0x${hex.take(16)}…"> /* ${hex.length / 2} bytes */""")
     )
-
-  /** The raw bytes of `c`'s values, in layout order, as upper-case hex. */
-  private def hex(c: Const[?]): String = hex(c.elemType, c.valuesInLayoutOrder.toSeq)
 
   /** The raw bytes of `values`, host values of `et`, as upper-case hex. */
   private def hex(et: ElemType[?], values: Seq[Any]): String =
@@ -107,6 +111,7 @@ private[pjrt] object StableHlo:
     case ElemKind.U8  => (0, 255)
     case ElemKind.I32 => (Int.MinValue, Int.MaxValue)
     case ElemKind.I64 => (Long.MinValue, Long.MaxValue)
+    case ElemKind.Bool => (false, true)
     case other        => throw new IllegalArgumentException(s"$other is not an integer type")
 
   /** For a cast from floating-point `from` to integer `to`: the bound at and above which the
@@ -128,6 +133,21 @@ private[pjrt] object StableHlo:
       if exact(loMinus1.toDouble) && BigDecimal(loMinus1.toDouble) == loMinus1 then ("LE", asFrom(loMinus1.toDouble))
       else ("LT", asFrom(lo))
     (asFrom(hiPlus1), belowRule)
+
+  /** A dense literal of `values`, host values of `kind` in layout order, for a tensor whose axes
+    * have `sizes`: raw bytes in hex, exact for every value, NaN and -0.0 included; or, for
+    * `Bool`, whose packing MLIR's hex form leaves to the implementation, `true` and `false`,
+    * nested by axis (or one value for a splat). */
+  def dense(kind: ElemKind, values: Seq[Any], sizes: List[Long]): String =
+    if kind != ElemKind.Bool then s"""dense<"0x${hex(ElemType.of(kind), values)}">"""
+    else if values.distinct.size == 1 then s"dense<${values.head}>"
+    else
+      def nest(from: Int, dims: List[Long]): String = dims match
+        case Nil => values(from).toString
+        case n :: rest =>
+          val step = rest.product.toInt
+          (0 until n.toInt).map(k => nest(from + k * step, rest)).mkString("[", ", ", "]")
+      s"dense<${nest(0, sizes)}>"
 
   private def i64s(values: Seq[Long]): String = s"array<i64${if values.isEmpty then "" else values.mkString(": ", ", ", "")}>"
 
@@ -151,15 +171,20 @@ private[pjrt] object StableHlo:
     // the hex of one element fills the whole tensor).
     private def splat(result: String, kind: ElemKind, value: Any, sizes: List[Long]): String =
       val t = tensorType(sizes, kind)
-      op(result, "constant", Nil, s"""value = dense<"0x${hex(ElemType.of(kind), List(value))}"> : $t""", t)
+      op(result, "constant", Nil, s"""value = ${StableHlo.dense(kind, List(value), Nil)} : $t""", t)
 
-    // A comparison of `a` and `b`, both of type `t` with `sizes`, giving booleans.
-    private def compare(result: String, direction: String, a: String, b: String, t: String, sizes: List[Long]): String =
+    // A comparison of `a` and `b`, both of type `t` with `sizes`, giving booleans; with
+    // `kind`, the comparison type is written out.
+    private def compare(
+        result: String, direction: String, a: String, b: String, t: String, sizes: List[Long],
+        kind: Option[ElemKind] = None
+    ): String =
+      val compareType = kind.fold("")(k => s", compare_type = #stablehlo<comparison_type ${StableHlo.comparisonType(k)}>")
       op(
         result,
         "compare",
         List((a, t), (b, t)),
-        s"comparison_direction = #stablehlo<comparison_direction $direction>",
+        s"comparison_direction = #stablehlo<comparison_direction $direction>$compareType",
         tensorTypeOf(sizes, "i1")
       )
 
@@ -224,7 +249,7 @@ private[pjrt] object StableHlo:
 
         case c: Const[?] =>
           val t = typeOf(c)
-          op(name, "constant", Nil, s"""value = dense<"0x${hex(c)}"> : $t""", t)
+          op(name, "constant", Nil, s"""value = ${StableHlo.dense(c.elemType.kind, c.valuesInLayoutOrder.toSeq, sizes(out))} : $t""", t)
 
         case s: Slice[?] =>
           val in     = shapes(s.input)
@@ -316,6 +341,10 @@ private[pjrt] object StableHlo:
             lines += s"""    ^bb0($a: $scalar, $b: $scalar):"""
             indent = "      "
             val result = (r.op, kind.isInteger) match
+              case (Reduction.Max, _) if kind == ElemKind.Bool =>
+                this.op(s"${name}_r", "or", List((a, scalar), (b, scalar)), "", scalar)
+              case (Reduction.Min, _) if kind == ElemKind.Bool =>
+                this.op(s"${name}_r", "and", List((a, scalar), (b, scalar)), "", scalar)
               case (Reduction.Max | Reduction.Min, false) => floatingExtreme(name, r.op == Reduction.Max, a, b, kind)
               case (op, _) => this.op(s"${name}_r", StableHlo.combiner(op), List((a, scalar), (b, scalar)), "", scalar)
             lines += s"""$indent"stablehlo.return"($result) : ($scalar) -> ()"""
@@ -328,6 +357,10 @@ private[pjrt] object StableHlo:
           val in   = values(c.input)
           val t    = typeOf(c.input)
           if from == kind then in
+          else if kind == ElemKind.Bool then
+            // to Bool: whether the value isn't zero (NaN is true, -0.0 false)
+            val zero = splat(s"${name}_zero", from, ElemType.of(from).zero, sizes(out))
+            compare(name, "NE", in, zero, t, sizes(out), Some(from))
           else if from.isInteger || !kind.isInteger then op(name, "convert", List((in, t)), "", typeOf(c))
           else
             // Floating point to integer: truncate, saturate, NaN to 0. `convert` is only relied
@@ -349,6 +382,21 @@ private[pjrt] object StableHlo:
             val s1              = select(s"${name}_s1", small, loValue, converted, target, sz)
             val s2              = select(s"${name}_s2", big, hiValue, s1, target, sz)
             select(name, nan, zero, s2, target, sz)
+
+        case c: Compare[?] =>
+          val t = typeOf(c.a)
+          val direction = c.op match
+            case Comparison.Eq => "EQ"
+            case Comparison.Ne => "NE"
+            case Comparison.Lt => "LT"
+            case Comparison.Le => "LE"
+            case Comparison.Gt => "GT"
+            case Comparison.Ge => "GE"
+          compare(name, direction, values(c.a), values(c.b), t, sizes(out), Some(c.a.elemType.kind))
+
+        case s: Select[?] =>
+          val t = typeOf(s)
+          op(name, "select", List((values(s.p), typeOf(s.p)), (values(s.onTrue), t), (values(s.onFalse), t)), "", t)
 
         case g: Gather[?] =>
           val n         = shapes(g.table).elementCount

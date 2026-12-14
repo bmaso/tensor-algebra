@@ -165,6 +165,21 @@ abstract class ReduceSuite(executor: Resource[IO, Executor[IO]], bothWays: Boole
     result[F32](v)(Array(1f, Float.NaN, 2f))(_.reduce(_X)(Max)).map(r => assertEquals(bits(r), bits(List(Float.NaN)))) *>
       result[F32](v)(Array(0f, -0f, 0f))(_.reduce(_X)(Min)).map(r => assertEquals(bits(r), bits(List(-0f))))
 
+
+  test("bool: Max is any and Min is all; Sum and Product are rejected"):
+    val v = Shape(_X := 3)
+    result[Bool](v)(Array(false, true, false))(_.reduce(_X)(Max)).map(assertEquals(_, List(true))) *>
+      result[Bool](v)(Array(false, true, false))(_.reduce(_X)(Min)).map(assertEquals(_, List(false))) *>
+      result[Bool](v)(Array(true, true, true))(_.reduce(_X)(Min)).map(assertEquals(_, List(true))) *>
+      IO {
+        val x = Input[Bool]("x", v)
+        assertEquals(
+          intercept[IllegalArgumentException](x.reduce(_X)(Sum)).getMessage,
+          "`reduce` with Sum isn't defined for bool: use Max for any, Min for all, or cast to an integer type to count"
+        )
+        intercept[IllegalArgumentException](x.reduce(_X)(Product))
+      }
+
 end ReduceSuite
 
 /** The reduce tests on the CPU executor. */

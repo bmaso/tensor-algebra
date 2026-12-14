@@ -72,6 +72,11 @@ abstract class JoinSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean
   test("roll, built from slice and join"):
     result[U8](Shape(_X := 5))(Array(1, 2, 3, 4, 5))(JoinSuite.roll).map(assertEquals(_, List(4, 5, 1, 2, 3)))
 
+
+  test("bool"):
+    val b = Const.fromArray[Bool](Shape(_X := 2))(Array(false, true))
+    result[Bool](Shape(_X := 2))(Array(true, true))(_.join(_Y, b)).map(assertEquals(_, List(true, true, false, true)))
+
 end JoinSuite
 
 object JoinSuite:

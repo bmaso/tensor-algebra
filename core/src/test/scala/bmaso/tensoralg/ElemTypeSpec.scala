@@ -29,7 +29,7 @@ class ElemTypeSpec extends FunSuite:
     assert(ElemType.of(ElemKind.U8) eq ElemType[U8])
 
   test("integer and float kinds"):
-    assertEquals(ElemKind.values.filter(_.isInteger).toList, List(ElemKind.U8, ElemKind.I32, ElemKind.I64))
+    assertEquals(ElemKind.values.filter(_.isInteger).toList, List(ElemKind.U8, ElemKind.I32, ElemKind.I64, ElemKind.Bool))
 
   // --- range checks -----------------------------------------------------------------------
 

@@ -60,6 +60,7 @@ private[pjrt] object Buffer:
     case ElemKind.I64 => PJRT_Buffer_Type_S64
     case ElemKind.F32 => PJRT_Buffer_Type_F32
     case ElemKind.F64 => PJRT_Buffer_Type_F64
+    case ElemKind.Bool => PJRT_Buffer_Type_PRED
 
   /** Starts copying `data` to a new buffer on `device`, returning the buffer and the event that
     * completes when `data` is no longer needed. */

@@ -237,4 +237,8 @@ abstract class DeviceTensorSuite(executor: Resource[IO, Executor[IO]]) extends C
       }.map(all => assertEquals(all, (1 to 200).toList.map(k => List.fill(4)(k))))
     }
 
+
+  test("bool elements survive a round trip"):
+    checkRoundTrip[Bool](Array(true, false, false, true))
+
 end DeviceTensorSuite

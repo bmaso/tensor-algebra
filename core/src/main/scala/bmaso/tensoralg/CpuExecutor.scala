@@ -56,6 +56,8 @@ object CpuExecutor:
         case _: Reduce[?] | _: Cast[?] => None
         // A gather could later be fused with whatever computes its indices.
         case _: Gather[?] => None
+        // Comparisons and selects compute new values, reading their operands through views.
+        case _: Compare[?] | _: Select[?] => None
         // A translate is a *masked* view: elements shifted in from outside read the fill
         // value. It costs no memory, at the price of a mask check for each row read.
         case t: Translate[?] =>
@@ -287,6 +289,10 @@ private final class CpuCompiled[F[_], I, O](
                 treeOf(g.table), g.tableDim, treeOf(g.indices), g.indexKind, memory, dst, g.outOfBounds
               )
             )
+          case c: Compare[?] =>
+            computed(c)(dst => CpuKernels.compare(treeOf(c.a), treeOf(c.b), memory, c.a.elemType, c.op, dst))
+          case s: Select[?] =>
+            computed(s)(dst => CpuKernels.select(treeOf(s.p), treeOf(s.onTrue), treeOf(s.onFalse), memory, dst))
           case _: Translate[?] | _: Slice[?] | _: Broadcast[?] | _: Pivot[?] | _: Join[?] =>
             throw new IllegalStateException(s"$node is always a view or materialized")
 

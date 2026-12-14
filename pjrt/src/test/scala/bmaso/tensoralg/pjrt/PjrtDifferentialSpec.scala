@@ -73,6 +73,22 @@ class PjrtDifferentialSpec extends ScalaCheckSuite with NeedsPlugin:
     castsAgree[I64, U8](longs) && castsAgree[I64, I32](longs) && castsAgree[I64, F32](longs) &&
       castsAgree[I64, F64](longs) && castsAgree[I32, U8](longs.map(_.toInt)) && castsAgree[U8, I64](Gen.choose(0, 255))
 
+  property("comparisons give the same results on both executors, for every comparison"):
+    forAll(Gen.listOfN(8, genF64), Gen.listOfN(8, genF64), Gen.oneOf(Comparison.values.toList)) { (xs, ys, op) =>
+      val s      = Shape(_X := 8)
+      val other  = Const.fromArray[F64](s)(ys.toArray)
+      val values = (i: Index) => xs(i(_X).toInt)
+      val cpu    = resultAsSync[F64, Bool](s)(values)(_.compare(op, other))
+      val pjrt   = resultAsSync[F64, Bool](s, PjrtTesting.executor)(values)(_.compare(op, other))
+      Prop(cpu == pjrt) :| s"$xs ${op.name} $ys: cpu $cpu, pjrt $pjrt"
+    } && forAll(Gen.listOfN(8, Gen.choose(0, 255)), Gen.oneOf(Comparison.values.toList), Gen.choose(0, 255)) { (xs, op, t) =>
+      val s      = Shape(_X := 8)
+      val values = (i: Index) => xs(i(_X).toInt)
+      val cpu    = resultAsSync[U8, Bool](s)(values)(_.compare(op, t))
+      val pjrt   = resultAsSync[U8, Bool](s, PjrtTesting.executor)(values)(_.compare(op, t))
+      Prop(cpu == pjrt) :| s"$xs ${op.name} $t: cpu $cpu, pjrt $pjrt"
+    }
+
   property("gathers with stray indices give the same results on both executors, with both policies"):
     val gen =
       for
