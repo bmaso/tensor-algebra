@@ -108,7 +108,8 @@ object LifeMain extends IOApp:
     Stream.emits(snapshot.toList).through(Pbm.write[IO](o.out)).evalMap(path => IO.println(s"  wrote $path")).compile.drain
 
   private def warmupLine(n: Int, total: FiniteDuration): IO[Unit] =
-    if n == 0 then IO.unit else IO.println(s"warm-up: $n generations, ${millis(total / n.toLong)} per generation")
+    if n == 0 then IO.unit
+    else IO.println(s"warm-up: $n generation${if n == 1 then "" else "s"}, ${millis(total / n.toLong)} per generation")
 
   /** A run's numbers: the compile time, the warm-up's and the timed run's total times, and
     * the timed run's last snapshot. */

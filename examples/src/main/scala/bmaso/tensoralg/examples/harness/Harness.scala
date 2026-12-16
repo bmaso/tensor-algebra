@@ -72,6 +72,9 @@ object Harness:
       if d >= 1000 then String.format(Locale.ROOT, "%,.0f ms", d) else String.format(Locale.ROOT, "%.1f ms", d)
     }
 
+  /** `1 generation`, `20 generations`. */
+  def generations(n: Int): String = if n == 1 then "1 generation" else s"$n generations"
+
   /** A row of `docs/measurements.md`'s table, from a run's `LifeMain --json` fields. */
   def tableRow(run: Run, fields: Map[String, Option[String]]): String =
     def f(k: String) = fields.get(k).flatten
@@ -79,8 +82,8 @@ object Harness:
       executorNames.getOrElse(run.executor, run.executor),
       run.program,
       millis(f("compile_ms")),
-      s"${millis(f("warmup_ms_per_generation"))} (${run.warmup} generations)",
-      s"${millis(f("steady_ms_per_generation"))} (${run.generations} generations)",
+      s"${millis(f("warmup_ms_per_generation"))} (${generations(run.warmup)})",
+      s"${millis(f("steady_ms_per_generation"))} (${generations(run.generations)})",
       f("hash").fold("–")(h => s"`$h`")
     )
     cells.mkString("| ", " | ", " |")

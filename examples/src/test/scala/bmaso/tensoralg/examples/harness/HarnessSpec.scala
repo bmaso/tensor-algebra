@@ -71,6 +71,14 @@ class HarnessSpec extends FunSuite:
       "| CPU executor | classic | – | – (2 generations) | 1,108 ms (20 generations) | – |"
     )
 
+  test("one generation is singular"):
+    assertEquals(Harness.generations(1), "1 generation")
+    assertEquals(Harness.generations(5), "5 generations")
+    assertEquals(
+      Harness.tableRow(Harness.Run("cpu", "loop", 1000, 1, 5), Map("warmup_ms_per_generation" -> Some("167.2"))),
+      "| CPU executor | loop | – | 167.2 ms (1 generation) | – (5 generations) | – |"
+    )
+
   test("the harness's options"):
     assertEquals(Harness.parse(List("--quick", "--name", "linux-cpu", "--out", "/tmp/r")).map(o => (o.quick, o.name, o.out.toString)), Right((true, "linux-cpu", "/tmp/r")))
     assert(Harness.parse(List("--name")).isLeft)
