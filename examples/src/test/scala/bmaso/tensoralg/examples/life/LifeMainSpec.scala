@@ -43,7 +43,7 @@ class LifeMainSpec extends FunSuite:
     assertEquals(fields("warmup_ms_per_generation"), Some("5"))
     assertEquals(fields("steady_ms_per_generation"), Some("2"))
     assertEquals(fields("hash"), Some(LifeMain.hash(cells)))
-    assertEquals(fields.keySet, Set("executor", "program", "width", "height", "generations", "every", "warmup", "seed", "density",
+    assertEquals(fields.keySet, Set("executor", "executor_description", "program", "width", "height", "generations", "every", "warmup", "seed", "density",
       "compile_ms", "warmup_ms_per_generation", "steady_ms_per_generation", "hash"))
 
   test("with no warm-up and no generations, the per-generation times are null"):

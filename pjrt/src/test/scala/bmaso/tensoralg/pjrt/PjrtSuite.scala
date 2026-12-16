@@ -38,7 +38,7 @@ object PjrtSuite:
       case Some(_) =>
         for
           plugin <- Plugin.fromEnvironment[IO]
-          client <- plugin.client[IO]
+          client <- plugin.client[IO](ClientOptions.fromEnvironment)
         yield Some((plugin, client))
 
 end PjrtSuite

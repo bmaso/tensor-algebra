@@ -1,7 +1,13 @@
-# The PJRT CPU plugins, built from the XLA commit in xla-commit.txt and published as assets of
-# a GitHub release of this repository. fetch-plugin.sh downloads the one for this platform and
-# checks it against its checksum here. One line per platform:
+# The PJRT plugins. The CPU plugins are built from the XLA commit in xla-commit.txt and
+# published as assets of a GitHub release of this repository; fetch-plugin.sh downloads the one
+# for this platform and checks it against its checksum here. One line per platform:
 #
 #   <platform>     <release tag>        <asset>                                  <sha256>
+#
+# The CUDA plugins are JAX's, from PyPI (their "release" is the PyPI requirement), built from
+# XLA commit 97b8433 (PJRT C API 0.118). env/nvidia.sh installs them, with NVIDIA's libraries,
+# from cuda13-requirements.txt or cuda12-requirements.txt, whose hashes include these.
 linux-x86_64  pjrt-plugin-24504bf  pjrt_c_api_cpu_plugin-linux-x86_64.so  0b895458d88fbd4effe468d6a12dcfea54a30854971272abf69cd3b5aa8f6738
 darwin-arm64  pjrt-plugin-24504bf  pjrt_c_api_cpu_plugin-darwin-arm64.so  5b09e34acd37a249edb1eb1e8e1d5f51e79dcd6161fc69ff1ad09ac843292f03
+linux-x86_64-cuda13  pypi:jax-cuda13-pjrt==0.12.1  jax_cuda13_pjrt-0.12.1-py3-none-manylinux_2_27_x86_64.whl  d98d4a601453f21d3b385daea4a54b0b5b4ee61007c95b2029f7db0b2a7fbe87
+linux-x86_64-cuda12  pypi:jax-cuda12-pjrt==0.12.1  jax_cuda12_pjrt-0.12.1-py3-none-manylinux_2_27_x86_64.whl  37e8f85c75dff29d5626e4a3a57124e2afdb641f79111fc4e462ecf66bbd1342

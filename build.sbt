@@ -74,6 +74,9 @@ lazy val root = (project in file("."))
       IO.copyDirectory(base / "harness", dir, overwrite = true, preserveLastModified = false, preserveExecutable = true)
       IO.copyFile(base / "pjrt" / "native" / "fetch-plugin.sh", dir / "pjrt" / "fetch-plugin.sh", preserveExecutable = true)
       IO.copyFile(base / "pjrt" / "native" / "plugins.txt", dir / "pjrt" / "plugins.txt")
+      Seq("cuda13-requirements.txt", "cuda12-requirements.txt").foreach { f =>
+        IO.copyFile(base / "pjrt" / "native" / f, dir / "pjrt" / f)
+      }
       val tarball = out / s"$name.tar.gz"
       if (Process(Seq("tar", "czf", tarball.getAbsolutePath, name), out).! != 0) sys.error(s"tar couldn't write $tarball")
       log.info(s"wrote $tarball: ${classpath.size} classpath entries, ${suites.size} suites")

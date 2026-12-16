@@ -27,10 +27,19 @@ object RunSuites:
     val (missing, loaded) = names.partitionMap(n => scala.util.Try(Class.forName(n)).toEither.left.map(_ => n))
     missing.foreach(n => println(s"MISSING suite $n: it couldn't be loaded"))
 
+    // how long each suite took, for the slowest ones
+    val started = scala.collection.mutable.Map.empty[String, Long]
+    val took    = scala.collection.mutable.Map.empty[String, Double]
+
     val junit = new JUnitCore
     junit.addListener(new RunListener {
       override def testSuiteStarted(d: Description): Unit =
-        if d.getTestClass != null then println(s"suite ${d.getClassName}")
+        if d.getTestClass != null then
+          println(s"suite ${d.getClassName}")
+          started(d.getClassName) = System.nanoTime
+      override def testSuiteFinished(d: Description): Unit =
+        if d.getTestClass != null then
+          started.get(d.getClassName).foreach(t => took(d.getClassName) = (System.nanoTime - t) / 1e9)
       override def testFailure(f: Failure): Unit =
         println(s"FAILED ${f.getTestHeader}: ${f.getMessage}")
       override def testAssumptionFailure(f: Failure): Unit =
@@ -41,6 +50,8 @@ object RunSuites:
     val seconds        = (System.nanoTime - t0) / 1e9
 
     val failed = result.getFailureCount + missing.size
+    val slowest = took.toList.sortBy(-_._2).take(10).map((n, t) => s"${n.split('.').last} ${String.format(java.util.Locale.ROOT, "%.1f", t)} s")
+    slowest.headOption.foreach(_ => println(s"slowest suites: ${slowest.mkString(", ")}"))
     val json = FlatJson.render(
       FlatJson.Obj(
         "suites"  -> names.size,
@@ -49,7 +60,8 @@ object RunSuites:
         "passed"  -> (result.getRunCount - result.getFailureCount - result.getAssumptionFailureCount),
         "failed"  -> failed,
         "ignored" -> (result.getIgnoreCount + result.getAssumptionFailureCount),
-        "seconds" -> seconds
+        "seconds" -> seconds,
+        "slowest" -> slowest.mkString(", ")
       )
     )
     Files.writeString(Path.of(args(1)), json + "\n", StandardCharsets.UTF_8)

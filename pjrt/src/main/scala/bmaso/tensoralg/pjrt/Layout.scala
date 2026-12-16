@@ -92,6 +92,8 @@ private[pjrt] object Layout:
   // clients
   val PJRT_Client_Create_Args_SIZE = 88L
   val PJRT_Client_Create_Args_client = 64L
+  val PJRT_Client_Create_Args_create_options = 16L
+  val PJRT_Client_Create_Args_num_options = 24L
   val PJRT_Client_Destroy_Args_SIZE = 24L
   val PJRT_Client_Destroy_Args_client = 16L
   val PJRT_Client_PlatformName_Args_SIZE = 40L
@@ -102,6 +104,21 @@ private[pjrt] object Layout:
   val PJRT_Client_AddressableDevices_Args_client = 16L
   val PJRT_Client_AddressableDevices_Args_addressable_devices = 24L
   val PJRT_Client_AddressableDevices_Args_num_addressable_devices = 32L
+
+  // named values: a client's creation options
+  val PJRT_NamedValue_SIZE = 56L
+  val PJRT_NamedValue_name = 16L
+  val PJRT_NamedValue_name_size = 24L
+  val PJRT_NamedValue_type = 32L
+  val PJRT_NamedValue_string_value = 40L
+  val PJRT_NamedValue_int64_value = 40L
+  val PJRT_NamedValue_float_value = 40L
+  val PJRT_NamedValue_bool_value = 40L
+  val PJRT_NamedValue_value_size = 48L
+  val PJRT_NamedValue_kString = 0
+  val PJRT_NamedValue_kInt64 = 1
+  val PJRT_NamedValue_kFloat = 3
+  val PJRT_NamedValue_kBool = 4
 
   // devices
   val PJRT_Device_GetDescription_Args_SIZE = 32L

@@ -30,6 +30,7 @@ tar xzf tensor-algebra-harness-<commit>.tar.gz
 cd tensor-algebra-harness-<commit>
 env/linux-cpu.sh --out ~/results       # Linux x86-64
 env/macos.sh --out ~/results           # macOS on Apple silicon
+env/nvidia.sh --out ~/results          # Linux x86-64 with an NVIDIA GPU (see below)
 ```
 
 Each `env/` script:
@@ -96,11 +97,43 @@ The run can take a while, and an SSH connection that drops stops it. To keep it 
 whatever happens to the connection, start it with `nohup … > harness.out 2>&1 &` and check on
 `harness.out`, or run it inside `tmux`.
 
+## On an EC2 GPU instance
+
+`env/nvidia.sh` runs the harness with JAX's CUDA PJRT plugin, so the comparison's PJRT runs are
+on the GPU; the CPU executor's runs are still on the host's CPU. It:
+
+1. checks that `nvidia-smi` can reach a GPU, and reads the newest CUDA version its driver
+   supports: 13 or later uses the CUDA 13 plugin and libraries, 12 the CUDA 12 ones;
+2. finds or installs a JDK, as the other scripts do;
+3. installs the plugin and NVIDIA's libraries (cuBLAS, cuDNN, NCCL and the rest, several GB)
+   into a Python environment of its own, once, from `pjrt/cuda13-requirements.txt` or
+   `pjrt/cuda12-requirements.txt`, every file checked against its hash; it needs `python3`
+   with its `venv` module;
+4. points `TENSORALG_PJRT_PLUGIN` at the plugin, `LD_LIBRARY_PATH` at the libraries and `PATH`
+   at CUDA's `ptxas`, sets `TENSORALG_PJRT_CREATE_OPTIONS=preallocate=false` (see
+   `pjrt/native/README.md`), and runs `bin/harness`, named after the GPU, such as `nvidia-l4`.
+
+The GPU measurements use a **g6.xlarge**: an NVIDIA L4 with 24 GB, 4 vCPUs and 16 GB of host
+memory. Use the **Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 24.04)**, which comes
+with a recent NVIDIA driver, and a 60 GB disk, for the CUDA libraries.
+
+GPU instances have a quota of their own, "Running On-Demand G and VT instances", counted in
+vCPUs. It is often 0 on an account that has never run one: ask for at least 4 in Service
+Quotas before the first run.
+
+Between two sessions on the same instance, **stop** it rather than terminating it: a stopped
+instance costs only its disk, and the next session finds the JDK, the plugin and the libraries
+already installed.
+
 ## In CI
 
 The `harness` job in `.github/workflows/ci.yml` builds the bundle on every push and runs
 `env/linux-cpu.sh --quick`, so that a broken bundle, script or results file shows up before
 a GPU or TPU session finds it. Its results are uploaded as the `harness-results` artifact.
+
+CI has no GPU. The same job runs `pjrt/native/check-cuda.sh`, which checks what it can without
+one: that the CUDA lock files pin every package with hashes, and that each CUDA plugin wheel
+downloads with its checksum and holds a plugin exporting `GetPjrtApi`.
 
 ## Adding an environment
 

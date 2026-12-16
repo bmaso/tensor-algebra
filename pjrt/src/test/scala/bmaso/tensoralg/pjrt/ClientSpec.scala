@@ -14,6 +14,6 @@ class ClientSpec extends PjrtSuite:
       assert(client.devices.forall(_.kind.nonEmpty), client.devices.map(_.kind).toString)
 
   pjrtTest("a second client can be created and released alongside the first"): (plugin, client) =>
-    plugin.client[IO].use(other => IO(assertEquals(other.platformName, client.platformName)))
+    plugin.client[IO](ClientOptions.fromEnvironment).use(other => IO(assertEquals(other.platformName, client.platformName)))
 
 end ClientSpec

@@ -13,8 +13,8 @@ private[pjrt] final class Plugin private (private[pjrt] val api: Api):
   /** The PJRT C API version the plugin implements. */
   def version: ApiVersion = api.version
 
-  /** A new client of this plugin. */
-  def client[F[_]: Sync]: Resource[F, Client] = Client.create(api)
+  /** A new client of this plugin, created with `options` (see `ClientOptions`). */
+  def client[F[_]: Sync](options: List[(String, OptionValue)] = Nil): Resource[F, Client] = Client.create(api, options)
 
 end Plugin
 

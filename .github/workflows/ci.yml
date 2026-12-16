@@ -54,6 +54,10 @@ jobs:
         with:
           path: ~/.cache/tensor-algebra/pjrt
           key: pjrt-plugin-${{ hashFiles('pjrt/native/plugins.txt') }}
+      - name: Check the CUDA plugins and their lock files, without a GPU
+        run: |
+          bash -n harness/env/nvidia.sh
+          pjrt/native/check-cuda.sh
       - name: Build the bundle
         run: sbt -v stage
       - name: Run the harness, quick

@@ -33,9 +33,11 @@ import bmaso.tensoralg.*
 object PjrtExecutor:
 
   /** A PJRT executor using the plugin library at `plugin`. Releasing it releases everything
-    * it compiled.
+    * it compiled. The client is created with the options in `TENSORALG_PJRT_CREATE_OPTIONS`,
+    * if it's set, such as `preallocate=false` for the CUDA plugin.
     *
-    * @note raises `IllegalArgumentException` if there is no usable plugin at `plugin`
+    * @note raises `IllegalArgumentException` if there is no usable plugin at `plugin`, or the
+    *   options variable is malformed
     */
   def resource[F[_]: Async](plugin: Path): Resource[F, Executor[F]] =
     Plugin.load[F](plugin).flatMap(build[F])
@@ -51,7 +53,8 @@ object PjrtExecutor:
 
   private def build[F[_]](plugin: Plugin)(using F: Async[F]): Resource[F, Executor[F]] =
     for
-      client <- plugin.client[F]
+      options <- Resource.eval(F.delay(ClientOptions.fromEnvironment))
+      client  <- plugin.client[F](options)
       device <- Resource.eval(F.delay(client.devices.headOption.getOrElse(
         throw new IllegalStateException(s"the PJRT plugin at ${plugin.path} has no devices")
       )))

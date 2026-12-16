@@ -27,7 +27,9 @@ final case class Environment(
     plugin: Option[String],
     pluginSha256: Option[String],
     commit: String,
-    host: String
+    host: String,
+    gpu: Option[String] = None,
+    cudaLibraries: Option[String] = None
 ):
 
   /** The fields as a JSON object. */
@@ -47,7 +49,9 @@ final case class Environment(
       "plugin"        -> plugin,
       "plugin_sha256" -> pluginSha256,
       "commit"        -> commit,
-      "host"          -> host
+      "host"          -> host,
+      "gpu"           -> gpu,
+      "cuda_libraries" -> cudaLibraries
     )
 
   /** One line describing the machine, for `results.md`. */
@@ -55,7 +59,8 @@ final case class Environment(
     val memory = memoryBytes.fold("memory unknown")(b => f"${b / (1024.0 * 1024 * 1024)}%.0f GiB")
     val system = (distribution.getOrElse(s"$os $osVersion") :: kernel.map(k => s"kernel $k").toList ++ glibc.map(g => s"glibc $g").toList).mkString(", ")
     val vector = if features.isEmpty then "" else s"; vector features: ${features.mkString(", ")}"
-    s"**${cpu.getOrElse("unknown CPU")}**, $cores logical cores, $memory; $system; JDK $jdk$vector; commit `$commit`"
+    val device = gpu.fold("")(g => s"; GPU: **$g**${cudaLibraries.fold("")(c => s", $c libraries")}")
+    s"**${cpu.getOrElse("unknown CPU")}**, $cores logical cores, $memory; $system; JDK $jdk$vector$device; commit `$commit`"
 
 end Environment
 
@@ -65,6 +70,14 @@ object Environment:
   /** The vector features recorded, in this order, when the CPU has them. */
   val Features: List[String] =
     List("sse4_2", "avx", "avx2", "fma", "avx512f", "avx512bw", "avx512vl", "avx512_vnni", "avx512_bf16", "amx_tile")
+
+  /** The first GPU in `nvidia-smi --query-gpu=name,memory.total,driver_version
+    * --format=csv,noheader`'s output, such as `NVIDIA L4, 23034 MiB, driver 580.95.05`. */
+  def gpuDescription(nvidiaSmi: String): Option[String] =
+    nvidiaSmi.linesIterator.map(_.trim).find(_.nonEmpty).map(_.split(",").map(_.trim).toList).collect {
+      case name :: memory :: driver :: _ => s"$name, $memory, driver $driver"
+      case name :: _                     => name
+    }
 
   /** The first `model name` in `/proc/cpuinfo`'s text. */
   def cpuModel(cpuinfo: String): Option[String] =
@@ -130,7 +143,9 @@ object Environment:
       plugin = plugin.map(_.toString),
       pluginSha256 = plugin.flatMap(p => Try(sha256(p)).toOption),
       commit = commit,
-      host = command("hostname").getOrElse("unknown")
+      host = command("hostname").getOrElse("unknown"),
+      gpu = command("nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader").flatMap(gpuDescription),
+      cudaLibraries = sys.env.get("TENSORALG_CUDA_LIBRARIES").filter(_.nonEmpty)
     )
 
 end Environment

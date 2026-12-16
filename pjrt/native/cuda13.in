@@ -1,0 +1,16 @@
+# The CUDA 13 PJRT plugin, from JAX's jax-cuda13-pjrt, and the NVIDIA libraries that JAX's
+# jax-cuda13-plugin[with-cuda] 0.12.1 asks for: the input to cuda13-requirements.txt.
+jax-cuda13-pjrt==0.12.1
+nvidia-cublas>=13.0.0.19
+nvidia-cuda-cupti>=13.0.48
+nvidia-cuda-nvcc>=13.0.48
+nvidia-cuda-runtime>=13.0.48
+nvidia-cudnn-cu13>=9.12.0.46,<10.0
+nvidia-cufft>=12.0.0.15
+nvidia-cusolver>=12.0.3.29
+nvidia-cusparse>=12.6.2.49
+nvidia-nccl-cu13>=2.27.7
+nvidia-nvjitlink>=13.0.39
+nvidia-cuda-nvrtc>=13.0.48
+nvidia-nvshmem-cu13>=3.3.20
+nvidia-nvvm

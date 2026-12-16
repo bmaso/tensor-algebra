@@ -71,6 +71,19 @@ class HarnessSpec extends FunSuite:
       "| CPU executor | classic | – | – (2 generations) | 1,108 ms (20 generations) | – |"
     )
 
+  test("a PJRT row names the plugin's platform, from the executor's description"):
+    assertEquals(Harness.executorName("pjrt", Some("PJRT executor (cuda)")), "PJRT (CUDA plugin)")
+    assertEquals(Harness.executorName("pjrt", Some("PJRT executor (cpu)")), "PJRT (CPU plugin)")
+    assertEquals(Harness.executorName("pjrt", None), "PJRT (CPU plugin)")
+    assertEquals(Harness.executorName("cpu", Some("CPU executor")), "CPU executor")
+    assert(
+      Harness.tableRow(Harness.Run("pjrt", "loop", 10, 1, 2), Map("executor_description" -> Some("PJRT executor (cuda)"))).startsWith("| PJRT (CUDA plugin) | loop |")
+    )
+
+  test("the GPU, from nvidia-smi"):
+    assertEquals(Environment.gpuDescription("NVIDIA L4, 23034 MiB, 580.95.05\n"), Some("NVIDIA L4, 23034 MiB, driver 580.95.05"))
+    assertEquals(Environment.gpuDescription(""), None)
+
   test("one generation is singular"):
     assertEquals(Harness.generations(1), "1 generation")
     assertEquals(Harness.generations(5), "5 generations")

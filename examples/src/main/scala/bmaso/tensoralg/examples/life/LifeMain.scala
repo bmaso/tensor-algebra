@@ -113,7 +113,13 @@ object LifeMain extends IOApp:
 
   /** A run's numbers: the compile time, the warm-up's and the timed run's total times, and
     * the timed run's last snapshot. */
-  final case class Stats(compile: FiniteDuration, warmup: FiniteDuration, total: FiniteDuration, last: Option[Snapshot])
+  final case class Stats(
+      compile: FiniteDuration,
+      warmup: FiniteDuration,
+      total: FiniteDuration,
+      last: Option[Snapshot],
+      executor: String = ""
+  )
 
   private def ms(d: FiniteDuration): Double = d.toNanos / 1e6
 
@@ -123,6 +129,7 @@ object LifeMain extends IOApp:
     FlatJson.render(
       FlatJson.Obj(
         "executor"                 -> o.executor,
+        "executor_description"     -> Option(stats.executor).filter(_.nonEmpty),
         "program"                  -> o.program,
         "width"                    -> o.width,
         "height"                   -> o.height,
@@ -161,7 +168,9 @@ object LifeMain extends IOApp:
     for
       _     <- IO.println(s"Life on ${o.width} × ${o.height}: ${o.generations} generations, a snapshot every ${o.every}")
       start <- IO(Grid.random(o.width, o.height, o.seed, o.density))
-      stats <- executor.use(ex => if o.program == "loop" then runLoop(ex, o, start) else runClassic(ex, o, start))
+      stats <- executor.use { ex =>
+        (if o.program == "loop" then runLoop(ex, o, start) else runClassic(ex, o, start)).map(_.copy(executor = ex.toString))
+      }
       _     <- summary(o, stats)
     yield ()
 

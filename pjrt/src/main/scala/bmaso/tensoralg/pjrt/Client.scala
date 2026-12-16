@@ -56,14 +56,17 @@ end Client
 
 private[pjrt] object Client:
 
-  /** A new client of the plugin behind `api`, destroyed when released. */
-  def create[F[_]](api: Api)(using F: Sync[F]): Resource[F, Client] =
+  /** A new client of the plugin behind `api`, created with `options` (see `ClientOptions`),
+    * destroyed when released. */
+  def create[F[_]](api: Api, options: List[(String, OptionValue)] = Nil)(using F: Sync[F]): Resource[F, Client] =
     Resource
-      .make(F.blocking(open(api)))(handle => F.blocking(destroy(api, handle)))
+      .make(F.blocking(open(api, options)))(handle => F.blocking(destroy(api, handle)))
       .evalMap(handle => F.blocking(describe(api, handle)))
 
-  private def open(api: Api): MemorySegment =
+  private def open(api: Api, options: List[(String, OptionValue)]): MemorySegment =
     api.withArgs(PJRT_Client_Create_Args_SIZE): a =>
+      a.ptr(PJRT_Client_Create_Args_create_options, ClientOptions.namedValues(a.arena, options))
+      a.long(PJRT_Client_Create_Args_num_options, options.size.toLong)
       api.invoke("PJRT_Client_Create", api_PJRT_Client_Create, a)
       a.ptr(PJRT_Client_Create_Args_client)
 

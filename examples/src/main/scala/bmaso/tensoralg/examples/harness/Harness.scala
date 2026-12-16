@@ -75,11 +75,18 @@ object Harness:
   /** `1 generation`, `20 generations`. */
   def generations(n: Int): String = if n == 1 then "1 generation" else s"$n generations"
 
+  /** The executor's name in the table: the plugin's platform for PJRT, from the executor's
+    * description such as `PJRT executor (cuda)`. */
+  def executorName(executor: String, description: Option[String]): String =
+    val platform = description.collect { case s"PJRT executor ($p)" => p }
+    if executor == "pjrt" then platform.fold(executorNames("pjrt"))(p => s"PJRT (${p.toUpperCase} plugin)")
+    else executorNames.getOrElse(executor, executor)
+
   /** A row of `docs/measurements.md`'s table, from a run's `LifeMain --json` fields. */
   def tableRow(run: Run, fields: Map[String, Option[String]]): String =
     def f(k: String) = fields.get(k).flatten
     val cells = List(
-      executorNames.getOrElse(run.executor, run.executor),
+      executorName(run.executor, f("executor_description")),
       run.program,
       millis(f("compile_ms")),
       s"${millis(f("warmup_ms_per_generation"))} (${generations(run.warmup)})",
@@ -97,7 +104,8 @@ object Harness:
 
   /** Which of the suites' output lines are shown as well as logged: failures, and the total. */
   def suiteLineShown(line: String): Boolean =
-    line.startsWith("FAILED ") || line.startsWith("MISSING ") || line.matches("""\d+ suites: .*""")
+    line.startsWith("FAILED ") || line.startsWith("MISSING ") || line.startsWith("slowest suites:") ||
+      line.matches("""\d+ suites: .*""")
 
   /** Which of a Life run's output lines are shown as well as logged: its timings, hash and
     * errors, not the program's listing or each generation's time. */
@@ -128,7 +136,7 @@ object Harness:
 
   // A value read back from a flat JSON file, typed again: strings stay strings for the
   // fields that are always strings, such as a hash that happens to be all digits.
-  private val stringFields = Set("executor", "program", "hash")
+  private val stringFields = Set("executor", "executor_description", "program", "hash")
   private def typed(key: String, v: Option[String]): Any = v match
     case None                                   => null
     case Some(x) if stringFields(key)           => x

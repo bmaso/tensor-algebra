@@ -85,3 +85,39 @@ attached to the same release with `gh release upload`.
 
 The Linux plugin is built against Ubuntu 24.04's C library, so it needs glibc 2.39 or newer
 (Ubuntu 24.04 or later).
+
+### The CUDA plugins
+
+The CUDA plugins aren't built here: they are JAX's, published on PyPI as `jax-cuda13-pjrt`
+and `jax-cuda12-pjrt`, built from XLA commit `97b8433` (PJRT C API 0.118). The bindings accept
+any plugin with the same major version that has every function they call; between 0.118 and
+the 0.120 of `pjrt_c_api.h` here, only an enum value at the end of `PJRT_Buffer_Type` and a
+field of a call the bindings don't make were added.
+
+A CUDA plugin needs NVIDIA's libraries beside it. `cuda13-requirements.txt` and
+`cuda12-requirements.txt` pin the plugin and those libraries, the ones JAX's
+`jax-cuda13-plugin[with-cuda]` (or `cuda12`) asks for, each with its hashes; `cuda13.in` and
+`cuda12.in` are what they were generated from. `harness/env/nvidia.sh` installs one of them,
+chosen by the CUDA version the GPU's driver supports, into a Python environment of its own
+with `pip install --require-hashes`, then points `TENSORALG_PJRT_PLUGIN` at the plugin and
+`LD_LIBRARY_PATH` at the libraries (see docs/harness.md).
+
+To move to a newer JAX release: change the version in `cuda13.in` and `cuda12.in`, regenerate
+the lock files as their headers say, update the two `-cuda` lines of `plugins.txt` (the wheel's
+file name and SHA-256, from PyPI), and check the release's PJRT C API version: its XLA commit
+is in JAX's `MODULE.bazel`. `check-cuda.sh`, which CI runs, checks the lock files and that each
+wheel in `plugins.txt` downloads with its checksum and holds a plugin.
+
+### Client options
+
+A plugin can be given options when a client is created, such as the CUDA plugin's
+`preallocate`. They come from `TENSORALG_PJRT_CREATE_OPTIONS`, as comma-separated `name=value`
+pairs, typed by how they look (`true`/`false`, a whole number, a decimal, or a string):
+
+```
+TENSORALG_PJRT_CREATE_OPTIONS=preallocate=false,memory_fraction=0.5
+```
+
+With the variable unset, clients are created with no options, as the CPU plugin expects.
+`env/nvidia.sh` sets `preallocate=false`, so that each client doesn't reserve most of the GPU's
+memory.
