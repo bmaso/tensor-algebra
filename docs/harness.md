@@ -31,6 +31,7 @@ cd tensor-algebra-harness-<commit>
 env/linux-cpu.sh --out ~/results       # Linux x86-64
 env/macos.sh --out ~/results           # macOS on Apple silicon
 env/nvidia.sh --out ~/results          # Linux x86-64 with an NVIDIA GPU (see below)
+env/tpu.sh --out ~/results             # a Google Cloud TPU VM (see below)
 ```
 
 Each `env/` script:
@@ -125,15 +126,75 @@ Between two sessions on the same instance, **stop** it rather than terminating i
 instance costs only its disk, and the next session finds the JDK, the plugin and the libraries
 already installed.
 
+## On a Google Cloud TPU VM
+
+`env/tpu.sh` runs the harness with Google's `libtpu` PJRT plugin, so the comparison's PJRT
+runs are on the TPU; the CPU executor's runs are on the VM's CPU. It:
+
+1. checks for TPU devices (`/dev/vfio/*` on v5e and later, `/dev/accel*` on older TPUs), and
+   reads the TPU type, such as `v5litepod-1`, from the VM's metadata server;
+2. finds or installs a JDK, as the other scripts do;
+3. downloads the `libtpu` wheel pinned in `pjrt/plugins.txt` from PyPI, once, checks it against
+   its SHA-256, and takes the plugin, `libtpu.so`, out of it; `libtpu` needs nothing else;
+4. points `TENSORALG_PJRT_PLUGIN` at the plugin and runs `bin/harness`, named after the TPU,
+   such as `tpu-v5litepod-1`.
+
+The TPU measurements use a single-chip **v5e** TPU VM, `v5litepod-1`, with the v5e TPU VM
+image, `v2-alpha-tpuv5-lite`.
+
+### Setting up Google Cloud, once
+
+1. A Google Cloud account with billing set up, and a project, such as `tensor-algebra`.
+2. In the project, enable the **Cloud TPU API** and the **Compute Engine API** (APIs &
+   Services → Library).
+3. The `gcloud` command-line tool on your own machine (`brew install --cask google-cloud-sdk`
+   on macOS), signed in and set to the project with `gcloud init`.
+4. TPU quota in the zone you'll use: under IAM & Admin → Quotas, "TPU v5 lite pod cores per
+   project per zone" must allow at least 1. Choose a zone that offers v5e, such as
+   `us-west1-c` or `us-central1-a`.
+
+### A session
+
+From your own machine, with the bundle built (`sbt stage`):
+
+```
+ZONE=us-west1-c
+gcloud compute tpus tpu-vm create tensor-algebra-tpu --zone=$ZONE \
+  --accelerator-type=v5litepod-1 --version=v2-alpha-tpuv5-lite
+gcloud compute tpus tpu-vm scp target/harness/tensor-algebra-harness-<commit>.tar.gz tensor-algebra-tpu: --zone=$ZONE
+gcloud compute tpus tpu-vm ssh tensor-algebra-tpu --zone=$ZONE
+```
+
+On the TPU VM, inside `tmux`:
+
+```
+tar xzf tensor-algebra-harness-<commit>.tar.gz
+tensor-algebra-harness-<commit>/env/tpu.sh --quick --out ~/results-quick
+tensor-algebra-harness-<commit>/env/tpu.sh --out ~/results
+```
+
+Back on your own machine, copy the results back, then **delete** the TPU VM; a TPU VM is
+charged for as long as it exists, and isn't stopped and restarted like an EC2 instance:
+
+```
+mkdir -p ~/tensor-algebra-results/tpu
+gcloud compute tpus tpu-vm scp --recurse tensor-algebra-tpu:results ~/tensor-algebra-results/tpu --zone=$ZONE
+gcloud compute tpus tpu-vm delete tensor-algebra-tpu --zone=$ZONE
+```
+
+Creating a TPU VM fails at once if the zone has no capacity for it at the time: try again
+later, or another zone that offers v5e.
+
 ## In CI
 
 The `harness` job in `.github/workflows/ci.yml` builds the bundle on every push and runs
 `env/linux-cpu.sh --quick`, so that a broken bundle, script or results file shows up before
 a GPU or TPU session finds it. Its results are uploaded as the `harness-results` artifact.
 
-CI has no GPU. The same job runs `pjrt/native/check-cuda.sh`, which checks what it can without
-one: that the CUDA lock files pin every package with hashes, and that each CUDA plugin wheel
-downloads with its checksum and holds a plugin exporting `GetPjrtApi`.
+CI has no GPU or TPU. The same job runs `pjrt/native/check-plugin-wheels.sh`, which checks what
+it can without them: that the CUDA lock files pin every package with hashes, and that each
+plugin wheel from PyPI, the CUDA plugins and `libtpu`, downloads with its checksum and holds a
+plugin exporting `GetPjrtApi`.
 
 ## Adding an environment
 

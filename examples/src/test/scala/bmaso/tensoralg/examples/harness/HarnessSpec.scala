@@ -80,6 +80,17 @@ class HarnessSpec extends FunSuite:
       Harness.tableRow(Harness.Run("pjrt", "loop", 10, 1, 2), Map("executor_description" -> Some("PJRT executor (cuda)"))).startsWith("| PJRT (CUDA plugin) | loop |")
     )
 
+  test("a TPU row and the TPU in the machine's line"):
+    assertEquals(Harness.executorName("pjrt", Some("PJRT executor (tpu)")), "PJRT (TPU plugin)")
+    val env = Environment(
+      os = "Linux", osVersion = "6.8", arch = "amd64", kernel = Some("6.8"), distribution = Some("Ubuntu 22.04.5 LTS"),
+      glibc = Some("2.35"), cpu = Some("AMD EPYC 7B13"), cores = 24, memoryBytes = Some(48L << 30), features = List("avx2"),
+      jdk = "Eclipse Adoptium 25.0.5.1", plugin = None, pluginSha256 = None, commit = "abc1234", host = "t1v-n",
+      tpu = Some("v5litepod-1")
+    )
+    assert(env.describe.contains("; TPU: **v5litepod-1**"), env.describe)
+    assert(!env.describe.contains("GPU"), env.describe)
+
   test("the GPU, from nvidia-smi"):
     assertEquals(Environment.gpuDescription("NVIDIA L4, 23034 MiB, 580.95.05\n"), Some("NVIDIA L4, 23034 MiB, driver 580.95.05"))
     assertEquals(Environment.gpuDescription(""), None)

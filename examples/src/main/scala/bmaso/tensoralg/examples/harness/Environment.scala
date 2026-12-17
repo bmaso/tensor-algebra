@@ -29,7 +29,8 @@ final case class Environment(
     commit: String,
     host: String,
     gpu: Option[String] = None,
-    cudaLibraries: Option[String] = None
+    cudaLibraries: Option[String] = None,
+    tpu: Option[String] = None
 ):
 
   /** The fields as a JSON object. */
@@ -51,7 +52,8 @@ final case class Environment(
       "commit"        -> commit,
       "host"          -> host,
       "gpu"           -> gpu,
-      "cuda_libraries" -> cudaLibraries
+      "cuda_libraries" -> cudaLibraries,
+      "tpu"           -> tpu
     )
 
   /** One line describing the machine, for `results.md`. */
@@ -59,7 +61,8 @@ final case class Environment(
     val memory = memoryBytes.fold("memory unknown")(b => f"${b / (1024.0 * 1024 * 1024)}%.0f GiB")
     val system = (distribution.getOrElse(s"$os $osVersion") :: kernel.map(k => s"kernel $k").toList ++ glibc.map(g => s"glibc $g").toList).mkString(", ")
     val vector = if features.isEmpty then "" else s"; vector features: ${features.mkString(", ")}"
-    val device = gpu.fold("")(g => s"; GPU: **$g**${cudaLibraries.fold("")(c => s", $c libraries")}")
+    val device = gpu.fold("")(g => s"; GPU: **$g**${cudaLibraries.fold("")(c => s", $c libraries")}") +
+      tpu.fold("")(t => s"; TPU: **$t**")
     s"**${cpu.getOrElse("unknown CPU")}**, $cores logical cores, $memory; $system; JDK $jdk$vector$device; commit `$commit`"
 
 end Environment
@@ -145,7 +148,8 @@ object Environment:
       commit = commit,
       host = command("hostname").getOrElse("unknown"),
       gpu = command("nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader").flatMap(gpuDescription),
-      cudaLibraries = sys.env.get("TENSORALG_CUDA_LIBRARIES").filter(_.nonEmpty)
+      cudaLibraries = sys.env.get("TENSORALG_CUDA_LIBRARIES").filter(_.nonEmpty),
+      tpu = sys.env.get("TENSORALG_TPU_TYPE").filter(_.nonEmpty)
     )
 
 end Environment

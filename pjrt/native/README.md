@@ -105,8 +105,21 @@ with `pip install --require-hashes`, then points `TENSORALG_PJRT_PLUGIN` at the 
 To move to a newer JAX release: change the version in `cuda13.in` and `cuda12.in`, regenerate
 the lock files as their headers say, update the two `-cuda` lines of `plugins.txt` (the wheel's
 file name and SHA-256, from PyPI), and check the release's PJRT C API version: its XLA commit
-is in JAX's `MODULE.bazel`. `check-cuda.sh`, which CI runs, checks the lock files and that each
+is in JAX's `MODULE.bazel`. `check-plugin-wheels.sh`, which CI runs, checks the lock files and that each
 wheel in `plugins.txt` downloads with its checksum and holds a plugin.
+
+### The TPU plugin
+
+The TPU plugin is Google's `libtpu`, published on PyPI as `libtpu`: the plugin is
+`libtpu/libtpu.so` inside the wheel. Release 0.0.55 implements PJRT C API 0.120, the version of
+`pjrt_c_api.h` here, and needs nothing beyond the C library. `plugins.txt` pins one of its
+wheels (the plugin inside them is the same whatever the Python version in the wheel's name),
+and `harness/env/tpu.sh` downloads it, checks it, and takes the plugin out (see
+docs/harness.md).
+
+To move to a newer release: update the `linux-x86_64-tpu` line of `plugins.txt` with the new
+wheel's file name and SHA-256, from PyPI, and check its PJRT C API version, which the plugin
+reports when it is loaded.
 
 ### Client options
 
