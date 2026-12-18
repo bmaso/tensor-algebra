@@ -4,12 +4,14 @@ A tour of the library's API, in the order you meet it: shapes, element types, ho
 programs, and running them. Every operation is described in the
 [operations reference](operations.md); [Life](life.md) builds a complete program from scratch.
 
-`import bmaso.tensoralg.*` brings in everything below.
+`import bmaso.tensoralg.*` brings in everything below, except the PJRT executor, which is in
+the `pjrt` subproject: `import bmaso.tensoralg.pjrt.PjrtExecutor`.
 
 Contents: [Shapes and indices](#shapes-and-indices) · [Element types](#element-types) ·
 [Host tensors](#host-tensors) · [Programs](#programs) ·
 [Plain values in operations](#plain-values-in-operations) ·
-[Compiling and running](#compiling-and-running) · [Loops](#loops) ·
+[Compiling and running](#compiling-and-running) · [The PJRT executor](#the-pjrt-executor) ·
+[Loops](#loops) ·
 [Differences between platforms](#differences-between-platforms) · [`explain` and memory](#explain-and-memory) ·
 [Chunks and cancellation](#chunks-and-cancellation) · [What's not here yet](#whats-not-here-yet)
 
@@ -165,7 +167,7 @@ gives whether a value isn't zero; casting from it gives 1 or 0.
 ### Arithmetic
 
 Each element type provides `zero`, `one`, `add`, `mul`, `min`, `max` and an `ordering`, with
-the semantics a GPU uses, so that CPU and GPU executors can agree:
+the semantics a GPU uses, so that the CPU executor and the PJRT executor, on any device, agree:
 
 - **Integer arithmetic wraps around.** For `U8`, 200 + 100 = 44 and 16 × 16 = 0; for `I32`,
   `Int.MaxValue + 1` is `Int.MinValue`.
@@ -434,6 +436,84 @@ On the CPU executor, the device's memory is host memory, so device tensors save 
 there. They are for executors whose devices have memory of their own, such as GPUs and TPUs,
 where copying a large tensor to the host and back on every run can cost more than the run.
 
+## The PJRT executor
+
+The PJRT executor runs programs on any hardware that has a PJRT plugin: CPUs, NVIDIA GPUs and
+Google TPUs among them. It translates each program into a StableHLO module, and the plugin's
+compiler, XLA, compiles it for the device; the [operations reference](operations.md) says how
+each operation translates. Its results are the CPU executor's, which its tests check it
+against, with the few exceptions in
+[Differences between platforms](#differences-between-platforms).
+
+### Creating one
+
+A plugin is a shared library; [Platforms](platforms.md) says where each platform's comes from
+and how to fetch it. The executor is a `Resource`, created from the plugin's path or from the
+`TENSORALG_PJRT_PLUGIN` environment variable:
+
+```scala
+import java.nio.file.Path
+import bmaso.tensoralg.pjrt.PjrtExecutor
+
+PjrtExecutor.fromEnvironment[IO]                       // the plugin TENSORALG_PJRT_PLUGIN names
+PjrtExecutor.resource[IO](Path.of("/opt/pjrt/pjrt_c_api_cpu_plugin.so"))
+```
+
+Acquiring it raises an `IllegalStateException` if the variable isn't set, and an
+`IllegalArgumentException` if there is no usable plugin at the path: no file, a different
+major version of the PJRT C API, or a plugin lacking a function the executor calls. The
+executor uses the plugin's first device. Releasing it releases everything it compiled; device
+tensors it made must be released first.
+
+### The same program on either executor
+
+Both executors are an `Executor[F]`, so code given one runs unchanged on the other:
+
+```scala
+val N     = Size("n")
+val cells = Input[U8]("cells", ShapeExpr(_X := N))
+val pairs = Program("pairs")(cells)(c => c.join(_Z, c.translate(Offset(_X := 1))).reduce(_Z)(Sum))
+
+def pairsOn(executor: Resource[IO, Executor[IO]]): IO[List[Int]] =
+  executor.use { ex =>
+    ex.compile(pairs, Sizing(N := 4)).flatMap { compiled =>
+      HostTensor.fromArray[IO, U8](Shape(_X := 4))(Array(1, 2, 3, 4)).use { in =>
+        compiled.run(in).use(out => IO(out.toArray.toList))
+      }
+    }
+  }
+
+pairsOn(CpuExecutor.resource[IO])           // List(1, 3, 5, 7)
+pairsOn(PjrtExecutor.fromEnvironment[IO])   // List(1, 3, 5, 7)
+```
+
+### How it differs from the CPU executor
+
+- **XLA plans the work.** The executor hands XLA the whole program as one module, and XLA
+  decides what to fuse and how to store intermediate results; there are no views. `explain`
+  shows the module, between the sizes and platform, such as
+  `compiled pairs for n = 4, on PJRT (cpu)`, and the device memory a run needs for its inputs,
+  constants and outputs, such as
+  `device memory per run: 4 B for inputs, 0 B for constants, 4 B for outputs; XLA decides how intermediates are stored`.
+- **Compiling costs more:** tens to hundreds of milliseconds on a CPU or GPU, and a second or
+  more on a TPU. Compile a program once and run it many times.
+- **Device tensors are in the device's memory.** On a GPU or TPU, keeping tensors on the
+  device between runs ([above](#keeping-tensors-on-the-device)) and running loops on it
+  ([Loops](#loops)) saves copying them to the host and back.
+
+### Client options
+
+Some plugins take options when the executor's client is created. They come from the
+`TENSORALG_PJRT_CREATE_OPTIONS` environment variable, as comma-separated `name=value` pairs,
+each typed by how it looks: `true` or `false`, a whole number, a decimal, or a string. The
+CUDA plugin, for one, reserves most of the GPU's memory for each client unless told not to:
+
+```
+TENSORALG_PJRT_CREATE_OPTIONS=preallocate=false
+```
+
+With the variable unset, the client gets no options, as the CPU and TPU plugins expect.
+
 ## Loops
 
 A `Loop` repeats a computation on a state, all inside the executor: on the PJRT executor, the
@@ -639,9 +719,11 @@ measurements in [Life](life.md#the-big-run).
 
 - **Operations:** `reverse`; `map` and `explode`, with a scalar-function language;
   `scatter`; custom reductions; multi-dimensional and batched `gather`; wrap-around
-  boundaries for `translate`; reshapes of symbolic shapes; a general `permute`.
-- **Running programs:** a planner (fusing operations, reusing buffers, dividing the work),
-  keeping constants between runs, reusing a loop's state buffers on the device, and GPU
-  executors.
-- **Data:** other element types (`I8`, `I16`, `U16`, `U32`, `F16`, …), host tensors backed by
-  memory-mapped files for data larger than RAM, and copying data to and from a GPU.
+  boundaries for `translate`; reshapes of symbolic shapes; a general `permute`; `if` and
+  `case`.
+- **Loops:** an emit condition, emitting a snapshot when a predicate holds.
+- **Running programs:** a planner for the CPU executor (fusing operations, reusing buffers,
+  dividing the work), keeping constants between runs, reusing a loop's state buffers on the
+  device, several devices at once and sharding a program across them, and Apple GPUs.
+- **Data:** other element types (`I8`, `I16`, `U16`, `U32`, `F16`, `BF16`, …), and host tensors
+  backed by memory-mapped files for data larger than RAM.

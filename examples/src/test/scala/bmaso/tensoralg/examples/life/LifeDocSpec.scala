@@ -108,6 +108,43 @@ abstract class LifeDocSuite(executor: Resource[IO, Executor[IO]], cpu: Boolean =
       )
     }
 
+  test("life.md › Neighbours as a window"):
+    onGlider(_.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)).map { sums =>
+      assertEquals(at(sums, 2, 2), 3)
+      assertEquals(at(sums, 1, 3), 3)
+      assertEquals(at(sums, 0, 2), 2)
+      assertEquals(at(sums, 1, 2), 4)
+    }
+
+  test("life.md › The rule as comparisons"):
+    onGlider(LifeLoop.rule).flatMap { next =>
+      assertEquals(at(next, 2, 2), 1)
+      assertEquals(at(next, 1, 2), 1)
+      assertEquals(at(next, 1, 3), 1)
+      assertEquals(at(next, 0, 2), 0)
+      onGlider(Life.generation).map(assertEquals(next, _))
+    }
+
+  test("life.md › Generations as a loop"):
+    val start = Grid.place(6, 6, (Pattern.Glider, 0, 0))
+    val looped = lifeExecutor.use { executor =>
+      executor.compileLoop(LifeLoop.loop, Sizing(Life.Width := 6, Life.Height := 6)).flatMap { compiled =>
+        HostTensor.fromBytes[IO](Shape(_X := 6, _Y := 6))(start).use { grid =>
+          compiled
+            .stream(grid, every = 4, maxIterations = Some(4))
+            .map(snapshot => (snapshot.iteration, snapshot.state.toBytes.toList))
+            .compile
+            .toList
+        }
+      }
+    }
+    for
+      loop    <- looped
+      classic <- snapshots(6, 6, start, every = 4).take(2).compile.toList
+    yield
+      assertEquals(loop.map(_._1), List(0L, 4L))
+      assertEquals(loop.map(_._2), classic.map(_.cells.toList))
+
 end LifeDocSuite
 
 /** On the CPU executor. */

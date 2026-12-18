@@ -3,7 +3,8 @@
 The harness runs the whole test suite and the Life comparison on a machine, with nothing but
 a JDK there, and writes a results file. It is how the measurements in
 [Measurements](measurements.md) are taken on machines other than the one the code is written
-on: Linux on EC2, and later GPU and TPU instances.
+on: Linux on EC2, an NVIDIA GPU and a TPU on Google Cloud. What each platform's plugin needs,
+outside the harness, is in [Platforms](platforms.md).
 
 ## The bundle
 
@@ -16,7 +17,8 @@ tensor-algebra-harness-<commit>/
   commit.txt    the commit it was built from, with "-dirty" if the working tree had changes
   bin/harness   runs the suites and the comparison
   env/          one script per kind of machine, which sets it up and runs bin/harness
-  pjrt/         fetch-plugin.sh and plugins.txt, to fetch and check the PJRT plugin
+  pjrt/         fetch-plugin.sh, plugins.txt and the CUDA lock files, to fetch and check the
+                PJRT plugins
 ```
 
 Build it from a clean commit, so that the results name the code they measured.
@@ -98,33 +100,78 @@ The run can take a while, and an SSH connection that drops stops it. To keep it 
 whatever happens to the connection, start it with `nohup … > harness.out 2>&1 &` and check on
 `harness.out`, or run it inside `tmux`.
 
-## On an EC2 GPU instance
+## On a GPU machine
 
 `env/nvidia.sh` runs the harness with JAX's CUDA PJRT plugin, so the comparison's PJRT runs are
 on the GPU; the CPU executor's runs are still on the host's CPU. It:
 
 1. checks that `nvidia-smi` can reach a GPU, and reads the newest CUDA version its driver
-   supports: 13 or later uses the CUDA 13 plugin and libraries, 12 the CUDA 12 ones;
+   supports, from "CUDA Version" or, on newer drivers, "CUDA UMD Version": 13 or later uses
+   the CUDA 13 plugin and libraries, 12 the CUDA 12 ones;
 2. finds or installs a JDK, as the other scripts do;
 3. installs the plugin and NVIDIA's libraries (cuBLAS, cuDNN, NCCL and the rest, several GB)
    into a Python environment of its own, once, from `pjrt/cuda13-requirements.txt` or
    `pjrt/cuda12-requirements.txt`, every file checked against its hash; it needs `python3`
    with its `venv` module;
 4. points `TENSORALG_PJRT_PLUGIN` at the plugin, `LD_LIBRARY_PATH` at the libraries and `PATH`
-   at CUDA's `ptxas`, sets `TENSORALG_PJRT_CREATE_OPTIONS=preallocate=false` (see
-   `pjrt/native/README.md`), and runs `bin/harness`, named after the GPU, such as `nvidia-l4`.
+   at CUDA's `ptxas`, sets `TENSORALG_PJRT_CREATE_OPTIONS=preallocate=false`, and runs
+   `bin/harness`, named after the GPU, such as `nvidia-l4`.
 
-The GPU measurements use a **g6.xlarge**: an NVIDIA L4 with 24 GB, 4 vCPUs and 16 GB of host
-memory. Use the **Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 24.04)**, which comes
-with a recent NVIDIA driver, and a 60 GB disk, for the CUDA libraries.
+[Platforms](platforms.md#nvidia-gpus-on-linux) describes the same steps by hand.
 
-GPU instances have a quota of their own, "Running On-Demand G and VT instances", counted in
-vCPUs. It is often 0 on an account that has never run one: ask for at least 4 in Service
-Quotas before the first run.
+The GPU measurements use a Google Cloud **`g2-standard-4`**: an NVIDIA L4 with 24 GB, 4 vCPUs
+and 16 GB of host memory, with Google's Deep Learning VM image, which comes with the driver.
+A full run takes about 15 minutes, most of it the CPU executor's runs. GPUs need quota first,
+which a new account usually doesn't have (see [Platforms](platforms.md#troubleshooting)): on
+Google Cloud, `GPUS_ALL_REGIONS` and the region's `NVIDIA_L4_GPUS`, at least 1 each.
 
-Between two sessions on the same instance, **stop** it rather than terminating it: a stopped
-instance costs only its disk, and the next session finds the JDK, the plugin and the libraries
-already installed.
+### A Google Cloud session
+
+From your own machine, with the bundle built (`sbt stage`) and `gcloud` set up as for a TPU
+([below](#setting-up-google-cloud-once)):
+
+```
+ZONE=us-central1-a
+gcloud compute instances create tensoralg-gpu --zone=$ZONE \
+  --machine-type=g2-standard-4 --maintenance-policy=TERMINATE \
+  --image-family=common-cu129-ubuntu-2404-nvidia-580 \
+  --image-project=deeplearning-platform-release \
+  --boot-disk-size=100GB --metadata=install-nvidia-driver=True
+gcloud compute scp target/harness/tensor-algebra-harness-<commit>.tar.gz tensoralg-gpu:~ --zone=$ZONE
+gcloud compute ssh tensoralg-gpu --zone=$ZONE
+```
+
+L4s are often all taken in a zone (`ZONE_RESOURCE_POOL_EXHAUSTED`): try each zone that has
+them, which `gcloud compute accelerator-types list --filter="name=nvidia-l4"` lists, in
+regions where you have quota. The measurements' VM came from `asia-east1-b`.
+
+On the VM, inside `tmux`:
+
+```
+nvidia-smi                       # the L4, once the driver has finished installing
+sudo apt update && sudo apt install -y python3-venv
+tar xzf tensor-algebra-harness-<commit>.tar.gz
+tensor-algebra-harness-<commit>/env/nvidia.sh --quick --out ~/results-quick
+tensor-algebra-harness-<commit>/env/nvidia.sh --out ~/results
+```
+
+Back on your own machine, copy the results back and delete the VM, which is charged for as
+long as it runs:
+
+```
+gcloud compute scp --recurse tensoralg-gpu:~/results ~/tensor-algebra-results/gpu --zone=$ZONE
+gcloud compute instances delete tensoralg-gpu --zone=$ZONE
+```
+
+### On EC2
+
+A **`g6.xlarge`** (one L4, 4 vCPUs, 16 GB) with the **Deep Learning Base OSS Nvidia Driver
+GPU AMI (Ubuntu 24.04)** and a 60 GB disk, run as in [On EC2](#on-ec2) with `env/nvidia.sh`;
+not yet tried, since the account's GPU quota wasn't granted.
+Its quota, "Running On-Demand G and VT instances", is counted in vCPUs: ask for at least 4.
+Between two sessions, **stop** the instance rather than terminating it: a stopped instance
+costs only its disk, and the next session finds the JDK, the plugin and the libraries already
+installed.
 
 ## On a Google Cloud TPU VM
 
@@ -135,7 +182,8 @@ runs are on the TPU; the CPU executor's runs are on the VM's CPU. It:
    reads the TPU type, such as `v5litepod-1`, from the VM's metadata server;
 2. finds or installs a JDK, as the other scripts do;
 3. downloads the `libtpu` wheel pinned in `pjrt/plugins.txt` from PyPI, once, checks it against
-   its SHA-256, and takes the plugin, `libtpu.so`, out of it; `libtpu` needs nothing else;
+   its SHA-256, and takes the plugin, `libtpu.so`, out of it; `libtpu` needs nothing else (see
+   [Platforms](platforms.md#google-cloud-tpus));
 4. points `TENSORALG_PJRT_PLUGIN` at the plugin and runs `bin/harness`, named after the TPU,
    such as `tpu-v5litepod-1`.
 

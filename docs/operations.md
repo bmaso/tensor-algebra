@@ -11,12 +11,21 @@ program is compiled, and raise a `CompileException` with the same kind of messag
 There are two kinds of operation:
 
 - **Primitives** are the nodes of a program: `translate`, `slice`, `broadcast`, `reshape`,
-  `pivot`, `join`, `reduce`, `reduceWindow`, `cast`, `gather`, `compare` and `select`. Each is described below in the same way:
-  what it computes, its shape rules, its errors, how the CPU executor stores it, and an
-  example with its result.
+  `pivot`, `join`, `reduce`, `reduceWindow`, `cast`, `gather`, `compare` and `select`. Each is
+  described below in the same way: what it computes, its shape rules, its errors, how the CPU
+  executor stores it, what the PJRT executor translates it into, and an example with its
+  result.
 - **Derived operations**, `matmul` and `crossCorrelate`, are library functions built from the
   primitives. They add no kind of node: a program's `show` and an executor's `explain` print
   their expansion.
+
+**On PJRT** says which StableHLO operations the PJRT executor writes for each primitive, and
+how it keeps this page's semantics where StableHLO's own operation doesn't promise them. A
+tensor becomes a StableHLO tensor with one axis per dimension of its support, the highest
+dimension first, so that `_X` varies fastest, as in layout order; dimensions of size 1 have
+no axis. A whole program becomes one module, which XLA compiles: it fuses what it can, so the
+operations below are a starting point, not what runs. `explain` on a compiled program prints
+its module.
 
 In the examples, a vector is written as a list of its elements, and a matrix as rows (along
 `_Y`) of columns (along `_X`): the matrix `[[1, 2, 3], [4, 5, 6]]` is 3 along `_X` and 2
@@ -52,6 +61,10 @@ everything out.
 **On the CPU:** a *masked view* of its input, costing no memory. An offset at least as large
 as the size leaves nothing of the input: `explain` reports `fill only, no memory`.
 
+**On PJRT:** `pad`, with the offset as low padding and its negation as high padding, padding
+with `fill`; negative padding cuts elements off. An offset that leaves nothing of the input is
+a `broadcast_in_dim` of `fill`.
+
 **Example:**
 
 ```scala
@@ -84,6 +97,9 @@ of known size and when the program is compiled for dimensions whose size is a si
 
 **On the CPU:** a view, costing no memory. A slice of a translate that stays inside the
 original input is a plain view of the input, with no mask.
+
+**On PJRT:** `slice`, with unit strides, then a `reshape` if the slice's support is smaller
+than its input's.
 
 **Example:**
 
@@ -119,6 +135,9 @@ multiple of the input's size along that dimension: from size 1 to any size, or f
 **On the CPU:** a view, costing no memory: from size 1, a stride of 0; with repeats, a *tiled
 view* whose coordinates wrap around.
 
+**On PJRT:** `broadcast_in_dim`. Repeats of a size larger than 1 split each repeated axis in
+two, the repeat count outside the original size, and a `reshape` merges them again.
+
 **Example:**
 
 ```scala
@@ -151,6 +170,9 @@ different shape.
 isn't one contiguous run in layout order (a pivot, a join, a translate, a repeat) is copied
 first: `explain` reports `copy of %1 (not contiguous)`.
 
+**On PJRT:** `reshape`: StableHLO's reshape reads and writes elements in the same row-major
+order as layout order.
+
 **Example:**
 
 ```scala
@@ -175,6 +197,8 @@ included.
 **Errors:** none.
 
 **On the CPU:** a view with two strides exchanged, costing no memory.
+
+**On PJRT:** `transpose`, with the permutation that exchanges the two dimensions' axes.
 
 **Example:**
 
@@ -209,6 +233,9 @@ result is this tensor itself.
   `join along _Y needs every part to have the same size along _X, but part 1 has h = 3 and part 2 has w = 4`.
 
 **On the CPU:** a view of its parts, wherever they are, costing no memory.
+
+**On PJRT:** `concatenate` along the join dimension's axis, after a `reshape` of any part that
+lacks an axis the result has.
 
 **Example:**
 
@@ -261,6 +288,15 @@ nothing, and `x.reduce()(Sum)` is `x` itself.
 **On the CPU:** a new tensor. Its input is read through views, so a reduce of a join of
 translations reads the original grid.
 
+**On PJRT:** `reduce` over the reduced dimensions' axes, starting from the reduction's
+identity, combining with `add`, `multiply`, `maximum` or `minimum`, or for `Bool` with `or`
+(`Max`) and `and` (`Min`). For floating point, `Max` and `Min` are written out with
+comparisons and `select`s, because StableHLO's `maximum` and `minimum` don't promise this
+page's rules: a NaN wins, found by comparing each value with itself; and a tie between 0.0
+and −0.0 is decided by the sign bit, read through a `bitcast_convert` to the integer of the
+same width. XLA combines a sum's elements in its own order, so floating-point sums and
+products can differ from the CPU executor's in their last bits.
+
 **Example:**
 
 ```scala
@@ -280,8 +316,8 @@ and are rejected when the node is built:
 `` `reduce` with Sum isn't defined for bool: use Max for any, Min for all, or cast to an integer type to count ``.
 
 The reductions are a closed set. Custom reductions need a combining function that every
-executor can translate, including a GPU's; that comes with the scalar-function language,
-after phase 1.
+executor can translate, including the PJRT executor's; that comes with the scalar-function
+language, in a later phase.
 
 ### `reduceWindow`
 
@@ -324,6 +360,13 @@ input itself.
 **On the CPU:** a new tensor. The window is the input's translation by each window offset,
 joined along a dimension the input doesn't use and reduced along it: the translations and the
 join are views of the input, costing no memory, and `explain` says how many.
+
+**On PJRT:** for a window of up to 32 elements, one `pad` of the input per window position,
+shifted by that position's offset and padded with `fill`, stacked with `concatenate` and
+combined with a `reduce` over the stack, as the `reduce` above: XLA fuses this into one loop,
+where it compiles `reduce_window` much more slowly for a CPU. A larger window is one
+`reduce_window`, padded with `fill` by a `pad` first when `fill` isn't the reduction's
+identity.
 
 **Example:**
 
@@ -375,6 +418,11 @@ conversions.
 
 **On the CPU:** a new tensor, read from its input through views.
 
+**On PJRT:** `convert`, for integer to integer, integer to floating point and floating point
+to floating point. Floating point to integer needs more, because `convert` leaves values out
+of range undefined: after the `convert`, `compare`s and `select`s give the integer type's
+largest value for values above its range, its smallest for values below it, and 0 for NaN. A cast to `Bool` is a `compare` with zero.
+
 **Example:**
 
 ```scala
@@ -415,6 +463,11 @@ IndexType[F32]`); cast them first.
 - a fill value that isn't valid for the table's element type: `300 is not a valid u8`.
 
 **On the CPU:** a new tensor. The table and the indices are read through views.
+
+**On PJRT:** `gather` from the table, reshaped to one axis, with the indices converted to
+`I64` and clamped into range with `clamp`, so the `gather` never reads outside the table.
+With a fill value, `compare`s find the indices that were out of range, and a `select` puts
+the fill value there.
 
 **Example:** the table holds the squares of 0 to 4, so entry `k` is `k²`.
 
@@ -462,6 +515,10 @@ equals 0.0. `Bool` orders `false` before `true`.
 **On the CPU:** a new tensor of bytes, 0 or 1, reading its operands through views; a plain
 value is a broadcast constant, costing no memory.
 
+**On PJRT:** `compare`, with the comparison type (`FLOAT`, `SIGNED` or `UNSIGNED`) written
+out from the element type, so that `U8` and `Bool` compare as unsigned and NaN compares as
+IEEE 754 says.
+
 **Example:**
 
 ```scala
@@ -496,6 +553,8 @@ a plain value that isn't valid for the element type.
 
 **On the CPU:** a new tensor, reading the condition and both branches through views.
 
+**On PJRT:** `select`, with the same three operands.
+
 **Example:**
 
 ```scala
@@ -506,8 +565,9 @@ a plain value that isn't valid for the element type.
 
 ## Derived operations
 
-A derived operation builds several nodes. Where its expansion needs extra dimensions, it
-uses *scratch dimensions*: the lowest dimensions that none of its operands use (`_Z` and
+A derived operation builds several nodes, and the PJRT executor translates those nodes as
+above: there is no `dot_general` or `convolution` in its modules. Where its expansion needs
+extra dimensions, it uses *scratch dimensions*: the lowest dimensions that none of its operands use (`_Z` and
 `_W` for operands along `_X` and `_Y`).
 
 ### `matmul`

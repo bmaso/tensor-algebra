@@ -34,6 +34,8 @@ jobs:
         run: sbt -v test
       - name: Documentation
         run: sbt -v doc
+      - name: Documentation links
+        run: python3 docs/check-links.py
 
   harness:
     # builds the harness bundle and runs it in quick mode, as on an EC2 instance (docs/harness.md)

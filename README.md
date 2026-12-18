@@ -5,9 +5,23 @@ them on different hardware. A program is an inspectable graph of a few primitive
 written once for any problem size; an executor binds the sizes, plans the work and runs it,
 inside cats-effect.
 
-**Status:** phase 1 is complete: the program model, nine primitive operations, two derived
-ones, a single-threaded CPU executor that every other executor will be checked against, and
-Conway's Game of Life as a worked example. A GPU executor comes next.
+**Status:** phase 2 is complete. There are two executors: a single-threaded CPU executor,
+the reference every other result is checked against, and a PJRT executor, which translates
+programs to StableHLO and runs them through XLA on CPUs, NVIDIA GPUs and Google TPUs. Twelve
+primitive operations, loops that keep their state on the device, and Conway's Game of Life,
+written two ways, as a worked example.
+
+| Platform | PJRT plugin | Tested | Life, loop version, 10,000 × 10,000 |
+|---|---|---|---|
+| macOS on Apple silicon | XLA's CPU plugin | every slice, by hand | 13.6 ms per generation (M3 Max) |
+| Linux on x86-64 | XLA's CPU plugin | every push, in CI | 7.5 ms (EC2 c7i, Intel) |
+| NVIDIA GPUs on Linux | JAX's CUDA plugin | by hand | 3.5 ms (L4) |
+| Google Cloud TPUs | Google's `libtpu` | by hand | 1.8 ms (TPU v5e) |
+
+Every platform passes the whole test suite and computes the same results, with the few
+exceptions in [Differences between platforms](docs/guide.md#differences-between-platforms).
+[Platforms](docs/platforms.md) says how to set each one up, and
+[Measurements](docs/measurements.md) has the numbers.
 
 ## Quick start
 
@@ -47,6 +61,32 @@ compiled pairs for n = 4, on cpu
 The translate and the join are *views*: they describe where their elements are in the input
 instead of copying it. Only the sum is computed into a new tensor.
 
+### On the PJRT executor
+
+The same program runs unchanged on the PJRT executor, given a plugin. From a checkout,
+`pjrt/native/fetch-plugin.sh` downloads and checks the CPU plugin for macOS on Apple silicon
+or Linux on x86-64, and prints its path:
+
+```
+export TENSORALG_PJRT_PLUGIN="$(pjrt/native/fetch-plugin.sh)"
+```
+
+```scala
+import bmaso.tensoralg.pjrt.PjrtExecutor
+
+PjrtExecutor.fromEnvironment[IO].use { executor =>
+  executor.compile(pairs, Sizing(N := 4)).flatMap { compiled =>
+    HostTensor.fromArray[IO, U8](Shape(_X := 4))(Array(1, 2, 3, 4)).use { in =>
+      compiled.run(in).use(out => IO.println(out.toArray.toList))   // List(1, 3, 5, 7)
+    }
+  }
+}
+```
+
+Here `explain` shows the StableHLO module the program became; XLA compiles it, fusing what it
+can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more, and
+[Platforms](docs/platforms.md) covers the GPU and TPU plugins.
+
 ## Core ideas
 
 - **Every dimension, with defaults.** A tensor has a size in every dimension (`_X`, `_Y`,
@@ -56,32 +96,40 @@ instead of copying it. Only the sum is computed into a new tensor.
   gaps. Because unmentioned sizes are 1, a reduced dimension simply drops out of the support,
   and lines up with the original for a later `broadcast`.
   [Shapes and indices](docs/guide.md#shapes-and-indices)
-- **Typed elements.** `U8`, `I32`, `I64`, `F32` and `F64`, with the arithmetic a GPU uses:
-  integers wrap around, floating point is IEEE 754. [Element types](docs/guide.md#element-types)
+- **Typed elements.** `U8`, `I32`, `I64`, `F32`, `F64` and `Bool`, with the arithmetic a GPU
+  uses: integers wrap around, floating point is IEEE 754.
+  [Element types](docs/guide.md#element-types)
 - **Programs are data.** Operations build nodes of a graph (`translate`, `slice`, `broadcast`,
-  `reshape`, `pivot`, `join`, `reduce`, `cast`, `gather`, and the derived `matmul` and
-  `crossCorrelate`), checked as they are written. Building a program computes nothing.
-  [Programs](docs/guide.md#programs) · [Operations](docs/operations.md)
+  `reshape`, `pivot`, `join`, `reduce`, `reduceWindow`, `cast`, `gather`, `compare` and
+  `select`, and the derived `matmul` and `crossCorrelate`), checked as they are written.
+  Building a program computes nothing. [Programs](docs/guide.md#programs) ·
+  [Operations](docs/operations.md)
 - **Sizes come in at compile time.** A program is written against size variables; `compile`
   binds them, checks the sizes, and plans the work. `run` only follows the plan, so a program
   compiled once can run many times. [Compiling and running](docs/guide.md#compiling-and-running)
-- **Views cost nothing.** On the CPU, every operation that only rearranges elements is a view
-  of other tensors, and `explain` says which nodes take memory.
+- **Views cost nothing.** On the CPU executor, every operation that only rearranges elements is
+  a view of other tensors, and `explain` says which nodes take memory.
   [`explain` and memory](docs/guide.md#explain-and-memory)
-- **Effects at the edges.** Host tensors and executors are cats-effect `Resource`s; runs are
-  effects that can be cancelled, and Life's generations are an fs2 stream.
+- **Tensors stay on the device.** Device tensors pass from one run to the next without
+  copies to the host, and a loop runs its iterations on the device, copying back only the
+  snapshots you ask for, as an fs2 stream. [Loops](docs/guide.md#loops)
+- **Effects at the edges.** Host tensors, device tensors and executors are cats-effect
+  `Resource`s, and runs are effects that can be cancelled.
 
 ## Documentation
 
-- [Guide](docs/guide.md): a tour of the API, from shapes to running programs.
-- [Operations reference](docs/operations.md): every operation, with its rules, errors and an
-  example.
-- [Life, step by step](docs/life.md): Conway's Game of Life built from scratch, and its
-  performance on a 10,000 × 10,000 grid.
+- [Guide](docs/guide.md): a tour of the API, from shapes to running programs and loops, on
+  either executor.
+- [Operations reference](docs/operations.md): every operation, with its rules, errors, an
+  example, and what the PJRT executor translates it into.
+- [Life, step by step](docs/life.md): Conway's Game of Life built from scratch, both ways,
+  and its performance on a 10,000 × 10,000 grid.
+- [Platforms](docs/platforms.md): the PJRT plugin for each platform, where it comes from and
+  what it needs.
 - [Measurements](docs/measurements.md): Life's timings on each executor and machine, and
   [the harness](docs/harness.md) that takes them on a new machine.
-- [Phase 1 roadmap](docs/roadmap-phase-1.md): how the library was built, slice by slice, and
-  the decisions made along the way.
+- Roadmaps for [phase 1](docs/roadmap-phase-1.md) and [phase 2](docs/roadmap-phase-2.md):
+  how the library was built, slice by slice, and the decisions made along the way.
 - Scaladoc: `sbt doc`.
 
 ## Building
@@ -92,27 +140,43 @@ Requirements:
   The build stops with a clear message on an older JDK. CI runs on JDK 25.
 - **sbt 2.x.** The exact version is pinned in `project/build.properties`.
 
-The build has two subprojects: `core`, the library, and `examples`, programs built on its
-public API.
+The build has three subprojects: `core`, the library and its CPU executor; `pjrt`, the PJRT
+executor and its bindings to the PJRT C API; and `examples`, programs built on their public
+APIs, Life among them.
 
 ```
-sbt compile     # compile both
-sbt test        # run all tests
+sbt compile     # compile all three
+sbt test        # run all tests; the PJRT suites are skipped without a plugin
 sbt core/test   # run the library's tests alone
 sbt doc         # generate Scaladoc
+sbt stage       # build the harness bundle (docs/harness.md)
 ```
+
+To run the PJRT suites too, point them at a plugin:
+
+```
+TENSORALG_PJRT_PLUGIN="$(pjrt/native/fetch-plugin.sh)" sbt test
+```
+
+With `TENSORALG_REQUIRE_PLUGIN=1` set, as in CI, a missing plugin fails them rather than
+skipping them. Building a plugin from XLA's sources, and the details of the bindings, are in
+[`pjrt/native/README.md`](pjrt/native/README.md).
 
 ## Direction
 
-Where the project is going, beyond phase 1:
+Where the project could go after phase 2:
 
-- **More executors.** A GPU executor, checked against the CPU executor's results.
-- **A planner**, inside each executor's `compile`: fusing operations, reusing buffers,
-  choosing loop orders and tiles, and dividing the work between cores or a GPU's threads.
 - **More operations:** `reverse`; `map` and `explode`, with a small scalar-function language
-  that every executor can translate (which also brings custom reductions); `scatter`.
-- **Larger data**, with tiling within a device, and data that doesn't fit on the device
-  streamed from host memory or memory-mapped files.
+  that every executor can translate, which also brings custom reductions; `scatter`; `if`
+  and `case`; and composites that lower to native operations, such as `matmul` to
+  `dot_general`.
+- **More of the hardware:** several devices at once, and sharding a program across them;
+  more element types, such as `BF16` and `I8`, which GPUs and TPUs are built around.
+- **A planner for the CPU executor:** fusing operations, reusing buffers, choosing loop
+  orders and tiles, and dividing the work between cores. On the PJRT executor, XLA already
+  does this.
+- **Larger data**, streamed from host memory or memory-mapped files when it doesn't fit on
+  the device.
 - **Validation through cellular automata**, such as elementary automata, totalistic rules and
   Life, whose results can be checked exactly.
 

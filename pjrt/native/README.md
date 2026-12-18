@@ -1,5 +1,8 @@
 # PJRT C API header and layouts
 
+This page is for working on the bindings and the plugins themselves. To use the PJRT
+executor on a platform, see [Platforms](../../docs/platforms.md).
+
 - `pjrt_c_api.h`: the PJRT C API header (Apache License 2.0, from OpenXLA), PJRT C API 0.120.
 - `xla-commit.txt`: the XLA commit the header, and the macOS plugin, come from.
 - `gen_layout.c`: prints the struct sizes, field offsets and enum values the bindings use, as
@@ -100,7 +103,7 @@ A CUDA plugin needs NVIDIA's libraries beside it. `cuda13-requirements.txt` and
 `cuda12.in` are what they were generated from. `harness/env/nvidia.sh` installs one of them,
 chosen by the CUDA version the GPU's driver supports, into a Python environment of its own
 with `pip install --require-hashes`, then points `TENSORALG_PJRT_PLUGIN` at the plugin and
-`LD_LIBRARY_PATH` at the libraries (see docs/harness.md).
+`LD_LIBRARY_PATH` at the libraries (see [Platforms](../../docs/platforms.md#nvidia-gpus-on-linux)).
 
 To move to a newer JAX release: change the version in `cuda13.in` and `cuda12.in`, regenerate
 the lock files as their headers say, update the two `-cuda` lines of `plugins.txt` (the wheel's
@@ -115,7 +118,7 @@ The TPU plugin is Google's `libtpu`, published on PyPI as `libtpu`: the plugin i
 `pjrt_c_api.h` here, and needs nothing beyond the C library. `plugins.txt` pins one of its
 wheels (the plugin inside them is the same whatever the Python version in the wheel's name),
 and `harness/env/tpu.sh` downloads it, checks it, and takes the plugin out (see
-docs/harness.md).
+[Platforms](../../docs/platforms.md#google-cloud-tpus)).
 
 To move to a newer release: update the `linux-x86_64-tpu` line of `plugins.txt` with the new
 wheel's file name and SHA-256, from PyPI, and check its PJRT C API version, which the plugin

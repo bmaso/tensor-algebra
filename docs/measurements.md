@@ -16,6 +16,32 @@ final-grid hash, and every machine ends with the same hashes as every other.
 The macOS runs were taken by hand with `LifeMain`; the Linux, TPU and GPU runs with the
 [harness](harness.md), which runs the same four commands after the whole test suite.
 
+## Summary
+
+The loop version's steady time per generation, on the PJRT executor, on each machine:
+
+| Machine | PJRT plugin | Loop, per generation | Classic, per generation |
+|---|---|---|---|
+| Google Cloud TPU v5e | `libtpu` | **1.8 ms** | 18.0 ms |
+| NVIDIA L4 GPU, Google Cloud | JAX's CUDA plugin | 3.5 ms | 58.8 ms |
+| EC2 c7i.4xlarge, Intel | XLA's CPU plugin | 7.5 ms | 152.8 ms |
+| EC2 c7a.4xlarge, AMD | XLA's CPU plugin | 10.3 ms | 194.6 ms |
+| Apple M3 Max, macOS | XLA's CPU plugin | 13.6 ms | 24.5 ms |
+
+- **The results are the same everywhere:** every machine, on both executors and both
+  versions, ends with the same grids, and the whole test suite passes on each.
+- **On the PJRT executor, the loop version is the faster on every machine,** and by most
+  where the device has memory of its own: on the GPU and the TPU it keeps the grid there, where the classic
+  version copies it from the host and back every generation, and is 10 to 17 times faster
+  for it.
+- **Compiling is what a TPU costs:** seconds per program, against milliseconds on a CPU or
+  GPU. It is paid once per program and size.
+- **Life is byte arithmetic,** not the matrix arithmetic GPUs and TPUs are built for: these
+  numbers compare the platforms on this program, not in general.
+
+The CPU executor, on one thread, takes 1.1 to 4.0 seconds per generation for either version,
+depending on the machine's single core.
+
 ## macOS, Apple M3 Max
 
 Recorded 2026-12-14. JDK 27.0.1 (Oracle). The PJRT plugin is XLA's CPU plugin, built from XLA
