@@ -13,7 +13,7 @@ both versions, on both executors:
 Both versions give the same generations: within each executor, both runs end with the same
 final-grid hash, and every machine ends with the same hashes as every other.
 
-The macOS runs were taken by hand with `LifeMain`; the Linux runs with the
+The macOS runs were taken by hand with `LifeMain`; the Linux and TPU runs with the
 [harness](harness.md), which runs the same four commands after the whole test suite.
 
 ## macOS, Apple M3 Max
@@ -115,16 +115,74 @@ vCPUs and 32 GB each, Ubuntu 24.04.5 LTS (kernel 7.0.0-1021-aws, glibc 2.39) and
 | CPU executor | classic | 11.7 ms | 2,449 ms (2 generations) | 2,248 ms (20 generations) | `bf4fc3e7ec3c8f94` |
 | CPU executor | loop | 42.2 ms | 3,051 ms (2 generations) | 2,597 ms (20 generations) | `bf4fc3e7ec3c8f94` |
 
+## Google Cloud TPU v5e
+
+Recorded 2026-12-18 with the harness, from commit `b63761f`, on a single-chip TPU v5e VM
+(`v5litepod-1`) in `us-central1-a`, with the v5e TPU VM image: Ubuntu 22.04.5 LTS (kernel
+6.8.0-1077-gcp, glibc 2.35), an AMD EPYC 7B13 host with 24 vCPUs and 47 GiB, and Temurin JDK
+25.0.5. The PJRT plugin is Google's `libtpu` 0.0.55 (PJRT C API 0.120). All 903 tests of the
+suite passed, none skipped, with the allowances for the TPU's emulated `F64` described in the
+guide's "Differences between platforms".
+
+| Executor | Program | Compile | Warm-up, per generation | Steady, per generation | Final grid |
+|---|---|---|---|---|---|
+| PJRT (TPU plugin) | classic | 3,411 ms | 21.7 ms (10 generations) | 18.0 ms (100 generations) | `b20e1765cadb8f4c` |
+| PJRT (TPU plugin) | loop | 2,028 ms | 8.7 ms (10 generations) | 1.8 ms (100 generations) | `b20e1765cadb8f4c` |
+| CPU executor | classic | 16.1 ms | 3,309 ms (2 generations) | 3,058 ms (20 generations) | `bf4fc3e7ec3c8f94` |
+| CPU executor | loop | 62.3 ms | 3,647 ms (2 generations) | 3,133 ms (20 generations) | `bf4fc3e7ec3c8f94` |
+
+The final grids are the same as on every other machine: the TPU computes exactly the same
+generations as Apple silicon, Intel and AMD CPUs.
+
+### The loop version keeps the grid on the TPU, and is ten times faster for it
+
+At 1.8 ms per generation, the loop version on the TPU is the fastest run of all, about seven
+and a half times the M3 Max's PJRT run and four times the c7i's. The classic version takes ten
+times as long on the same TPU, 18.0 ms per generation, because it is run as phase 1 runs it:
+each generation copies the 100 MB grid from the host to the TPU and the result back. The loop
+version copies the grid once at the start and once at the end, and runs the 100 generations
+between as one execution of a `while` on the TPU. On a machine whose device has memory of its
+own, that is the whole difference.
+
+The classic version isn't slow here the way it is on the Linux machines' CPU plugin, where
+the likeliest cause is its `gather`: that points again to how XLA compiles it for x86, not to
+the program itself.
+
+### Compiling for a TPU is slow; running is fast
+
+Compiling takes seconds on the TPU, against tens of milliseconds on a CPU: 3.4 s for the
+classic program, 2.0 s for the loop. It is paid once per program and size. It matters for the
+test suite, which compiles hundreds of small programs and runs each once: the suite took 29
+minutes on the TPU, against under a minute on the M3 Max, and `PjrtDifferentialSpec`, which
+compiles a new random program for nearly every case, took 19 of them. A TPU pays off for
+programs compiled once and run many times on a lot of data, as the loop version is.
+
+### The cells are bytes
+
+Life's cells are `U8`, and TPUs are built around 32-bit and 16-bit (`bfloat16`) floating
+point. XLA handles bytes correctly on a TPU, and fast enough here, but this isn't the work a
+TPU is designed for; these numbers don't say how a TPU does on matrix arithmetic.
+
+### The CPU executor on the TPU VM's host
+
+The CPU executor runs on one thread of the host's CPU, an AMD EPYC 7B13 (Zen 3), the oldest
+of the CPUs measured: the two versions take 2.2 (loop) to 2.8 (classic) times as long as on
+the M3 Max, and 20 to 60% longer than on the EC2 instances.
+
 ## Across the machines
 
 Steady time per generation:
 
-| Executor | Program | macOS, M3 Max | c7i (Intel) | c7a (AMD) |
-|---|---|---|---|---|
-| PJRT (CPU plugin) | classic | 24.5 ms | 152.8 ms | 194.6 ms |
-| PJRT (CPU plugin) | loop | 13.6 ms | 7.5 ms | 10.3 ms |
-| CPU executor | classic | 1,108 ms | 1,923 ms | 2,248 ms |
-| CPU executor | loop | 1,411 ms | 2,512 ms | 2,597 ms |
+| Executor | Program | macOS, M3 Max | c7i (Intel) | c7a (AMD) | TPU v5e |
+|---|---|---|---|---|---|
+| PJRT | classic | 24.5 ms | 152.8 ms | 194.6 ms | 18.0 ms |
+| PJRT | loop | 13.6 ms | 7.5 ms | 10.3 ms | **1.8 ms** |
+| CPU executor | classic | 1,108 ms | 1,923 ms | 2,248 ms | 3,058 ms |
+| CPU executor | loop | 1,411 ms | 2,512 ms | 2,597 ms | 3,133 ms |
+
+PJRT runs on the CPU plugin on the first three machines, and on the TPU through `libtpu` on the
+last. The CPU executor runs on one thread of each machine's CPU; on the TPU VM, that is its
+host's.
 
 ### On x86, the classic version is very slow on the PJRT executor
 
