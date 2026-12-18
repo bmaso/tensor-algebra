@@ -4,15 +4,25 @@ import cats.effect.{IO, Resource}
 
 import OperationTesting.bits
 
-/** The cast tests every executor must pass; the CPU executor's also run its own tests. */
-abstract class CastSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false)
+/** The cast tests every executor must pass; the CPU executor's also run its own tests.
+  *
+  * @param exactF64 whether the executor computes `F64` as IEEE 754 doubles: not on a TPU, which
+  *                 emulates it with float32's range and about 48 bits of precision (see the
+  *                 guide's "Differences between platforms"), so its `F64` results are compared
+  *                 within a tolerance there, and tests of `F64`'s edge cases are left out
+  */
+abstract class CastSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false, exactF64: Boolean = true)
     extends OperationSuite(executor, bothWays):
 
 
   /** `values` cast from `A` to `B`, compared bit for bit with `expected`. */
   private def check[A, B](using ea: ElemType[A], eb: ElemType[B])(values: Array[ea.Host], expected: List[eb.Host]): IO[Unit] =
     resultAs[A, B](Shape(_X := values.length))(values)(_.cast[B])
-      .map(r => assertEquals(bits(r), bits(expected), s"${ea.name} to ${eb.name}"))
+      .map { r =>
+        if !exactF64 && (ea.kind == ElemKind.F64 || eb.kind == ElemKind.F64) then
+          assert(OperationTesting.close(r, expected), s"${ea.name} to ${eb.name}: $r, expected $expected")
+        else assertEquals(bits(r), bits(expected), s"${ea.name} to ${eb.name}")
+      }
 
   // --- integers ------------------------------------------------------------------------------
 

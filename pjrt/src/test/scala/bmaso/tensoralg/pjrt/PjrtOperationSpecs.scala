@@ -1,6 +1,7 @@
 package bmaso.tensoralg.pjrt
 
 import cats.effect.{IO, Resource}
+import cats.effect.unsafe.implicits.global
 
 import bmaso.tensoralg.*
 
@@ -34,6 +35,19 @@ object PjrtTesting:
   /** A PJRT executor on the configured plugin. */
   def executor: Resource[IO, Executor[IO]] = PjrtExecutor.fromEnvironment[IO]
 
+  /** The configured plugin's platform, such as `cpu`, `cuda` or `tpu`, from a client made and
+    * closed once; empty with no plugin. */
+  lazy val platform: String =
+    if noPlugin then ""
+    else executor.use(ex => IO(ex.toString)).unsafeRunSync() match
+      case s"PJRT executor ($p)" => p
+      case _                     => ""
+
+  /** Whether the platform computes `F64` as IEEE 754 doubles. A TPU emulates `F64` with pairs
+    * of float32s: float32's range, about 48 bits of precision, and not IEEE 754's rules for NaN
+    * and -0.0 (see the guide's "Differences between platforms"). */
+  lazy val exactF64: Boolean = platform != "tpu"
+
 end PjrtTesting
 
 // The operation suites every executor passes, on the PJRT executor.
@@ -43,14 +57,14 @@ class PjrtBroadcastSpec    extends BroadcastSuite(PjrtTesting.executor) with Nee
 class PjrtReshapeSpec      extends ReshapeSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtPivotSpec        extends PivotSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtJoinSpec         extends JoinSuite(PjrtTesting.executor) with NeedsPlugin
-class PjrtDeviceTensorSpec extends DeviceTensorSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtDeviceTensorSpec extends DeviceTensorSuite(PjrtTesting.executor, exactF64 = PjrtTesting.exactF64) with NeedsPlugin
 class PjrtTranslateSpec      extends TranslateSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtReduceSpec         extends ReduceSuite(PjrtTesting.executor) with NeedsPlugin
-class PjrtCastSpec           extends CastSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtCastSpec           extends CastSuite(PjrtTesting.executor, exactF64 = PjrtTesting.exactF64) with NeedsPlugin
 class PjrtGatherSpec         extends GatherSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtMatmulSpec         extends MatmulSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtCrossCorrelateSpec extends CrossCorrelateSuite(PjrtTesting.executor) with NeedsPlugin
-class PjrtCompareSpec        extends CompareSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtCompareSpec        extends CompareSuite(PjrtTesting.executor, exactF64 = PjrtTesting.exactF64) with NeedsPlugin
 class PjrtSelectSpec         extends SelectSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtWindowSpec         extends WindowSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtLoopSpec           extends LoopSuite(PjrtTesting.executor) with NeedsPlugin

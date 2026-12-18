@@ -9,8 +9,12 @@ import OperationTesting.bits
 /** The device tensor tests every executor must pass.
   *
   * @param executor the executor the tests run on
+  * @param exactF64 whether the executor computes `F64` as IEEE 754 doubles: not on a TPU, which
+  *                 emulates it with float32's range and about 48 bits of precision (see the
+  *                 guide's "Differences between platforms"), so its `F64` results are compared
+  *                 within a tolerance there, and tests of `F64`'s edge cases are left out
   */
-abstract class DeviceTensorSuite(executor: Resource[IO, Executor[IO]]) extends CatsEffectSuite:
+abstract class DeviceTensorSuite(executor: Resource[IO, Executor[IO]], exactF64: Boolean = true) extends CatsEffectSuite:
   private val v4  = Shape(_X := 4)
 
   // A program rotating a 4-element vector one step along _X: [1, 2, 3, 4] to [4, 1, 2, 3].
@@ -51,7 +55,14 @@ abstract class DeviceTensorSuite(executor: Resource[IO, Executor[IO]]) extends C
     checkRoundTrip[F32](Array(Float.NaN, -0.0f, Float.MinPositiveValue, Float.NegativeInfinity))
 
   test("f64 elements survive a round trip, NaN and -0.0 included"):
-    checkRoundTrip[F64](Array(Double.NaN, -0.0, Double.MaxValue, Double.PositiveInfinity))
+    if exactF64 then checkRoundTrip[F64](Array(Double.NaN, -0.0, Double.MaxValue, Double.PositiveInfinity))
+    else
+      // emulated F64 (a TPU): float32's range, and close but not bit for bit
+      val values = Array(Double.NaN, 0.1, -2.5e30, Double.PositiveInfinity)
+      roundTrip[F64](values).map { (viaInto, viaNew) =>
+        assert(OperationTesting.close(viaInto, values.toList), viaInto)
+        assert(OperationTesting.close(viaNew, values.toList), viaNew)
+      }
 
   test("a device tensor has its host tensor's shape and element type"):
     executor.use { ex =>

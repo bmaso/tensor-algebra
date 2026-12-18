@@ -3,8 +3,14 @@ package bmaso.tensoralg
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 
-/** The compare tests every executor must pass. */
-abstract class CompareSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false)
+/** The compare tests every executor must pass.
+  *
+  * @param exactF64 whether the executor computes `F64` as IEEE 754 doubles: not on a TPU, which
+  *                 emulates it with float32's range and about 48 bits of precision (see the
+  *                 guide's "Differences between platforms"), so its `F64` results are compared
+  *                 within a tolerance there, and tests of `F64`'s edge cases are left out
+  */
+abstract class CompareSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false, exactF64: Boolean = true)
     extends OperationSuite(executor, bothWays):
 
   /** Every comparison of `a` with the constant `b`, element by element, against the results
@@ -41,10 +47,13 @@ abstract class CompareSuite(executor: Resource[IO, Executor[IO]], bothWays: Bool
       Array(Float.NaN, -0.0f, 1f, Float.NegativeInfinity, 3f),
       Array(Float.NaN, 0.0f, 2f, Float.NegativeInfinity, Float.NaN)
     )(_ < _, _ == _) *>
-      everyComparison[F64](
-        Array(Double.NaN, -0.0, 1.5, Double.PositiveInfinity, 1.0),
-        Array(1.0, 0.0, 1.5, 1e308, Double.NaN)
-      )(_ < _, _ == _)
+      // emulated F64 (a TPU) doesn't keep IEEE 754's rules for NaN and -0.0, or 1e308's range
+      (if exactF64 then
+         everyComparison[F64](
+           Array(Double.NaN, -0.0, 1.5, Double.PositiveInfinity, 1.0),
+           Array(1.0, 0.0, 1.5, 1e308, Double.NaN)
+         )(_ < _, _ == _)
+       else IO.unit)
 
   test("bool orders false before true"):
     everyComparison[Bool](Array(false, false, true, true), Array(false, true, false, true))((x, y) => !x && y, _ == _)

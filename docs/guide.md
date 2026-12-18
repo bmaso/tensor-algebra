@@ -9,7 +9,8 @@ programs, and running them. Every operation is described in the
 Contents: [Shapes and indices](#shapes-and-indices) · [Element types](#element-types) ·
 [Host tensors](#host-tensors) · [Programs](#programs) ·
 [Plain values in operations](#plain-values-in-operations) ·
-[Compiling and running](#compiling-and-running) · [Loops](#loops) · [`explain` and memory](#explain-and-memory) ·
+[Compiling and running](#compiling-and-running) · [Loops](#loops) ·
+[Differences between platforms](#differences-between-platforms) · [`explain` and memory](#explain-and-memory) ·
 [Chunks and cancellation](#chunks-and-cancellation) · [What's not here yet](#whats-not-here-yet)
 
 ## Shapes and indices
@@ -533,6 +534,27 @@ On either, a snapshot copies the whole state to the host. A chunk's input buffer
 reused for its outputs, so a loop needs room for two copies of its state on the device: the
 current one, and the next. `explain` on a compiled loop shows how it will run: the PJRT
 executor's module, or the CPU executor's body and condition programs.
+
+## Differences between platforms
+
+A program gives the same results on every executor and every platform tested: the CPU
+executor, and the PJRT executor on CPUs (macOS on Apple silicon, Linux on Intel and AMD) and on
+a Google TPU. The exceptions, all of them about floating point:
+
+- **Floating-point sums and products** may combine their elements in a different order on
+  different executors and platforms, so they can differ in their last bits. Everything else
+  in `F32` and `F64` is exact.
+- **`F64` on a TPU is emulated.** TPUs have no 64-bit floating-point hardware, and XLA stands
+  in for each `F64` value with a pair of `F32`s. Such a value has `F32`'s range, up to about
+  3.4 × 10³⁸ with no subnormals, so larger values become infinite and smaller ones zero; about
+  48 bits of precision, so results can differ in their last few bits, even after a copy to the
+  TPU and back; and it doesn't keep IEEE 754's rules for NaN and -0.0 in every operation.
+  Programs that need IEEE 754 doubles shouldn't use `F64` on a TPU.
+
+Integer and `Bool` results are exact everywhere, `I64` included: on a TPU, where it is
+emulated too, its emulation is exact. Results always come back in the order this guide
+describes, whatever order a device keeps them in in its own memory: a TPU, for one, chooses
+its own.
 
 ## `explain` and memory
 

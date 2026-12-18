@@ -25,7 +25,15 @@ class BufferSpec extends PjrtSuite:
 
   cases.foreach: (kind, data) =>
     pjrtTest(s"${kind.name} elements survive a round trip, bit for bit"): (_, client) =>
-      roundTrip(client, data, kind, 5).map(back => assertEquals(Host.contents(back), Host.contents(data)))
+      if kind == ElemKind.F64 && !PjrtTesting.exactF64 then
+        // emulated F64 (a TPU): float32's range, and close but not bit for bit
+        val values = List(Double.NaN, Double.PositiveInfinity, 0.0, 3.0e30, -1.5)
+        val inRange = Host.doubles(values*)
+        roundTrip(client, inRange, kind, 5).map { back =>
+          val got = back.toArray(java.lang.foreign.ValueLayout.JAVA_DOUBLE).toList
+          assert(bmaso.tensoralg.OperationTesting.close(got, values), got)
+        }
+      else roundTrip(client, data, kind, 5).map(back => assertEquals(Host.contents(back), Host.contents(data)))
 
   pjrtTest("a two-dimensional array survives a round trip"): (_, client) =>
     val data = Host.ints(0, 1, 2, 3, 4, 5)

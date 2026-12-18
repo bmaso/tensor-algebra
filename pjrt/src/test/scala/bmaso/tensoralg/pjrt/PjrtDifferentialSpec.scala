@@ -40,12 +40,22 @@ class PjrtDifferentialSpec extends ScalaCheckSuite with NeedsPlugin:
       Prop(cpu == other) :| s"$s, $steps: cpu $cpu, pjrt $other"
     }
 
+  // Whether `steps` multiply: products of these values can pass float32's range, which emulated
+  // F64 (a TPU) has, so such chains are left out there.
+  private def products(steps: List[Step]): Boolean =
+    steps.exists {
+      case Step.ReduceS(_, Reduction.Product) => true
+      case Step.WindowS(_, Reduction.Product) => true
+      case _                                  => false
+    }
+
   property("random chains of every operation (f64) give the same results on both executors"):
-    forAll(genStart) { (s, steps) =>
+    forAll(genStart.suchThat((_, steps) => PjrtTesting.exactF64 || !products(steps))) { (s, steps) =>
       val values = (i: Index) => code(s, i).toDouble / 7.0
       val cpu    = resultSync[F64](s)(values)(chain(s, steps))
       val other  = resultSync[F64](s, pjrt)(values)(chain(s, steps))
-      val same   = if floatingSums(steps) then close(cpu, other) else bits(cpu) == bits(other)
+      // emulated F64 (a TPU) is close, not bit for bit
+      val same   = if floatingSums(steps) || !PjrtTesting.exactF64 then close(cpu, other) else bits(cpu) == bits(other)
       Prop(same) :| s"$s, $steps: cpu $cpu, pjrt $other"
     }
 
@@ -63,7 +73,11 @@ class PjrtDifferentialSpec extends ScalaCheckSuite with NeedsPlugin:
       val s      = Shape(_X := 8)
       val cpu    = resultAsSync[A, B](s)(values)(_.cast[B])
       val other  = resultAsSync[A, B](s, pjrt)(values)(_.cast[B])
-      Prop(bits(cpu) == bits(other)) :| s"${ea.name} to ${eb.name}: $xs: cpu $cpu, pjrt $other"
+      // emulated F64 (a TPU) is close, not bit for bit
+      val same =
+        if !PjrtTesting.exactF64 && (ea.kind == ElemKind.F64 || eb.kind == ElemKind.F64) then close(cpu, other)
+        else bits(cpu) == bits(other)
+      Prop(same) :| s"${ea.name} to ${eb.name}: $xs: cpu $cpu, pjrt $other"
     }
 
   property("casts from floating point give the same results on both executors"):
