@@ -13,7 +13,7 @@ both versions, on both executors:
 Both versions give the same generations: within each executor, both runs end with the same
 final-grid hash, and every machine ends with the same hashes as every other.
 
-The macOS runs were taken by hand with `LifeMain`; the Linux and TPU runs with the
+The macOS runs were taken by hand with `LifeMain`; the Linux, TPU and GPU runs with the
 [harness](harness.md), which runs the same four commands after the whole test suite.
 
 ## macOS, Apple M3 Max
@@ -169,20 +169,77 @@ The CPU executor runs on one thread of the host's CPU, an AMD EPYC 7B13 (Zen 3),
 of the CPUs measured: the two versions take 2.2 (loop) to 2.8 (classic) times as long as on
 the M3 Max, and 20 to 60% longer than on the EC2 instances.
 
+## NVIDIA L4 GPU, Google Cloud
+
+Recorded 2026-12-18 with the harness, from commit `e18d840` with the two fixes committed with
+this section (below), on a `g2-standard-4` VM in `asia-east1-b`, the first zone with an L4
+free that morning. The VM has one NVIDIA L4 (24 GB, driver 580.196.07) and an Intel Xeon host
+at 2.20 GHz with 4 vCPUs and 16 GiB, on Google's Deep Learning VM image: Ubuntu 24.04.5 LTS
+(kernel 7.0.0-1021-gcp, glibc 2.39), with Temurin JDK 25.0.5.1. The PJRT plugin is JAX's
+`jax-cuda13-pjrt` 0.12.1 with NVIDIA's CUDA 13 libraries, from the lock file. All 903 tests of
+the suite passed, none skipped, and with no allowances: the GPU's `F64` is IEEE 754 doubles,
+exactly as on a CPU.
+
+| Executor | Program | Compile | Warm-up, per generation | Steady, per generation | Final grid |
+|---|---|---|---|---|---|
+| PJRT (CUDA plugin) | classic | 153.0 ms | 68.9 ms (10 generations) | 58.8 ms (100 generations) | `b20e1765cadb8f4c` |
+| PJRT (CUDA plugin) | loop | 181.9 ms | 24.3 ms (10 generations) | 3.5 ms (100 generations) | `b20e1765cadb8f4c` |
+| CPU executor | classic | 23.1 ms | 4,110 ms (2 generations) | 3,697 ms (20 generations) | `bf4fc3e7ec3c8f94` |
+| CPU executor | loop | 82.3 ms | 4,884 ms (2 generations) | 4,031 ms (20 generations) | `bf4fc3e7ec3c8f94` |
+
+The final grids are the same as on every other machine.
+
+### The loop version is 17 times faster than the classic version
+
+On the GPU, the loop version takes 3.5 ms per generation, the second-fastest run after the
+TPU's 1.8 ms: about twice the c7i's PJRT speed and four times the M3 Max's. The classic
+version takes 58.8 ms, 17 times as long. As on the TPU, the classic version copies the 100 MB
+grid to the device and the result back for every generation, while the loop version keeps
+the grid on the GPU for all 100. Those copies are likely most of the classic version's time
+here, though that hasn't been measured separately: at 1,000 × 1,000, in the quick run, with a
+hundredth of the data to copy, the gap narrows to 4.3 ms against 0.8 ms, five times rather
+than seventeen.
+
+### Compiling is quick
+
+Compiling takes 150 to 180 ms: a tenth (loop) to a twentieth (classic) of the TPU's time,
+against tens of milliseconds on a CPU.
+The whole test suite took 106 seconds, against 29 minutes on the TPU:
+`PjrtDifferentialSpec`, the slowest suite, took 36 seconds.
+
+### What the GPU found
+
+The first run found one test failing, a case that the CPUs and the TPU had passed: `Min` of
+0.0 and -0.0 in a `reduce` gave 0.0 instead of -0.0. The PJRT executor writes `Max` and `Min`
+out with comparisons and selects, so that NaN wins and -0.0 is smaller than 0.0, and it broke
+the tie between the two zeros with arithmetic (+0 + -0 is +0). XLA's GPU compiler doesn't keep
+signed zeros through that arithmetic. The executor now reads the tie from the sign bit, through
+a `bitcast_convert` to the integer of the same width, and the run above is from that version.
+
+The other fix is to the harness's `env/nvidia.sh`. Newer NVIDIA drivers print "CUDA UMD
+Version" in `nvidia-smi`'s banner where older ones print "CUDA Version", and the script now
+reads either.
+
+### The CPU executor on the GPU VM's host
+
+The CPU executor runs on one thread of the host's Xeon, the slowest single core measured: the
+two versions take 2.9 (loop) to 3.3 (classic) times as long as on the M3 Max, and 60 to 90%
+longer than on the c7i.
+
 ## Across the machines
 
 Steady time per generation:
 
-| Executor | Program | macOS, M3 Max | c7i (Intel) | c7a (AMD) | TPU v5e |
-|---|---|---|---|---|---|
-| PJRT | classic | 24.5 ms | 152.8 ms | 194.6 ms | 18.0 ms |
-| PJRT | loop | 13.6 ms | 7.5 ms | 10.3 ms | **1.8 ms** |
-| CPU executor | classic | 1,108 ms | 1,923 ms | 2,248 ms | 3,058 ms |
-| CPU executor | loop | 1,411 ms | 2,512 ms | 2,597 ms | 3,133 ms |
+| Executor | Program | macOS, M3 Max | c7i (Intel) | c7a (AMD) | TPU v5e | NVIDIA L4 |
+|---|---|---|---|---|---|---|
+| PJRT | classic | 24.5 ms | 152.8 ms | 194.6 ms | 18.0 ms | 58.8 ms |
+| PJRT | loop | 13.6 ms | 7.5 ms | 10.3 ms | **1.8 ms** | 3.5 ms |
+| CPU executor | classic | 1,108 ms | 1,923 ms | 2,248 ms | 3,058 ms | 3,697 ms |
+| CPU executor | loop | 1,411 ms | 2,512 ms | 2,597 ms | 3,133 ms | 4,031 ms |
 
-PJRT runs on the CPU plugin on the first three machines, and on the TPU through `libtpu` on the
-last. The CPU executor runs on one thread of each machine's CPU; on the TPU VM, that is its
-host's.
+PJRT runs on the CPU plugin on the first three machines, on the TPU through `libtpu`, and on
+the GPU through JAX's CUDA plugin. The CPU executor runs on one thread of each machine's CPU;
+on the TPU and GPU VMs, that is their hosts'.
 
 ### On x86, the classic version is very slow on the PJRT executor
 

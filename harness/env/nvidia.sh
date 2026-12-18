@@ -19,8 +19,9 @@ if ! command -v nvidia-smi > /dev/null || ! nvidia-smi > /dev/null 2>&1; then
   exit 1
 fi
 gpu="$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | head -1)"
-# the newest CUDA version the driver supports, from nvidia-smi's banner
-cuda="$(nvidia-smi | grep -o 'CUDA Version: [0-9][0-9.]*' | head -1 | awk '{ print $3 }' || true)"
+# the newest CUDA version the driver supports, from nvidia-smi's banner: "CUDA Version: 12.8"
+# on older drivers, "CUDA UMD Version: 13.3" on newer ones
+cuda="$(nvidia-smi | grep -oE 'CUDA (UMD )?Version: *[0-9][0-9.]*' | head -1 | grep -oE '[0-9][0-9.]*$' || true)"
 major="${cuda%%.*}"
 if [[ -z "$cuda" ]]; then
   echo "couldn't read the CUDA version the driver supports from nvidia-smi" >&2

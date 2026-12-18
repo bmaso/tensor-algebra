@@ -538,8 +538,8 @@ executor's module, or the CPU executor's body and condition programs.
 ## Differences between platforms
 
 A program gives the same results on every executor and every platform tested: the CPU
-executor, and the PJRT executor on CPUs (macOS on Apple silicon, Linux on Intel and AMD) and on
-a Google TPU. The exceptions, all of them about floating point:
+executor, and the PJRT executor on CPUs (macOS on Apple silicon, Linux on Intel and AMD), on an
+NVIDIA GPU and on a Google TPU. The exceptions, all of them about floating point:
 
 - **Floating-point sums and products** may combine their elements in a different order on
   different executors and platforms, so they can differ in their last bits. Everything else

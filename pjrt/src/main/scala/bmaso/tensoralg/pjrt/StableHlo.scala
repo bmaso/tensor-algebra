@@ -264,18 +264,18 @@ private[pjrt] object StableHlo:
       val nanB    = compare(s"${name}_nanb", "NE", b, b, t, Nil)
       val aWins   = compare(s"${name}_awins", if max then "GT" else "LT", a, b, t, Nil)
       val bWins   = compare(s"${name}_bwins", if max then "LT" else "GT", a, b, t, Nil)
-      // a tie: equal values have the same bits, except +0.0 and -0.0, which a sum resolves:
-      // +0 + -0 is +0, the larger; for the smaller, negate, add and negate again
-      val zero    = splat(s"${name}_zero", kind, ElemType.of(kind).zero, Nil)
-      val isZero  = compare(s"${name}_iszero", "EQ", a, zero, t, Nil)
-      val zeros =
-        if max then op(s"${name}_sum", "add", List((a, t), (b, t)), "", t)
-        else
-          val negA = op(s"${name}_nega", "negate", List((a, t)), "", t)
-          val negB = op(s"${name}_negb", "negate", List((b, t)), "", t)
-          val sum  = op(s"${name}_negsum", "add", List((negA, t), (negB, t)), "", t)
-          op(s"${name}_sum", "negate", List((sum, t)), "", t)
-      val tie = op(s"${name}_tie", "select", List((isZero, bool), (zeros, t), (a, t)), "", t)
+      // a tie: equal values have the same bits, except +0.0 and -0.0, which the sign bit
+      // resolves, read through a bitcast to the integer of the same width: for `max` the
+      // one without it, for `min` the one with it. (Arithmetic, such as +0 + -0 being +0,
+      // isn't safe here: XLA's GPU compiler doesn't keep signed zeros through it.)
+      val bitsKind = if kind == ElemKind.F32 then ElemKind.I32 else ElemKind.I64
+      val bitsT    = tensorType(Nil, bitsKind)
+      val bitsA    = op(s"${name}_bitsa", "bitcast_convert", List((a, t)), "", bitsT)
+      val bitsZero = splat(s"${name}_bitszero", bitsKind, ElemType.of(bitsKind).zero, Nil)
+      val signA    = compare(s"${name}_signa", "LT", bitsA, bitsZero, bitsT, Nil, Some(bitsKind))
+      val tie =
+        if max then op(s"${name}_tie", "select", List((signA, bool), (b, t), (a, t)), "", t)
+        else op(s"${name}_tie", "select", List((signA, bool), (a, t), (b, t)), "", t)
       val r1  = op(s"${name}_r1", "select", List((bWins, bool), (b, t), (tie, t)), "", t)
       val r2  = op(s"${name}_r2", "select", List((aWins, bool), (a, t), (r1, t)), "", t)
       val r3  = op(s"${name}_r3", "select", List((nanB, bool), (b, t), (r2, t)), "", t)
