@@ -29,7 +29,7 @@ private[pjrt] final class PjrtLoopStepper[F[_]](
 
   // The single element of a scalar buffer of element type `E`.
   private def scalar[E](buffer: Buffer)(using et: ElemType[E]): F[et.Host] =
-    HostTensor.allocate[F, E](Shape.scalar).use(t => buffer.toHost[F](t.segment) *> F.delay(t(Index.origin)))
+    HostTensor.allocate[F, E](Shape.scalar).use(t => buffer.toHost[F](t.segment, 0) *> F.delay(t(Index.origin)))
 
   def run(state: List[DeviceTensor[?]], steps: Long): F[LoopChunk[F]] =
     if steps == 0 && loop.condition.isEmpty then F.pure(LoopChunk[F](None, 0L, false))

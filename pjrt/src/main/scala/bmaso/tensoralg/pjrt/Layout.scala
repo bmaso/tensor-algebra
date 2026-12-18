@@ -188,6 +188,17 @@ private[pjrt] object Layout:
   val PJRT_Buffer_ToHostBuffer_Args_dst = 32L
   val PJRT_Buffer_ToHostBuffer_Args_dst_size = 40L
   val PJRT_Buffer_ToHostBuffer_Args_event = 48L
+  val PJRT_Buffer_ToHostBuffer_Args_host_layout = 24L
+  val PJRT_Buffer_MemoryLayout_SIZE = 76L
+  val PJRT_Buffer_MemoryLayout_tiled = 16L
+  val PJRT_Buffer_MemoryLayout_type = 72L
+  val PJRT_Buffer_MemoryLayout_Tiled_SIZE = 56L
+  val PJRT_Buffer_MemoryLayout_Tiled_minor_to_major = 16L
+  val PJRT_Buffer_MemoryLayout_Tiled_minor_to_major_size = 24L
+  val PJRT_Buffer_MemoryLayout_Tiled_tile_dims = 32L
+  val PJRT_Buffer_MemoryLayout_Tiled_tile_dim_sizes = 40L
+  val PJRT_Buffer_MemoryLayout_Tiled_num_tiles = 48L
+  val PJRT_Buffer_MemoryLayout_Type_Tiled = 0
   val PJRT_Buffer_Destroy_Args_SIZE = 24L
   val PJRT_Buffer_Destroy_Args_buffer = 16L
 

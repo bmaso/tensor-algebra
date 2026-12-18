@@ -167,13 +167,14 @@ private[pjrt] final class PjrtExecutor[F[_]](val client: Client, val device: Dev
       if into.shape != d.shape || into.elemType.kind != d.elemType.kind then
         throw new RunException(s"cannot copy $d into $into: the shapes or element types differ")
       src
-    }.flatMap(src => src.buffer.toHost[F](into.segment))
+    }.flatMap(src => src.buffer.toHost[F](into.segment, StableHlo.sizes(src.shape).size))
 
   def toHost[E](d: DeviceTensor[E]): Resource[F, HostTensor[E]] =
     Resource
       .eval(F.delay(own(d)))
       .flatMap(src =>
-        HostTensor.allocate[F, E](src.shape)(using src.elemType, F).evalTap(t => src.buffer.toHost[F](t.segment))
+        HostTensor.allocate[F, E](src.shape)(using src.elemType, F)
+          .evalTap(t => src.buffer.toHost[F](t.segment, StableHlo.sizes(src.shape).size))
       )
 
   /** `d` as this executor's device tensor.
@@ -264,7 +265,7 @@ private[pjrt] final class PjrtCompiled[F[_], I, O](
       Checks.validateRun(program, shapes, ins, outs)
       executor.checkAlive(new RunException(_))
       ins.traverse(executor.upload).flatMap(execute).use { buffers =>
-        outs.zip(buffers).traverse_((out, b) => b.toHost[F](out.segment))
+        outs.zip(buffers).traverse_((out, b) => b.toHost[F](out.segment, StableHlo.sizes(out.shape).size))
       }
     }
 

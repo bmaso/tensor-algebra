@@ -133,6 +133,12 @@ int main(void) {
   SIZE(PJRT_Buffer_ToHostBuffer_Args); OFF(PJRT_Buffer_ToHostBuffer_Args, src);
   OFF(PJRT_Buffer_ToHostBuffer_Args, dst); OFF(PJRT_Buffer_ToHostBuffer_Args, dst_size);
   OFF(PJRT_Buffer_ToHostBuffer_Args, event);
+  OFF(PJRT_Buffer_ToHostBuffer_Args, host_layout);
+  SIZE(PJRT_Buffer_MemoryLayout); OFF(PJRT_Buffer_MemoryLayout, tiled); OFF(PJRT_Buffer_MemoryLayout, type);
+  SIZE(PJRT_Buffer_MemoryLayout_Tiled); OFF(PJRT_Buffer_MemoryLayout_Tiled, minor_to_major);
+  OFF(PJRT_Buffer_MemoryLayout_Tiled, minor_to_major_size); OFF(PJRT_Buffer_MemoryLayout_Tiled, tile_dims);
+  OFF(PJRT_Buffer_MemoryLayout_Tiled, tile_dim_sizes); OFF(PJRT_Buffer_MemoryLayout_Tiled, num_tiles);
+  ENUM(PJRT_Buffer_MemoryLayout_Type_Tiled);
   SIZE(PJRT_Buffer_Destroy_Args); OFF(PJRT_Buffer_Destroy_Args, buffer);
 
   printf("\n  // enums\n");
