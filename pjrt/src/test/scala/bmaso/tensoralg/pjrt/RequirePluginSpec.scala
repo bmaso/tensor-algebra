@@ -16,3 +16,14 @@ class RequirePluginSpec extends FunSuite:
     assert(PjrtTesting.missing(Some(""), Some("1")).isDefined)
 
 end RequirePluginSpec
+
+/** The tests' platform, from the plugin's file name. */
+class PlatformOfSpec extends munit.FunSuite:
+
+  test("libtpu is a TPU, a CUDA plugin a GPU, anything else a CPU"):
+    assertEquals(PjrtTesting.platformOf(Some("/home/u/.cache/tensor-algebra/tpu/abc/libtpu.so")), "tpu")
+    assertEquals(PjrtTesting.platformOf(Some("/venv/lib/jax_plugins/xla_cuda13/xla_cuda_plugin.so")), "cuda")
+    assertEquals(PjrtTesting.platformOf(Some("/cache/pjrt_c_api_cpu_plugin-darwin-arm64.so")), "cpu")
+    assertEquals(PjrtTesting.platformOf(None), "")
+
+end PlatformOfSpec

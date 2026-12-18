@@ -1,7 +1,6 @@
 package bmaso.tensoralg.pjrt
 
 import cats.effect.{IO, Resource}
-import cats.effect.unsafe.implicits.global
 
 import bmaso.tensoralg.*
 
@@ -35,13 +34,18 @@ object PjrtTesting:
   /** A PJRT executor on the configured plugin. */
   def executor: Resource[IO, Executor[IO]] = PjrtExecutor.fromEnvironment[IO]
 
-  /** The configured plugin's platform, such as `cpu`, `cuda` or `tpu`, from a client made and
-    * closed once; empty with no plugin. */
+  /** The configured plugin's platform, from its file's name: `tpu` for libtpu, `cuda` for a CUDA
+    * plugin, `cpu` otherwise, and empty with no plugin. Worked out without opening a client: a
+    * TPU allows only one at a time, and the tests open plenty of their own. */
   lazy val platform: String =
-    if noPlugin then ""
-    else executor.use(ex => IO(ex.toString)).unsafeRunSync() match
-      case s"PJRT executor ($p)" => p
-      case _                     => ""
+    platformOf(sys.env.get(Plugin.EnvironmentVariable).map(_.trim).filter(_.nonEmpty))
+
+  /** The platform of the plugin at `path`, from its file's name (see [[platform]]). */
+  def platformOf(path: Option[String]): String =
+    path.fold("") { p =>
+      val name = java.nio.file.Path.of(p).getFileName.toString.toLowerCase
+      if name.contains("libtpu") then "tpu" else if name.contains("cuda") then "cuda" else "cpu"
+    }
 
   /** Whether the platform computes `F64` as IEEE 754 doubles. A TPU emulates `F64` with pairs
     * of float32s: float32's range, about 48 bits of precision, and not IEEE 754's rules for NaN

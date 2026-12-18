@@ -124,7 +124,8 @@ object Harness:
     Files.createDirectories(log.toAbsolutePath.getParent)
     val process = builder.start()
     val in      = new BufferedReader(new InputStreamReader(process.getInputStream, StandardCharsets.UTF_8))
-    val out     = new PrintWriter(Files.newBufferedWriter(log, StandardCharsets.UTF_8))
+    // flushed line by line, so that the log can be watched while the JVM runs
+    val out     = new PrintWriter(Files.newBufferedWriter(log, StandardCharsets.UTF_8), true)
     try
       var line = in.readLine()
       while line != null do
