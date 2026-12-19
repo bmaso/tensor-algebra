@@ -174,16 +174,16 @@ class StableHloSpec extends FunSuite:
     val u = moduleOf(Program("r")(Input[U8]("v", Shape(_X := 3)))(_.reduce(_X)(Min)))
     assert(u.contains("""dense<"0xFF"> : tensor<ui8>""") && u.contains("\"stablehlo.minimum\""), u)
 
-  test("cast: integers convert; floating point to integers is truncated, saturated and NaN to 0"):
+  test("cast: integers convert; floating point to integers is truncated, saturated and NaN to 0, with scalar bounds broadcast"):
     val i = moduleOf(Program("c")(Input[I32]("v", Shape(_X := 3)))(_.cast[F64]))
     assert(i.contains("""%v1 = "stablehlo.convert"(%arg0) : (tensor<3xi32>) -> tensor<3xf64>"""), i)
     val f = moduleOf(Program("c")(Input[F32]("v", Shape(_X := 3)))(_.cast[I32]))
-    assert(f.contains("""dense<"0x0000004F"> : tensor<3xf32>"""), f) // 2^31: at and above, Int.MaxValue
+    assert(f.contains("""dense<"0x0000004F"> : tensor<f32>"""), f) // 2^31: at and above, Int.MaxValue
     assert(f.contains("comparison_direction GE"), f)
     assert(f.contains("comparison_direction LT"), f) // -2^31 - 1 isn't an f32: below -2^31
     assert(f.contains("comparison_direction NE"), f) // NaN
     val u = moduleOf(Program("c")(Input[F64]("v", Shape(_X := 3)))(_.cast[U8]))
-    assert(u.contains("""dense<"0x000000000000F0BF"> : tensor<3xf64>"""), u) // -1.0: at and below, 0
+    assert(u.contains("""dense<"0x000000000000F0BF"> : tensor<f64>"""), u) // -1.0: at and below, 0
     assert(u.contains("comparison_direction LE"), u)
 
   test("gather: indices as i64, clamped; with Fill, out-of-range lanes masked"):

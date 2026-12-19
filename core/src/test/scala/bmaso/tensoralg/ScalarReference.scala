@@ -18,6 +18,31 @@ object ScalarReference:
       case c: ScalarCast[?]     => Cast.converter(c.a.elemType.kind, c.elemType.kind)(go(c.a))
     go(formula)
 
+  /** The value of `formula`, as [[eval]], and the largest finite absolute value of any
+    * floating-point value computed on the way, the operands included: the scale a formula's
+    * rounding errors are relative to. */
+  def evalWithScale(formula: Scalar[?], operand: Int => Any): (Any, Double) =
+    var scale = 0.0
+    def note(v: Any): Any =
+      v match
+        case f: Float if !f.isNaN && !f.isInfinite  => scale = math.max(scale, math.abs(f.toDouble))
+        case d: Double if !d.isNaN && !d.isInfinite => scale = math.max(scale, math.abs(d))
+        case _                                      => ()
+      v
+    def go(s: Scalar[?]): Any = note(s match
+      case p: ScalarParam[?]    => operand(p.index)
+      case l: ScalarLiteral[?]  => l.value
+      case u: ScalarUnary[?]    => unary(u.op, u.elemType.kind, go(u.a))
+      case b: ScalarBinary[?]   => binary(b.op, b.elemType.kind, go(b.a), go(b.b))
+      case c: ScalarCompare[?]  => Comparison.holds(c.a.elemType.kind, c.op, go(c.a), go(c.b))
+      case sel: ScalarSelect[?] =>
+        // both branches count: an executor may compute both
+        val (t, f) = (go(sel.onTrue), go(sel.onFalse))
+        if go(sel.p).asInstanceOf[Boolean] then t else f
+      case c: ScalarCast[?] => Cast.converter(c.a.elemType.kind, c.elemType.kind)(go(c.a)))
+    val value = go(formula)
+    (value, scale)
+
   private def signBit(x: Double): Boolean = java.lang.Double.doubleToRawLongBits(x) < 0
 
   private def floatMin(a: Double, b: Double): Double =

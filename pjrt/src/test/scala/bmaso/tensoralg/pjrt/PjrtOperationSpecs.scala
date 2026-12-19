@@ -52,6 +52,10 @@ object PjrtTesting:
     * and -0.0 (see the guide's "Differences between platforms"). */
   lazy val exactF64: Boolean = platform != "tpu"
 
+  /** How this platform's floating-point results compare with the reference: the ulp bounds
+    * measured by [[PjrtUlpSpec]] (see the guide's "Differences between platforms"). */
+  lazy val rules: FloatRules = PlatformRules.of(platform)
+
 end PjrtTesting
 
 // The operation suites every executor passes, on the PJRT executor.
@@ -72,3 +76,4 @@ class PjrtCompareSpec        extends CompareSuite(PjrtTesting.executor, exactF64
 class PjrtSelectSpec         extends SelectSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtWindowSpec         extends WindowSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtLoopSpec           extends LoopSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtMapSpec            extends MapSuite(PjrtTesting.executor, rules = PjrtTesting.rules) with NeedsPlugin

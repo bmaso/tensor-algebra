@@ -432,8 +432,11 @@ map(a, b) { (a, b) =>
 
 The CPU executor computes a `map` in one pass over memory, however long its formula, with no
 tensor for any part of it; its operands are read through views, so a `map` over a grid's
-translations reads the grid itself. The PJRT executor doesn't support `map` yet, and rejects a
-program that uses one when compiling it.
+translations reads the grid itself. The PJRT executor writes the formula as StableHLO's
+element-wise operations, which XLA fuses into one kernel, and keeps the operations reference's
+semantics where StableHLO's own differ (see the reference's `map`). Floating-point functions
+and fused operations can differ in their last bits between platforms: see
+[Differences between platforms](#differences-between-platforms).
 
 ## Compiling and running
 
@@ -712,8 +715,17 @@ executor, and the PJRT executor on CPUs (macOS on Apple silicon, Linux on Intel 
 NVIDIA GPU and on a Google TPU. The exceptions, all of them about floating point:
 
 - **Floating-point sums and products** may combine their elements in a different order on
-  different executors and platforms, so they can differ in their last bits. Everything else
-  in `F32` and `F64` is exact.
+  different executors and platforms, so they can differ in their last bits.
+- **Floating-point functions in a `map`** (`exp`, `log`, `sin`, `cos`, `tanh`, `pow`) are
+  `StrictMath`'s on the CPU executor, correctly rounded for `F32`; each platform's own may
+  differ in the last bits, within the bounds in
+  [Floating point in formulas](#floating-point-in-formulas) below.
+- **Several floating-point operations in one formula** can round differently: a GPU may fuse a
+  product and a sum, `a * b + c`, into one operation with one rounding. Results agree to a few
+  roundings of the largest value the formula computes.
+- **Subnormal values,** the tiny ones below the smallest normal value, aren't handled
+  everywhere: XLA's `pow` on CPUs computes inaccurately with subnormal arguments. On GPUs and
+  TPUs they haven't been checked yet.
 - **`F64` on a TPU is emulated.** TPUs have no 64-bit floating-point hardware, and XLA stands
   in for each `F64` value with a pair of `F32`s. Such a value has `F32`'s range, up to about
   3.4 × 10³⁸ with no subnormals, so larger values become infinite and smaller ones zero; about
@@ -721,10 +733,39 @@ NVIDIA GPU and on a Google TPU. The exceptions, all of them about floating point
   TPU and back; and it doesn't keep IEEE 754's rules for NaN and -0.0 in every operation.
   Programs that need IEEE 754 doubles shouldn't use `F64` on a TPU.
 
-Integer and `Bool` results are exact everywhere, `I64` included: on a TPU, where it is
+Everything else in `F32` and `F64` is exact: a single `+`, `-`, `*`, `/`, `%`, `sqrt`, `floor`,
+`abs`, negation, `min` or `max`, all defined exactly by IEEE 754, comparisons, `select` and
+casts. Integer and `Bool` results are exact everywhere, `I64` included: on a TPU, where it is
 emulated too, its emulation is exact. Results always come back in the order this guide
 describes, whatever order a device keeps them in in its own memory: a TPU, for one, chooses
 its own.
+
+### Floating point in formulas
+
+The worst case measured for each function, in units in the last place (ulps): the distance to
+the CPU executor's result, counted in steps between neighbouring representable values. One ulp
+of an `F32` near 1.0 is about 1.2 × 10⁻⁷. Each was measured over a sweep of the function's
+domain: `exp` over its whole finite range, `log` over every magnitude, `sin` and `cos` from
+−1000 to 1000, `tanh` from −20 to 20, and `pow` of bases from 0.01 to 100, and negative bases
+with whole exponents, to exponents from −10 to 10.
+
+`F32` / `F64`:
+
+| Function | CPU executor | CPU plugin, Linux x86-64 | CPU plugin, macOS (M3 Max) | CUDA plugin, NVIDIA L4 |
+|---|---|---|---|---|
+| `exp` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 |
+| `log` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 |
+| `sin` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 |
+| `cos` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 |
+| `tanh` | 0 / 0 | 0 / 0 | 0 / 2 | 0 / 0 |
+| `pow` | 0 / 0 | 0 / 1 | 1 / 1 | 0 / 1 |
+
+The CPU executor is the reference: its `F32` functions are correctly rounded, being `StrictMath`'s
+computed in `F64` and rounded once. XLA's `F32` functions are, over these sweeps, nearly as good
+on CPUs and as good on the GPU; its `F64` ones are within a rounding or two. The tests allow one
+ulp more than the worst case measured on each platform. The TPU's are measured with the wave
+example's measurements. `pow` follows `StrictMath.pow` everywhere, including where C
+and XLA differ: ±1 to an infinite or NaN power is NaN, not 1.
 
 ## `explain` and memory
 
@@ -812,7 +853,7 @@ measurements in [Life](life.md#the-big-run).
   boundaries for `translate`; reshapes of symbolic shapes; a general `permute`; `if` and
   `case`.
 - **Loops:** an emit condition, emitting a snapshot when a predicate holds.
-- **Running programs:** `map` on the PJRT executor; a planner for the CPU executor (fusing operations, reusing buffers,
+- **Running programs:** a planner for the CPU executor (fusing operations, reusing buffers,
   dividing the work), keeping constants between runs, reusing a loop's state buffers on the
   device, several devices at once and sharding a program across them, and Apple GPUs.
 - **Data:** other element types (`I8`, `I16`, `U16`, `U32`, `F16`, `BF16`, …), and host tensors

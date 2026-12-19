@@ -603,8 +603,25 @@ With only scalar operands, the result is a scalar.
 operands are read through views, in blocks of 512 elements, with no tensor for any part of
 the formula. A `map` over translations of a grid, such as a stencil, reads the grid itself.
 
-**On PJRT:** not supported yet: compiling a program with a `map` raises a `CompileException`,
-`map isn't supported by the PJRT executor yet`.
+**On PJRT:** one StableHLO operation per node of the formula, on tensors of the result's
+shape, which XLA fuses into one kernel; a scalar operand is a `broadcast_in_dim`, and a plain
+value a scalar `constant` broadcast. Most operations translate directly: `add`, `subtract`,
+`multiply`, `negate`, floating-point `divide` and `remainder`, integer `maximum` and
+`minimum`, `compare`, `select`, `and`, `or`, `xor`, `not`, `sqrt`, `exponential`, `log`, `sine`,
+`cosine`, `tanh` and `floor`. The rest keep this page's semantics with comparisons and
+selects:
+
+- integer `/` and `%` divide by 1 wherever the divisor is 0, or the most negative value is
+  divided by −1 (which can trap), then select the results above;
+- signed `abs` is a `select` of the value and its negation; `U8`'s is the value, and its
+  negation `0 - x`;
+- floating-point `min` and `max` are written as `reduce`'s `Max` and `Min` are;
+- casts are written as the `cast` primitive's;
+- `pow` is `power`, with ±1 to an infinite or NaN power selected to NaN, as `StrictMath.pow`
+  gives it.
+
+Floating-point functions and fused operations can differ from the CPU executor's results in
+their last bits: see [Differences between platforms](guide.md#differences-between-platforms).
 
 **Printing:** `show` and `explain` print a `map` as one node, with the operands named `a`,
 `b`, `c`, … in order and the formula as it is written in code. A part used more than once is
@@ -655,8 +672,9 @@ It is checked when the formula is built. When a `select`'s true branch is a plai
 element type is written: `p.select[F32](0.0, x)`.
 
 The functions are `StrictMath`'s on the CPU executor, so that the reference gives the same
-results on every machine and JVM. Other executors' floating-point functions may differ from
-them in the last bits.
+results on every machine and JVM. The PJRT executor's are XLA's, which may differ from them in
+the last bits: the guide's [Differences between platforms](guide.md#differences-between-platforms)
+gives the bounds measured on each platform.
 
 ## Derived operations
 

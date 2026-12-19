@@ -26,10 +26,14 @@ class PjrtExecutorSpec extends CatsEffectSuite with NeedsPlugin:
       )
     }
 
-  test("a map isn't supported yet, and is rejected when compiling"):
-    val p = Program("m")(Input[F32]("x", Shape(_X := 3)))(x => map(x)(a => a * 2.0))
-    PjrtTesting.executor.use(_.compile(p, Sizing.empty)).intercept[CompileException].map { e =>
-      assertEquals(e.getMessage, "map isn't supported by the PJRT executor yet")
+  test("explain shows a map's formula as StableHLO operations in the module"):
+    val p = Program("m")(Input[F32]("x", Shape(_X := 3)))(x => map(x, Const.scalar[F32](1f))((a, b) => (a * 2.0 + b).sqrt))
+    PjrtTesting.executor.use(_.compile(p, Sizing.empty)).map { c =>
+      val text = c.explain
+      assert(text.contains("\"stablehlo.broadcast_in_dim\""), text)
+      assert(text.contains("\"stablehlo.multiply\""), text)
+      assert(text.contains("\"stablehlo.add\""), text)
+      assert(text.contains("\"stablehlo.sqrt\""), text)
     }
 
   test("run, runInto and runOnDevice agree"):

@@ -1,21 +1,26 @@
 package bmaso.tensoralg.examples.timing
 
 import bmaso.tensoralg.*
+import bmaso.tensoralg.pjrt.PjrtExecutor
 import cats.effect.{ExitCode, IO, IOApp}
 import cats.syntax.all.*
 
 import java.util.Locale
 
-/** Times a formula of the wave step's size, `a * 2 + b + c * 0.25` on `F32` grids, on the CPU
-  * executor two ways: as one `map`, computed in one pass, and as primitives (products and sums
-  * of joins), each a pass of its own with a tensor of its own. Both must agree.
+/** Times a formula of the wave step's size, `a * 2 + b + c * 0.25` on `F32` grids, two ways:
+  * as one `map`, and as primitives (products and sums of joins). On the CPU executor the `map`
+  * is one pass, and each primitive a pass of its own with a tensor of its own; on the PJRT
+  * executor XLA fuses both. The two must agree.
   *
   * {{{
   * sbt "examples/runMain bmaso.tensoralg.examples.timing.MapTiming 8192 5"
+  * TENSORALG_PJRT_PLUGIN=… sbt "examples/runMain bmaso.tensoralg.examples.timing.MapTiming 8192 5 pjrt"
   * }}}
   *
-  * The arguments are the grids' size (default 8192, so 8192 × 8192) and the number of timed
-  * runs (5), after one untimed run of each.
+  * The arguments are the grids' size (default 8192, so 8192 × 8192), the number of timed runs
+  * of each (5), taken in turn after two untimed runs of each, and the executor, `cpu` (the default) or `pjrt`, which
+  * uses the plugin named by `TENSORALG_PJRT_PLUGIN`. Each run copies the grids to the device
+  * and the result back, which on PJRT is part of the time.
   */
 object MapTiming extends IOApp:
 
@@ -23,6 +28,8 @@ object MapTiming extends IOApp:
   def run(args: List[String]): IO[ExitCode] =
     val size  = args.headOption.flatMap(_.toIntOption).getOrElse(8192)
     val runs  = args.drop(1).headOption.flatMap(_.toIntOption).getOrElse(5)
+    val pjrt  = args.drop(2).headOption.contains("pjrt")
+    val executor = if pjrt then PjrtExecutor.fromEnvironment[IO] else CpuExecutor.resource[IO]
     val shape = Shape(_X := size, _Y := size)
     val (a, b, c) = (Input[F32]("a", shape), Input[F32]("b", shape), Input[F32]("c", shape))
 
@@ -32,30 +39,44 @@ object MapTiming extends IOApp:
       times(a, 2f).join(_Z, b, times(c, 0.25f)).reduce(_Z)(Sum)
     }
 
-    def time(compiled: Compiled[IO, (Input[F32], Input[F32], Input[F32]), Expr[F32]], ins: (HostTensor[F32], HostTensor[F32], HostTensor[F32]))
-        : IO[(Double, Array[Float])] =
+    type Ins = (HostTensor[F32], HostTensor[F32], HostTensor[F32])
+    type C   = Compiled[IO, (Input[F32], Input[F32], Input[F32]), Expr[F32]]
+
+    // one timed run, in milliseconds, keeping its result
+    def once(c: C, ins: Ins): IO[(Double, Array[Float])] =
       for
-        _      <- compiled.run(ins).use(_ => IO.unit)
         t0     <- IO.monotonic
-        _      <- (1 until runs).toList.traverse_(_ => compiled.run(ins).use(_ => IO.unit))
-        result <- compiled.run(ins).use(out => IO(out.toArray))
+        result <- c.run(ins).use(out => IO(out.toArray))
         t1     <- IO.monotonic
-      yield ((t1 - t0).toNanos / 1e6 / runs, result)
+      yield ((t1 - t0).toNanos / 1e6, result)
+
+    // both warmed up first, then timed in turn, so neither pays for the other's start-up
+    def timeBoth(m: C, p: C, ins: Ins): IO[((Double, Array[Float]), (Double, Array[Float]))] =
+      val warm = (once(m, ins) *> once(p, ins)).replicateA_(2)
+      warm *> (1 to runs).toList.foldLeft(IO.pure(((0.0, Array.emptyFloatArray), (0.0, Array.emptyFloatArray)))) { (acc, _) =>
+        for
+          sums <- acc
+          mrun <- once(m, ins)
+          prun <- once(p, ins)
+        yield ((sums._1._1 + mrun._1, mrun._2), (sums._2._1 + prun._1, prun._2))
+      }.map { case ((mt, mr), (pt, pr)) => ((mt / runs, mr), (pt / runs, pr)) }
 
     val tensors = (1 to 3).toList.traverse { k =>
       HostTensor.tabulate[IO, F32](shape)(i => ((i(_X) * 7 + i(_Y) * k) % 101).toFloat / 10f)
     }
-    CpuExecutor.resource[IO].use { ex =>
+    executor.use { ex =>
       tensors.use { ts =>
         val ins = (ts(0), ts(1), ts(2))
         for
           m <- ex.compile(asMap, Sizing.empty)
           p <- ex.compile(asPrimitives, Sizing.empty)
-          mapped <- time(m, ins)
-          prims  <- time(p, ins)
+          both   <- timeBoth(m, p, ins)
+          (mapped, prims) = both
           (mapMs, primMs) = (mapped._1, prims._1)
-          same = java.util.Arrays.equals(mapped._2, prims._2)
-          _ <- IO.println(String.format(Locale.ROOT, "%d × %d f32, %d runs each", size, size, runs))
+          // equal, but on a GPU a product and a sum may be fused into one rounding
+          same = java.util.Arrays.equals(mapped._2, prims._2) ||
+            mapped._2.indices.forall(i => math.abs(mapped._2(i) - prims._2(i)) <= 1e-5f * math.max(1f, math.abs(prims._2(i))))
+          _ <- IO.println(String.format(Locale.ROOT, "%d × %d f32, %d runs each, on the %s", size, size, runs, ex.toString))
           _ <- IO.println(String.format(Locale.ROOT, "  one map:     %8.1f ms per run", mapMs))
           _ <- IO.println(String.format(Locale.ROOT, "  primitives:  %8.1f ms per run", primMs))
           _ <- IO.println(String.format(Locale.ROOT, "  the map takes %.0f%% of the primitives' time; results %s", 100 * mapMs / primMs, if same then "agree" else "DIFFER"))

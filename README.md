@@ -9,8 +9,7 @@ inside cats-effect.
 There are two executors: a single-threaded CPU executor, the reference every other result is
 checked against, and a PJRT executor, which translates programs to StableHLO and runs them
 through XLA on CPUs, NVIDIA GPUs and Google TPUs. Thirteen primitive operations, among them
-`map` for element-wise formulas (on the CPU executor so far), loops that keep their state on
-the device, and Conway's Game of Life, written two ways, as a worked example.
+`map` for element-wise formulas, loops that keep their state on the device, and Conway's Game of Life, written two ways, as a worked example.
 
 | Platform | PJRT plugin | Tested | Life, loop version, 10,000 × 10,000 |
 |---|---|---|---|
@@ -107,7 +106,7 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
 - **Formulas, once per element.** `map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)`
   writes element-wise arithmetic as a Scala lambda over symbolic scalars, which builds a
   formula rather than computing; executors translate it, the CPU executor into one pass over
-  memory. [Element-wise formulas](docs/guide.md#element-wise-formulas-with-map) [Programs](docs/guide.md#programs) ·
+  memory and the PJRT executor into StableHLO that XLA fuses into one kernel. [Element-wise formulas](docs/guide.md#element-wise-formulas-with-map) [Programs](docs/guide.md#programs) ·
   [Operations](docs/operations.md)
 - **Sizes come in at compile time.** A program is written against size variables; `compile`
   binds them, checks the sizes, and plans the work. `run` only follows the plan, so a program

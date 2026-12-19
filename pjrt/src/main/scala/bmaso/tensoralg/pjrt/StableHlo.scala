@@ -213,11 +213,15 @@ private[pjrt] object StableHlo:
         s"""(${operands.map(_._2).mkString(", ")}) -> $out"""
       result
 
-    // A constant of type `t` with every element `value`, a host value of `kind` (a splat:
-    // the hex of one element fills the whole tensor).
+    // A tensor with `sizes` and every element `value`, a host value of `kind`: a scalar
+    // constant, broadcast to the shape. (A constant of the whole shape would be kept in memory
+    // by XLA, and read like any other tensor; a broadcast scalar is folded into the kernels.)
     private def splat(result: String, kind: ElemKind, value: Any, sizes: List[Long]): String =
-      val t = tensorType(sizes, kind)
-      op(result, "constant", Nil, s"""value = ${StableHlo.dense(kind, List(value), Nil)} : $t""", t)
+      val scalar = tensorType(Nil, kind)
+      if sizes.isEmpty then op(result, "constant", Nil, s"""value = ${StableHlo.dense(kind, List(value), Nil)} : $scalar""", scalar)
+      else
+        val c = op(s"${result}_c", "constant", Nil, s"""value = ${StableHlo.dense(kind, List(value), Nil)} : $scalar""", scalar)
+        op(result, "broadcast_in_dim", List((c, scalar)), s"broadcast_dimensions = ${i64s(Nil)}", tensorType(sizes, kind))
 
     // A comparison of `a` and `b`, both of type `t` with `sizes`, giving booleans; with
     // `kind`, the comparison type is written out.
@@ -254,25 +258,25 @@ private[pjrt] object StableHlo:
       lines += s"""$indent"stablehlo.return"($result) : ($scalar) -> ()"""
       indent = "    "
 
-    // The larger (`max`) or smaller of the scalars `a` and `b`, written out with comparisons
+    // The larger (`max`) or smaller of `a` and `b` (scalars, or tensors with `sizes`), written out with comparisons
     // and selects: NaN wins, and -0.0 is smaller than 0.0. StableHLO's own `maximum` and
     // `minimum` don't promise either (XLA's CPU backend drops NaNs by default), comparisons do.
-    private def floatingExtreme(name: String, max: Boolean, a: String, b: String, kind: ElemKind): String =
-      val t       = tensorType(Nil, kind)
-      def bool    = tensorTypeOf(Nil, "i1")
-      val nanA    = compare(s"${name}_nana", "NE", a, a, t, Nil)
-      val nanB    = compare(s"${name}_nanb", "NE", b, b, t, Nil)
-      val aWins   = compare(s"${name}_awins", if max then "GT" else "LT", a, b, t, Nil)
-      val bWins   = compare(s"${name}_bwins", if max then "LT" else "GT", a, b, t, Nil)
+    private def floatingExtreme(name: String, max: Boolean, a: String, b: String, kind: ElemKind, sizes: List[Long] = Nil): String =
+      val t       = tensorType(sizes, kind)
+      def bool    = tensorTypeOf(sizes, "i1")
+      val nanA    = compare(s"${name}_nana", "NE", a, a, t, sizes)
+      val nanB    = compare(s"${name}_nanb", "NE", b, b, t, sizes)
+      val aWins   = compare(s"${name}_awins", if max then "GT" else "LT", a, b, t, sizes)
+      val bWins   = compare(s"${name}_bwins", if max then "LT" else "GT", a, b, t, sizes)
       // a tie: equal values have the same bits, except +0.0 and -0.0, which the sign bit
       // resolves, read through a bitcast to the integer of the same width: for `max` the
       // one without it, for `min` the one with it. (Arithmetic, such as +0 + -0 being +0,
       // isn't safe here: XLA's GPU compiler doesn't keep signed zeros through it.)
       val bitsKind = if kind == ElemKind.F32 then ElemKind.I32 else ElemKind.I64
-      val bitsT    = tensorType(Nil, bitsKind)
+      val bitsT    = tensorType(sizes, bitsKind)
       val bitsA    = op(s"${name}_bitsa", "bitcast_convert", List((a, t)), "", bitsT)
-      val bitsZero = splat(s"${name}_bitszero", bitsKind, ElemType.of(bitsKind).zero, Nil)
-      val signA    = compare(s"${name}_signa", "LT", bitsA, bitsZero, bitsT, Nil, Some(bitsKind))
+      val bitsZero = splat(s"${name}_bitszero", bitsKind, ElemType.of(bitsKind).zero, sizes)
+      val signA    = compare(s"${name}_signa", "LT", bitsA, bitsZero, bitsT, sizes, Some(bitsKind))
       val tie =
         if max then op(s"${name}_tie", "select", List((signA, bool), (b, t), (a, t)), "", t)
         else op(s"${name}_tie", "select", List((signA, bool), (a, t), (b, t)), "", t)
@@ -280,6 +284,161 @@ private[pjrt] object StableHlo:
       val r2  = op(s"${name}_r2", "select", List((aWins, bool), (a, t), (r1, t)), "", t)
       val r3  = op(s"${name}_r3", "select", List((nanB, bool), (b, t), (r2, t)), "", t)
       op(s"${name}_r", "select", List((nanA, bool), (a, t), (r3, t)), "", t)
+
+    // A map: one value of the result's shape per node of its formula, in dependency order, so
+    // a node used twice is computed once; XLA fuses them. Scalar operands are broadcast, and
+    // literals are constants of the result's shape. Where StableHLO leaves a result to the
+    // implementation, or differs from the operations reference, it is written out.
+    private def mapped(m: Mapped[?], name: String): String =
+      val out = shapes(m)
+      val sz  = sizes(out)
+      val bt  = tensorTypeOf(sz, "i1")
+      def t(kind: ElemKind): String = tensorType(sz, kind)
+      val operands = m.operands.zipWithIndex.map { (e, k) =>
+        if shapes(e) == out then values(e)
+        else op(s"${name}_op$k", "broadcast_in_dim", List((values(e), typeOf(e))), s"broadcast_dimensions = ${i64s(Nil)}", t(e.elemType.kind))
+      }
+      val nodes = ScalarNodes.inOrder(m.formula)
+      val names = new java.util.IdentityHashMap[Scalar[?], String]()
+      def v(s: Scalar[?]): String = names.get(s)
+      def constant(n: String, kind: ElemKind, value: Any): String = splat(n, kind, value, sz)
+      def isSigned(kind: ElemKind): Boolean = kind == ElemKind.I32 || kind == ElemKind.I64
+
+      // Integer division or remainder: the divisor is made safe (1) where it is 0, or where the
+      // most negative value is divided by -1, which can trap; then the results the operations
+      // reference gives: x / 0 is -1 (255 for U8), MIN / -1 is MIN, x % 0 is x, MIN % -1 is 0.
+      def integerDivision(n: String, divide: Boolean, a: String, b: String, kind: ElemKind): String =
+        val ty     = t(kind)
+        val et     = ElemType.of(kind)
+        val zero   = constant(s"${n}_zero", kind, et.zero)
+        val one    = constant(s"${n}_one", kind, et.one)
+        val byZero = compare(s"${n}_byzero", "EQ", b, zero, ty, sz, Some(kind))
+        val overflow =
+          if !isSigned(kind) then None
+          else
+            val (lowest, _) = StableHlo.integerRange(kind)
+            val minusOne    = constant(s"${n}_m1", kind, if kind == ElemKind.I64 then -1L else -1)
+            val isLowest    = compare(s"${n}_islow", "EQ", a, constant(s"${n}_low", kind, lowest), ty, sz, Some(kind))
+            val byMinusOne  = compare(s"${n}_bym1", "EQ", b, minusOne, ty, sz, Some(kind))
+            Some((op(s"${n}_ovf", "and", List((isLowest, bt), (byMinusOne, bt)), "", bt), lowest))
+        val unsafe = overflow.fold(byZero)((o, _) => op(s"${n}_unsafe", "or", List((byZero, bt), (o, bt)), "", bt))
+        val safe   = select(s"${n}_safe", unsafe, one, b, ty, sz)
+        val q      = op(s"${n}_q", if divide then "divide" else "remainder", List((a, ty), (safe, ty)), "", ty)
+        if divide then
+          val r1 = overflow.fold(q)((o, lowest) => select(s"${n}_r1", o, constant(s"${n}_lowr", kind, lowest), q, ty, sz))
+          val byZeroResult = constant(s"${n}_dz", kind, if kind == ElemKind.U8 then 255 else if kind == ElemKind.I64 then -1L else -1)
+          select(n, byZero, byZeroResult, r1, ty, sz)
+        else
+          val r1 = overflow.fold(q)((o, _) => select(s"${n}_r1", o, zero, q, ty, sz))
+          select(n, byZero, a, r1, ty, sz)
+
+      def unary(n: String, u: ScalarUnary[?]): String =
+        val kind = u.elemType.kind
+        val a    = v(u.a)
+        val ty   = t(kind)
+        def plain(opName: String) = op(n, opName, List((a, ty)), "", ty)
+        u.op match
+          case UnaryOp.Neg if kind == ElemKind.U8 =>
+            op(n, "subtract", List((constant(s"${n}_zero", kind, 0), ty), (a, ty)), "", ty)
+          case UnaryOp.Neg => plain("negate")
+          case UnaryOp.Abs if kind == ElemKind.U8 => a
+          case UnaryOp.Abs if isSigned(kind) =>
+            // the most negative value is its own absolute value: negate wraps
+            val negative = compare(s"${n}_neg", "LT", a, constant(s"${n}_zero", kind, ElemType.of(kind).zero), ty, sz, Some(kind))
+            select(n, negative, op(s"${n}_minus", "negate", List((a, ty)), "", ty), a, ty, sz)
+          case UnaryOp.Abs   => plain("abs")
+          case UnaryOp.Not   => plain("not")
+          case UnaryOp.Sqrt  => plain("sqrt")
+          case UnaryOp.Exp   => plain("exponential")
+          case UnaryOp.Log   => plain("log")
+          case UnaryOp.Sin   => plain("sine")
+          case UnaryOp.Cos   => plain("cosine")
+          case UnaryOp.Tanh  => plain("tanh")
+          case UnaryOp.Floor => plain("floor")
+
+      def binary(n: String, b: ScalarBinary[?]): String =
+        val kind = b.elemType.kind
+        val (x, y) = (v(b.a), v(b.b))
+        val ty   = t(kind)
+        def plain(opName: String) = op(n, opName, List((x, ty), (y, ty)), "", ty)
+        val floating = !kind.isInteger
+        b.op match
+          case BinaryOp.Add => plain("add")
+          case BinaryOp.Sub => plain("subtract")
+          case BinaryOp.Mul => plain("multiply")
+          case BinaryOp.Div => if floating then plain("divide") else integerDivision(n, divide = true, x, y, kind)
+          case BinaryOp.Rem => if floating then plain("remainder") else integerDivision(n, divide = false, x, y, kind)
+          case BinaryOp.Min => if floating then floatingExtreme(n, max = false, x, y, kind, sz) else plain("minimum")
+          case BinaryOp.Max => if floating then floatingExtreme(n, max = true, x, y, kind, sz) else plain("maximum")
+          case BinaryOp.Pow =>
+            // StrictMath.pow's corners where XLA's power, following C, differs: ±1 to an
+            // infinite or NaN power is NaN, not 1
+            val r       = op(s"${n}_pow", "power", List((x, ty), (y, ty)), "", ty)
+            val one     = constant(s"${n}_one", kind, if kind == ElemKind.F32 then 1f else 1.0)
+            val inf     = constant(s"${n}_inf", kind, if kind == ElemKind.F32 then Float.PositiveInfinity else Double.PositiveInfinity)
+            val nan     = constant(s"${n}_nan", kind, if kind == ElemKind.F32 then Float.NaN else Double.NaN)
+            val unit    = compare(s"${n}_unit", "EQ", op(s"${n}_absx", "abs", List((x, ty)), "", ty), one, ty, sz, Some(kind))
+            val infY    = compare(s"${n}_infy", "EQ", op(s"${n}_absy", "abs", List((y, ty)), "", ty), inf, ty, sz, Some(kind))
+            val nanY    = compare(s"${n}_nany", "NE", y, y, ty, sz, Some(kind))
+            val special = op(s"${n}_special", "or", List((infY, bt), (nanY, bt)), "", bt)
+            val corner  = op(s"${n}_corner", "and", List((unit, bt), (special, bt)), "", bt)
+            select(n, corner, nan, r, ty, sz)
+          case BinaryOp.And => plain("and")
+          case BinaryOp.Or  => plain("or")
+          case BinaryOp.Xor => plain("xor")
+
+      nodes.zipWithIndex.foreach { (s, k) =>
+        val n = if s eq m.formula then name else s"${name}_node$k"
+        val value = s match
+          case p: ScalarParam[?]   => operands(p.index)
+          case l: ScalarLiteral[?] => constant(n, l.elemType.kind, l.value)
+          case u: ScalarUnary[?]   => unary(n, u)
+          case b: ScalarBinary[?]  => binary(n, b)
+          case c: ScalarCompare[?] =>
+            val direction = c.op match
+              case Comparison.Eq => "EQ"
+              case Comparison.Ne => "NE"
+              case Comparison.Lt => "LT"
+              case Comparison.Le => "LE"
+              case Comparison.Gt => "GT"
+              case Comparison.Ge => "GE"
+            val kind = c.a.elemType.kind
+            compare(n, direction, v(c.a), v(c.b), t(kind), sz, Some(kind))
+          case sel: ScalarSelect[?] => select(n, v(sel.p), v(sel.onTrue), v(sel.onFalse), t(sel.elemType.kind), sz)
+          case c: ScalarCast[?]     => castValue(n, v(c.a), c.a.elemType.kind, c.elemType.kind, sz)
+        names.put(s, value)
+      }
+      v(m.formula)
+
+    // `in`, of element kind `from` with `sz`, converted to `to` by the cast primitive's rules.
+    private def castValue(name: String, in: String, from: ElemKind, to: ElemKind, sz: List[Long]): String =
+      val kind   = to
+      val t      = tensorType(sz, from)
+      val target = tensorType(sz, to)
+      if from == kind then in
+      else if kind == ElemKind.Bool then
+        // to Bool: whether the value isn't zero (NaN is true, -0.0 false)
+        val zero = splat(s"${name}_zero", from, ElemType.of(from).zero, sz)
+        compare(name, "NE", in, zero, t, sz, Some(from))
+      else if from.isInteger || !kind.isInteger then op(name, "convert", List((in, t)), "", target)
+      else
+        // Floating point to integer: truncate, saturate, NaN to 0. `convert` is only relied
+        // on for values in range; out-of-range conversions are implementation-defined.
+        val (lo, hi)        = StableHlo.integerRange(kind)
+        val (above, below)  = StableHlo.saturationBounds(kind, from)
+        val converted       = op(s"${name}_conv", "convert", List((in, t)), "", target)
+        val aboveBound      = splat(s"${name}_hib", from, above, sz)
+        val big             = compare(s"${name}_big", "GE", in, aboveBound, t, sz)
+        val (dir, belowVal) = below
+        val belowBound      = splat(s"${name}_lob", from, belowVal, sz)
+        val small           = compare(s"${name}_small", dir, in, belowBound, t, sz)
+        val nan             = compare(s"${name}_nan", "NE", in, in, t, sz)
+        val hiValue         = splat(s"${name}_hi", kind, hi, sz)
+        val loValue         = splat(s"${name}_lo", kind, lo, sz)
+        val zero            = splat(s"${name}_zero", kind, ElemType.of(kind).zero, sz)
+        val s1              = select(s"${name}_s1", small, loValue, converted, target, sz)
+        val s2              = select(s"${name}_s2", big, hiValue, s1, target, sz)
+        select(name, nan, zero, s2, target, sz)
 
     // `value`, of type `from`, reshaped to type `to`, unless they are the same.
     private def reshaped(result: String, value: String, from: String, to: String): String =
@@ -480,35 +639,7 @@ private[pjrt] object StableHlo:
           reshaped(name, result, workT, typeOf(w))
 
         case c: Cast[?] =>
-          val from = c.input.elemType.kind
-          val in   = values(c.input)
-          val t    = typeOf(c.input)
-          if from == kind then in
-          else if kind == ElemKind.Bool then
-            // to Bool: whether the value isn't zero (NaN is true, -0.0 false)
-            val zero = splat(s"${name}_zero", from, ElemType.of(from).zero, sizes(out))
-            compare(name, "NE", in, zero, t, sizes(out), Some(from))
-          else if from.isInteger || !kind.isInteger then op(name, "convert", List((in, t)), "", typeOf(c))
-          else
-            // Floating point to integer: truncate, saturate, NaN to 0. `convert` is only relied
-            // on for values in range; out-of-range conversions are implementation-defined.
-            val sz              = sizes(out)
-            val (lo, hi)        = StableHlo.integerRange(kind)
-            val (above, below)  = StableHlo.saturationBounds(kind, from)
-            val converted       = op(s"${name}_conv", "convert", List((in, t)), "", typeOf(c))
-            val aboveBound      = splat(s"${name}_hib", from, above, sz)
-            val big             = compare(s"${name}_big", "GE", in, aboveBound, t, sz)
-            val (dir, belowVal) = below
-            val belowBound      = splat(s"${name}_lob", from, belowVal, sz)
-            val small           = compare(s"${name}_small", dir, in, belowBound, t, sz)
-            val nan             = compare(s"${name}_nan", "NE", in, in, t, sz)
-            val hiValue         = splat(s"${name}_hi", kind, hi, sz)
-            val loValue         = splat(s"${name}_lo", kind, lo, sz)
-            val zero            = splat(s"${name}_zero", kind, ElemType.of(kind).zero, sz)
-            val target          = typeOf(c)
-            val s1              = select(s"${name}_s1", small, loValue, converted, target, sz)
-            val s2              = select(s"${name}_s2", big, hiValue, s1, target, sz)
-            select(name, nan, zero, s2, target, sz)
+          castValue(name, values(c.input), c.input.elemType.kind, kind, sizes(out))
 
         case c: Compare[?] =>
           val t = typeOf(c.a)
@@ -525,8 +656,7 @@ private[pjrt] object StableHlo:
           val t = typeOf(s)
           op(name, "select", List((values(s.p), typeOf(s.p)), (values(s.onTrue), t), (values(s.onFalse), t)), "", t)
 
-        case _: Mapped[?] =>
-          throw new CompileException("map isn't supported by the PJRT executor yet")
+        case m: Mapped[?] => mapped(m, name)
 
         case g: Gather[?] =>
           val n         = shapes(g.table).elementCount

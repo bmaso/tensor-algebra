@@ -50,6 +50,8 @@ object Chains:
     case CompareSelectS(op: Comparison, threshold: Long, offset: Offset)
     /** A windowed reduction with an odd-sized window, anchored at its centre. */
     case WindowS(window: Shape, op: Reduction)
+    /** A `map` of the tensor and a translation of it, combined by `op`: a stencil's shape. */
+    case MapS(op: BinaryOp, offset: Offset)
 
   /** `s` with size `n` along `d`. */
   def withSize(s: Shape, d: Dim, n: Long): Shape =
@@ -75,6 +77,8 @@ object Chains:
       val t  = ReferenceModel.cast(ElemKind.I64, et.kind, threshold).asInstanceOf[HostOf[E]]
       e.compare(op, t).select(e, e.translate(offset))
     case Step.WindowS(window, op) => e.reduceWindow(window)(op)
+    case Step.MapS(op, offset) =>
+      Mapped.build[E](List(e, e.translate(offset)), ps => new ScalarBinary[E](op, ps(0).asInstanceOf[Scalar[E]], ps(1).asInstanceOf[Scalar[E]]))
 
   /** The shape after `step`. */
   def nextShape(s: Shape, step: Step): Shape = step match
@@ -92,6 +96,7 @@ object Chains:
     case Step.ReduceS(dims, _)  => Shape(s.support.toList.filterNot(dims.contains).map(d => d := s(d))*)
     case Step.CompareSelectS(_, _, _) => s
     case Step.WindowS(_, _)           => s
+    case Step.MapS(_, _)              => s
 
   /** The element type's arithmetic for `op`, on host values. */
   def combiner[E](op: Reduction)(using et: ElemType[E]): (et.Host, et.Host) => et.Host = op match
@@ -121,6 +126,9 @@ object Chains:
         val centre = Index(window.support.toList.map(d => d := window(d) / 2)*)
         val fill   = Reduction.identity(op, et.kind).asInstanceOf[et.Host]
         ReferenceModel.reduceWindow(s, f, window, centre, fill, combiner[E](op))
+      case Step.MapS(op, offset) =>
+        val shifted = ReferenceModel.translate(s, f, offset, zero)
+        i => ScalarReference.binary(op, et.kind, f(i), shifted(i)).asInstanceOf[et.Host]
 
   val smallDims = List(_X, _Y, _Z, _W)
 
@@ -181,7 +189,12 @@ object Chains:
         sizes <- Gen.listOfN(dims.size, Gen.oneOf(1L, 3L))
         op    <- Gen.oneOf(Reduction.values.toList)
       yield Step.WindowS(Shape(dims.toList.zip(sizes).map((d, n) => d := n)*), op)
-    Gen.oneOf(slice, broadcast, pivot, reshape, translate, roll, stack, reduce, compareSelect, window)
+    val mapped =
+      for
+        op      <- Gen.oneOf(BinaryOp.Add, BinaryOp.Mul, BinaryOp.Min, BinaryOp.Max)
+        amounts <- Gen.listOfN(s.order, Gen.choose(-2L, 2L))
+      yield Step.MapS(op, Offset(s.support.toList.zip(amounts).map((d, a) => d := a)*))
+    Gen.oneOf(slice, broadcast, pivot, reshape, translate, roll, stack, reduce, compareSelect, window, mapped)
 
   def genChain(s: Shape, length: Int): Gen[List[Step]] =
     if length == 0 then Gen.const(Nil)

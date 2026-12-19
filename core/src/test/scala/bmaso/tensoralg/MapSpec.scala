@@ -10,7 +10,7 @@ import OperationTesting.bits
   * [[ScalarReference]]; formulas written with the public API; operands through views; scalar
   * operands; loops; and the errors.
   */
-abstract class MapSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false)
+abstract class MapSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false, rules: FloatRules = FloatRules.exact)
     extends OperationSuite(executor, bothWays):
 
   import MapSuite.*
@@ -24,16 +24,34 @@ abstract class MapSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean 
       }
     })
 
-  /** Checks `formula`, over operands holding `columns` (one list per operand, all one length),
-    * against the reference model, bit for bit. */
-  def checkFormula(kinds: List[ElemKind], columns: List[List[Any]])(formula: List[Scalar[?]] => Scalar[?]): IO[Unit] =
+  /** Checks `formula`, one operation named `op`, over operands holding `columns` (one list per
+    * operand, all one length), against the reference model: bit for bit where the rules make
+    * `op` exact, otherwise within its ulp bound. Where the rules say `op` doesn't handle
+    * subnormal values, results with a subnormal argument aren't checked, and a subnormal result
+    * may be zero. */
+  def checkFormula(kinds: List[ElemKind], columns: List[List[Any]], op: String)(formula: List[Scalar[?]] => Scalar[?]): IO[Unit] =
     val operands = kinds.zip(columns).map((k, vs) => constOf(k, vs))
     val m        = Mapped.build[Any](operands, ps => formula(ps).asInstanceOf[Scalar[Any]]).asInstanceOf[Mapped[Any]]
+    val kind     = m.elemType.kind
+    val ulps     = rules.bound(op, kinds.head)
     values(m).map { actual =>
-      val n        = columns.head.size
-      val expected = (0 until n).toList.map(i => ScalarReference.eval(m.formula, k => columns(k)(i)))
-      assertEquals(bits(actual), bits(expected))
+      val wrong = actual.indices.toList.flatMap { i =>
+        val expected = ScalarReference.eval(m.formula, k => columns(k)(i))
+        def ok(e: Any) = rules.agrees(kind, e, actual(i), ulps)
+        val flushedOk = rules.flushesSubnormals(op) &&
+          (columns.exists(c => FloatRules.isSubnormal(c(i))) || ok(FloatRules.flushed(expected)))
+        if ok(expected) || flushedOk then None
+        else Some(s"${columns.map(_(i)).mkString("(", ", ", ")")}: expected $expected, got ${actual(i)}")
+      }
+      assert(wrong.isEmpty, s"$op on ${kinds.map(_.name).mkString(", ")}, within $ulps ulps:\n  " + wrong.take(20).mkString("\n  "))
     }
+
+  /** Checks a formula's floating-point results: exactly on the CPU executor, and by
+    * the rules' formula tolerance relative to `scale`, its largest intermediate, elsewhere. */
+  def assertFormula(actual: List[Any], expected: List[Any], scale: Double): Unit =
+    if rules == FloatRules.exact then assertEquals(bits(actual), bits(expected))
+    else
+      assert(actual.zip(expected).forall((a, e) => rules.formulaAgrees(e, a, scale)), s"expected $expected, got $actual")
 
   // --- every operation, at the edges ---------------------------------------------------------
 
@@ -43,31 +61,31 @@ abstract class MapSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean 
 
     ScalarReference.unaryOps(kind).foreach { op =>
       test(s"${op.name} on ${kind.name}, at the edge values"):
-        checkFormula(List(kind), List(edges))(ps => new ScalarUnary[Any](op, ps(0).asInstanceOf[Scalar[Any]]))
+        checkFormula(List(kind), List(edges), op.name)(ps => new ScalarUnary[Any](op, ps(0).asInstanceOf[Scalar[Any]]))
     }
 
     ScalarReference.binaryOps(kind).foreach { op =>
       test(s"${op.name} on ${kind.name}, for every pair of edge values"):
-        checkFormula(List(kind, kind), List(pairs.map(_._1), pairs.map(_._2))) { ps =>
+        checkFormula(List(kind, kind), List(pairs.map(_._1), pairs.map(_._2)), op.name) { ps =>
           new ScalarBinary[Any](op, ps(0).asInstanceOf[Scalar[Any]], ps(1).asInstanceOf[Scalar[Any]])
         }
     }
 
     test(s"comparisons on ${kind.name}, for every pair of edge values"):
       Comparison.values.toList.foldLeft(IO.unit) { (acc, op) =>
-        acc *> checkFormula(List(kind, kind), List(pairs.map(_._1), pairs.map(_._2))) { ps =>
+        acc *> checkFormula(List(kind, kind), List(pairs.map(_._1), pairs.map(_._2)), "compare") { ps =>
           new ScalarCompare[Any](op, ps(0).asInstanceOf[Scalar[Any]], ps(1).asInstanceOf[Scalar[Any]])
         }
       }
 
     test(s"casts from ${kind.name} to every type, at the edge values"):
       ElemKind.values.toList.foldLeft(IO.unit) { (acc, to) =>
-        acc *> checkFormula(List(kind), List(edges))(ps => new ScalarCast[Any](ps(0), ElemType.of(to).asInstanceOf[ElemType[Any]]))
+        acc *> checkFormula(List(kind), List(edges), "cast")(ps => new ScalarCast[Any](ps(0), ElemType.of(to).asInstanceOf[ElemType[Any]]))
       }
 
     test(s"select of ${kind.name}"):
       val flags = edges.indices.toList.map(_ % 3 == 0)
-      checkFormula(List(ElemKind.Bool, kind, kind), List(flags, edges, edges.reverse)) { ps =>
+      checkFormula(List(ElemKind.Bool, kind, kind), List(flags, edges, edges.reverse), "select") { ps =>
         new ScalarSelect[Any](ps(0).asInstanceOf[Scalar[Bool]], ps(1).asInstanceOf[Scalar[Any]], ps(2).asInstanceOf[Scalar[Any]])
       }
   }
@@ -81,7 +99,7 @@ abstract class MapSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean 
     values(map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)).map(assertEquals(_, List(3f, 2f, 1f, 2f)))
 
   test("Double and Int plain values in an F32 formula are rounded to F32"):
-    values(map(f32(2)(1f, 2f))(a => a * 0.1 + 3)).map(assertEquals(_, List(1f * 0.1f + 3f, 2f * 0.1f + 3f)))
+    values(map(f32(2)(1f, 2f))(a => a * 0.1 + 3)).map(assertFormula(_, List(1f * 0.1f + 3f, 2f * 0.1f + 3f), 3.2))
 
   test("Int plain values in an I64 formula"):
     values(map(i64(2)(5L, -5L))(a => a * 3 + 1L)).map(assertEquals(_, List(16L, -14L)))
@@ -107,7 +125,7 @@ abstract class MapSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean 
         f(StrictMath.sqrt) + f(d => StrictMath.log(StrictMath.exp(d).toFloat.toDouble)) - f(StrictMath.sin) * f(StrictMath.cos) +
           f(StrictMath.tanh) + f(StrictMath.floor) + StrictMath.pow(x.toDouble, 1.5).toFloat
       }
-      assertEquals(r, expected)
+      assertFormula(r, expected, 22026.5) // exp(10), the largest intermediate
     }
 
   test("a shared subexpression is computed once per element, with the same result"):
