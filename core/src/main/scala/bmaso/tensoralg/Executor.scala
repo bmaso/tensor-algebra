@@ -17,6 +17,14 @@ trait Executor[F[_]]:
     */
   def compile[I, O](program: Program[I, O], sizing: Sizing): F[Compiled[F, I, O]]
 
+  /** Prepares `loop` to run with the sizes in `sizing`: its body, and its condition if it has
+    * one, are compiled as programs.
+    *
+    * @note raises [[CompileException]] if [[compile]] would for the body or condition, or if
+    *   the body gives a state tensor a different shape than it has, for these sizes
+    */
+  def compileLoop[S](loop: Loop[S], sizing: Sizing): F[CompiledLoop[F, S]]
+
   /** A new device tensor holding a copy of `t`'s elements. `t` may be changed or released
     * afterwards without affecting it.
     *

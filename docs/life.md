@@ -1,11 +1,16 @@
 # Life, step by step
 
-This walkthrough builds Conway's Game of Life as a tensor program, then runs it. The finished
-code is in the `examples` subproject, in package `bmaso.tensoralg.examples.life`.
+This walkthrough builds Conway's Game of Life as a tensor program, then runs it, twice. The
+first version, *classic*, uses only phase 1's operations: it encodes each cell and its
+neighbours as a number, and looks the rule up in a table. The second, *loop*, is written the
+way phase 2's operations allow, with a window sum, comparisons and a loop that keeps the grid
+on the device. Both give exactly the same generations. The finished code is in the `examples`
+subproject, in package `bmaso.tensoralg.examples.life`: `Life` and `LifeLoop`.
 
 Contents: [The rules](#the-rules) · [Neighbours as translations](#neighbours-as-translations) ·
 [Encoding each cell](#encoding-each-cell) · [The rule as a lookup](#the-rule-as-a-lookup) ·
-[The program](#the-program) · [Running it](#running-it) · [The big run](#the-big-run) ·
+[The program](#the-program) · [Running it](#running-it) ·
+[Life, written naturally](#life-written-naturally) · [The big run](#the-big-run) ·
 [Other automata](#other-automata)
 
 ## The rules
@@ -164,6 +169,79 @@ generation 0        generation 4
 `Pbm.write` writes snapshots as binary PBM images, one bit per cell, which most image viewers
 open.
 
+## Life, written naturally
+
+Phase 2 added three things that let Life be written as its rules are stated: a windowed sum,
+comparisons with `select`, and loops. This version is `LifeLoop`.
+
+### Neighbours as a window
+
+[`reduceWindow`](operations.md#reducewindow) combines each cell with the cells in a window
+around it. A 3 × 3 window centred on the cell, summed, counts the cell itself and its eight
+neighbours; cells beyond the edge read 0, dead, as before:
+
+```scala
+val s = grid.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)
+```
+
+In the glider grid:
+
+- the live cell at `(2, 2)` has 2 live neighbours, so its sum is 3;
+- the dead cell at `(1, 3)` has 3, so its sum is 3;
+- the live cell at `(0, 2)` has 1, so its sum is 2;
+- the live cell at `(1, 2)` has 3, so its sum is 4.
+
+### The rule as comparisons
+
+Because the sum counts the cell itself, the rules come down to two cases. A sum of 3 is
+either a dead cell with 3 neighbours, a birth, or a live cell with 2, a survival: alive
+either way. A sum of 4 is either a live cell with 3 neighbours, a survival, or a dead cell
+with 4, which stays dead: so the cell stays as it is. Every other sum is dead.
+[`compare`](operations.md#compare) and [`select`](operations.md#select) say exactly that:
+
+```scala
+def rule(grid: Expr[U8]): Expr[U8] =
+  val s = grid.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)
+  (s === 3).select(1, (s === 4).select(grid, 0))
+```
+
+So the cells at `(2, 2)` and `(1, 2)` survive, the cell at `(1, 3)` is born, and the cell at
+`(0, 2)` dies, as with the lookup: `rule` and `generation` compute the same grid.
+
+### Generations as a loop
+
+A [`Loop`](guide.md#loops) runs the rule generation after generation inside the executor:
+
+```scala
+val grid = Input[U8]("grid", ShapeExpr(_X := Life.Width, _Y := Life.Height))
+val loop = Loop("life")(grid)(rule)
+```
+
+`compileLoop` compiles it for a size, and the compiled loop runs as an fs2 stream of
+snapshots, one every `every` generations, until the limit:
+
+```scala
+val start = Grid.place(6, 6, (Pattern.Glider, 0, 0))
+
+executor.compileLoop(LifeLoop.loop, Sizing(Life.Width := 6, Life.Height := 6)).flatMap { compiled =>
+  HostTensor.fromBytes[IO](Shape(_X := 6, _Y := 6))(start).use { grid =>
+    compiled
+      .stream(grid, every = 4, maxIterations = Some(4))
+      .map(snapshot => (snapshot.iteration, snapshot.state.toBytes))
+      .compile
+      .toList
+  }
+}
+// generations 0 and 4: the same two grids as above
+```
+
+Where the classic version runs one program per generation, swapping two grids, the loop
+runs all the generations between two snapshots as one *chunk*. On the PJRT executor a chunk
+is a single device execution of a StableHLO `while`, and the grid stays in the device's memory
+from the first generation to the last; only snapshots are copied back. The CPU executor runs
+the same loop one generation at a time. The same code runs on either: pass
+`PjrtExecutor.fromEnvironment[IO]` instead of `CpuExecutor.resource[IO]`.
+
 ## The big run
 
 `LifeMain` runs Life on a random grid, printing the program's `explain`, the time each
@@ -192,6 +270,23 @@ no intermediate tensors at all. The CPU executor isn't meant to compete with it.
 simple reference that other executors are checked against; making programs fast (fusing
 operations, choosing loop orders and tiles, dividing the work between cores or a GPU's
 threads) is a planner's job.
+
+`LifeMain --program loop` runs the loop version instead, and `--executor pjrt` runs either on
+the PJRT executor, through the plugin `TENSORALG_PJRT_PLUGIN` names. On the same M3 Max, at
+10,000 × 10,000:
+
+| Executor | Classic | Loop |
+|---|---|---|
+| PJRT, XLA's CPU plugin | 24.5 ms | 13.6 ms |
+| CPU executor | 1,108 ms | 1,411 ms |
+
+On the PJRT executor, XLA fuses each version into a few loops over the grid and spreads them
+over the cores; the loop version's are the simpler, and it takes 44% less time. On the CPU
+executor, which computes every node in a pass of its own, the loop version's five passes
+cost more than the classic version's two. On a GPU or a TPU, where the loop version keeps the
+grid in the device's memory and the classic version copies it there and back every
+generation, the loop version is 10 to 17 times faster: 1.8 ms per generation on a TPU v5e.
+Every machine's numbers, and why, are in [Measurements](measurements.md).
 
 ## Other automata
 

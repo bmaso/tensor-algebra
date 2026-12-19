@@ -49,6 +49,25 @@ abstract class LifeRulesSuite(executor: Resource[IO, Executor[IO]], cpu: Boolean
       assert(lines.last.contains("8.0 KiB for intermediates"), lines.last)
     }
 
+  test("a window, compare and select express the rule: one generation equals the reference"):
+    // s is each cell plus its eight neighbours: alive next if s == 3, or s == 4 and alive now
+    def next(grid: Expr[U8]): Expr[U8] =
+      val s = grid.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)
+      (s === 3).select(1, (s === 4).select(grid, 0))
+    val (w, h) = (48, 40)
+    val shape  = Shape(_X := w, _Y := h)
+    val p      = Program("rule")(Input[U8]("grid", shape))(next)
+    lifeExecutor.use { ex =>
+      ex.compile(p, Sizing.empty).flatMap { c =>
+        (1L to 5L).toList.foldLeft(IO.unit) { (acc, seed) =>
+          val cells = Grid.random(w, h, seed, density = 0.4)
+          acc *> HostTensor.fromBytes[IO](shape)(cells).use { t =>
+            c.run(t).use(out => IO(assertEquals(out.toBytes.toList, LifeReference.step(w, h, cells).toList, s"seed $seed")))
+          }
+        }
+      }
+    }
+
 end LifeRulesSuite
 
 /** On the CPU executor. */

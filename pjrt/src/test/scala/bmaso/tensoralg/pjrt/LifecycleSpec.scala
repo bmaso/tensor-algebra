@@ -23,7 +23,7 @@ class LifecycleSpec extends PjrtSuite:
           yield out
         run.use: outputs =>
           val sum = Host.zeros(16)
-          outputs.head.toHost[IO](sum).map(_ => sum.toArray(JAVA_FLOAT).toList)
+          outputs.head.toHost[IO](sum, 1).map(_ => sum.toArray(JAVA_FLOAT).toList)
       for sums <- IO.parTraverseN(8)((1 to 1000).toList)(once)
       yield sums.zip(1 to 1000).foreach((sum, k) => assertEquals(sum, List((k + 1).toFloat, 2f, 3f, 4f)))
 
@@ -31,7 +31,7 @@ class LifecycleSpec extends PjrtSuite:
     client.toDevice[IO](Host.ints(1, 2, 3), ElemKind.I32, Seq(3), client.devices.head).use: buffer =>
       def once: IO[List[Byte]] =
         val back = Host.zeros(12)
-        buffer.toHost[IO](back).map(_ => Host.contents(back))
+        buffer.toHost[IO](back, 1).map(_ => Host.contents(back))
       for all <- IO.parTraverseN(100)(List.fill(100)(()))(_ => once)
       yield assert(all.forall(_ == Host.contents(Host.ints(1, 2, 3))))
 

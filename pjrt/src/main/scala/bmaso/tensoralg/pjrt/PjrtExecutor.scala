@@ -33,9 +33,11 @@ import bmaso.tensoralg.*
 object PjrtExecutor:
 
   /** A PJRT executor using the plugin library at `plugin`. Releasing it releases everything
-    * it compiled.
+    * it compiled. The client is created with the options in `TENSORALG_PJRT_CREATE_OPTIONS`,
+    * if it's set, such as `preallocate=false` for the CUDA plugin.
     *
-    * @note raises `IllegalArgumentException` if there is no usable plugin at `plugin`
+    * @note raises `IllegalArgumentException` if there is no usable plugin at `plugin`, or the
+    *   options variable is malformed
     */
   def resource[F[_]: Async](plugin: Path): Resource[F, Executor[F]] =
     Plugin.load[F](plugin).flatMap(build[F])
@@ -51,7 +53,8 @@ object PjrtExecutor:
 
   private def build[F[_]](plugin: Plugin)(using F: Async[F]): Resource[F, Executor[F]] =
     for
-      client <- plugin.client[F]
+      options <- Resource.eval(F.delay(ClientOptions.fromEnvironment))
+      client  <- plugin.client[F](options)
       device <- Resource.eval(F.delay(client.devices.headOption.getOrElse(
         throw new IllegalStateException(s"the PJRT plugin at ${plugin.path} has no devices")
       )))
@@ -89,26 +92,52 @@ private[pjrt] final class PjrtExecutor[F[_]](val client: Client, val device: Dev
 
   // --- compiling ----------------------------------------------------------------------------
 
+  def compileLoop[S](loop: Loop[S], sizing: Sizing): F[CompiledLoop[F, S]] =
+    F.delay {
+      checkAlive(new CompileException(_))
+      val bodyShapes      = Checks.bindShapes(loop.body, sizing)
+      val conditionShapes = loop.condition.fold(Map.empty[Expr[?], Shape])(Checks.bindShapes(_, sizing))
+      Loops.checkShapes(loop, bodyShapes)
+      (bodyShapes, StableHlo.loopModule(loop, bodyShapes, conditionShapes))
+    }.flatMap { (bodyShapes, module) =>
+      load(module, s"loop ${loop.name}", loop.state.size + 2).map { executable =>
+        val stateShapes = loop.state.map(bodyShapes)
+        val header =
+          s"compiled loop ${loop.name}${Loops.boundSizes(sizing)}, on PJRT (${client.platformName}): " +
+            "each chunk of iterations between snapshots runs as one execution of @main"
+        val explain = (header :: StableHlo.abbreviated(module).linesIterator.map("  " + _).toList).mkString("\n")
+        new SteppedCompiledLoop[F, S](this, loop, sizing, stateShapes, new PjrtLoopStepper[F](this, loop, stateShapes, executable), explain)
+      }
+    }
+
   def compile[I, O](program: Program[I, O], sizing: Sizing): F[Compiled[F, I, O]] =
     F.delay {
       checkAlive(new CompileException(_))
       val shapes = Checks.bindShapes(program, sizing)
       (shapes, StableHlo.module(program, shapes))
     }.flatMap { (shapes, module) =>
-      F.uncancelable { _ =>
-        client.compile[F](module).allocated.flatTap((_, release) => F.delay(finalizers.add(release)))
-      }.flatMap { (executable, _) =>
-        F.delay {
-          if executable.devices.headOption.map(_.address) != Some(device.handle.address) then
-            throw new CompileException(
-              s"the PJRT plugin compiled ${program.name} for a different device than the executor's (device ${device.id})"
-            )
-          if executable.numOutputs != program.outputs.size then
-            throw new CompileException(
-              s"the PJRT plugin compiled ${program.name} with ${executable.numOutputs} outputs, not ${program.outputs.size}"
-            )
-          new PjrtCompiled[F, I, O](this, program, sizing, shapes, executable, module)
-        }
+      load(module, program.name, program.outputs.size).map { executable =>
+        new PjrtCompiled[F, I, O](this, program, sizing, shapes, executable, module)
+      }
+    }
+
+  /** `module` compiled and loaded, released with the executor, and checked: on this
+    * executor's device, with `outputs` outputs.
+    *
+    * @param what what was compiled, for messages: a program's name, or `loop life`
+    */
+  private def load(module: String, what: String, outputs: Int): F[Executable] =
+    F.uncancelable { _ =>
+      client.compile[F](module).allocated.flatTap((_, release) => F.delay(finalizers.add(release)))
+    }.flatMap { (executable, _) =>
+      F.delay {
+        if executable.devices.headOption.map(_.address) != Some(device.handle.address) then
+          throw new CompileException(
+            s"the PJRT plugin compiled $what for a different device than the executor's (device ${device.id})"
+          )
+        if executable.numOutputs != outputs then
+          throw new CompileException(s"the PJRT plugin compiled $what with ${executable.numOutputs} outputs, not $outputs")
+        executable
       }
     }
 
@@ -138,13 +167,14 @@ private[pjrt] final class PjrtExecutor[F[_]](val client: Client, val device: Dev
       if into.shape != d.shape || into.elemType.kind != d.elemType.kind then
         throw new RunException(s"cannot copy $d into $into: the shapes or element types differ")
       src
-    }.flatMap(src => src.buffer.toHost[F](into.segment))
+    }.flatMap(src => src.buffer.toHost[F](into.segment, StableHlo.sizes(src.shape).size))
 
   def toHost[E](d: DeviceTensor[E]): Resource[F, HostTensor[E]] =
     Resource
       .eval(F.delay(own(d)))
       .flatMap(src =>
-        HostTensor.allocate[F, E](src.shape)(using src.elemType, F).evalTap(t => src.buffer.toHost[F](t.segment))
+        HostTensor.allocate[F, E](src.shape)(using src.elemType, F)
+          .evalTap(t => src.buffer.toHost[F](t.segment, StableHlo.sizes(src.shape).size))
       )
 
   /** `d` as this executor's device tensor.
@@ -235,7 +265,7 @@ private[pjrt] final class PjrtCompiled[F[_], I, O](
       Checks.validateRun(program, shapes, ins, outs)
       executor.checkAlive(new RunException(_))
       ins.traverse(executor.upload).flatMap(execute).use { buffers =>
-        outs.zip(buffers).traverse_((out, b) => b.toHost[F](out.segment))
+        outs.zip(buffers).traverse_((out, b) => b.toHost[F](out.segment, StableHlo.sizes(out.shape).size))
       }
     }
 

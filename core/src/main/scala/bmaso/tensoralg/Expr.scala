@@ -189,12 +189,58 @@ sealed abstract class Expr[E]:
     * @throws IllegalArgumentException if a dimension is named twice
     */
   final def reduce(dims: Dim*)(op: Reduction): Expr[E] =
+    checkArg(
+      elemType.kind != ElemKind.Bool || op == Reduction.Max || op == Reduction.Min,
+      s"`reduce` with ${op.toString} isn't defined for bool: use Max for any, Min for all, or cast to an integer type to count"
+    )
     if dims.isEmpty then this
     else
       dims.diff(dims.distinct).headOption.foreach { d =>
         checkArg(false, s"reduce names ${d.name} twice")
       }
       new Reduce[E](this, dims.toList, op)
+
+  /** Each element combined with its neighbours in a window around it: `grid.reduceWindow(Shape(_X
+    * := 3, _Y := 3))(Sum)` gives each cell the sum of the 3×3 block centred on it.
+    *
+    * The result's element at `i` combines, with `op`, this tensor's elements at `i + j − anchor`
+    * for every index `j` of `window`, in `window`'s layout order; positions outside this tensor
+    * read `fill`. The result has this tensor's shape.
+    *
+    * @param window the window's size along each dimension: any dimensions, in this tensor's
+    *   support or not
+    * @param anchor the window position that lines up with each element; by default the
+    *   window's centre, which needs an odd size along every dimension
+    * @param fill   what positions outside this tensor read; by default the identity of `op` (0
+    *   for `Sum`, 1 for `Product`, the lowest value for `Max`, the highest for `Min`), so that
+    *   they count for nothing
+    * @param op     how elements are combined, with `reduce`'s semantics
+    * @throws IllegalArgumentException if the window has an even size along a dimension and no
+    *   anchor is given, the anchor lies outside the window, `fill` isn't a valid element value,
+    *   or `op` is `Sum` or `Product` for `Bool`
+    */
+  final def reduceWindow(using et: ElemType[E])(
+      window: Shape,
+      anchor: Option[Index] = None,
+      fill: Option[et.Host] = None
+  )(op: Reduction): Expr[E] =
+    checkArg(
+      elemType.kind != ElemKind.Bool || op == Reduction.Max || op == Reduction.Min,
+      s"`reduceWindow` with ${op.toString} isn't defined for bool: use Max for any, Min for all, or cast to an integer type to count"
+    )
+    val at = anchor.getOrElse {
+      window.support.find(d => window(d) % 2 == 0).foreach { d =>
+        checkArg(false, s"reduceWindow needs an anchor for a window of even size ${window(d)} along ${d.name}")
+      }
+      Index(window.support.toList.map(d => d := window(d) / 2)*)
+    }
+    checkArg(
+      at.support.forall(d => at(d) < window(d)),
+      s"reduceWindow's anchor ${at.render} lies outside the window ${window.toExpr.render}"
+    )
+    val f = fill.map(et.check).getOrElse(Reduction.identity(op, elemType.kind))
+    if window.elementCount == 1 then this
+    else new ReduceWindow[E](this, window, at, op, f)
 
   /** This tensor's elements converted to element type `T`: `counts.cast[I32]`.
     *
@@ -246,6 +292,43 @@ sealed abstract class Expr[E]:
       case OutOfBounds.Clamp   => OutOfBounds.Clamp
     new Gather[E](this, indices, indexType.kind, policy)
 
+  /** Compares this tensor with `other`, element by element: true where `this(i) op other(i)`
+    * holds. `n.compare(Eq, 3)` is true where `n` is 3; `===`, `=!=`, `<`, `<=`, `>` and `>=`
+    * are shorter forms.
+    *
+    * Integers compare exactly, and `U8` unsigned. Floating point follows IEEE 754: NaN is
+    * unequal to everything, itself included, and -0.0 equals 0.0. `Bool` orders `false` first.
+    *
+    * `other` is a tensor of the same element type and shape, or a plain value, which takes
+    * this tensor's shape and element type: see the guide's "Plain values in operations".
+    *
+    * @throws IllegalArgumentException if a plain value isn't valid for the element type, or
+    *   the shapes differ along a dimension of known size (size variables are checked when the
+    *   program is compiled)
+    */
+  final def compare(op: Comparison, other: Expr[E] | HostOf[E]): Expr[Bool] =
+    val b = Expr.operand(this, elemType, other)
+    Elementwise.mismatch("compare", List(this, b)).foreach(message => throw new IllegalArgumentException(message))
+    new Compare[E](this, b, op)
+
+  /** True where this tensor equals `other`: `compare(Eq, other)`. */
+  final def ===(other: Expr[E] | HostOf[E]): Expr[Bool] = compare(Comparison.Eq, other)
+
+  /** True where this tensor differs from `other`: `compare(Ne, other)`. */
+  final def =!=(other: Expr[E] | HostOf[E]): Expr[Bool] = compare(Comparison.Ne, other)
+
+  /** True where this tensor is less than `other`: `compare(Lt, other)`. */
+  final def <(other: Expr[E] | HostOf[E]): Expr[Bool] = compare(Comparison.Lt, other)
+
+  /** True where this tensor is at most `other`: `compare(Le, other)`. */
+  final def <=(other: Expr[E] | HostOf[E]): Expr[Bool] = compare(Comparison.Le, other)
+
+  /** True where this tensor is greater than `other`: `compare(Gt, other)`. */
+  final def >(other: Expr[E] | HostOf[E]): Expr[Bool] = compare(Comparison.Gt, other)
+
+  /** True where this tensor is at least `other`: `compare(Ge, other)`. */
+  final def >=(other: Expr[E] | HostOf[E]): Expr[Bool] = compare(Comparison.Ge, other)
+
   /** Checks that can only be made once every node's concrete shape is known.
     * @return a message describing the first problem found, if any
     */
@@ -257,6 +340,46 @@ end Expr
 object Expr:
   private val counter = new AtomicLong(0L)
   private def nextId(): Long = counter.getAndIncrement()
+
+  extension (p: Expr[Bool])
+
+    /** `onTrue`'s element where this condition is true, and `onFalse`'s where it is false:
+      * `(n === 3).select(1, 0)`.
+      *
+      * `onTrue` and `onFalse` are tensors of this condition's shape, or plain values, which
+      * take its shape; their element type is the result's. With two plain values, nothing gives
+      * the element type, so it is written: `p.select[U8](1, 0)`. See the guide's "Plain values
+      * in operations".
+      *
+      * @throws IllegalArgumentException if a plain value isn't valid for the element type, or
+      *   the shapes differ along a dimension of known size (size variables are checked when the
+      *   program is compiled)
+      */
+    def select[E](onTrue: Expr[E] | HostOf[E], onFalse: Expr[E] | HostOf[E])(using et: ElemType[E]): Expr[E] =
+      val t = operand(p, et, onTrue)
+      val f = operand(p, et, onFalse)
+      Elementwise.mismatch("select", List(p, t, f)).foreach(message => throw new IllegalArgumentException(message))
+      new Select[E](p, t, f)
+
+  end extension
+
+  /** `value` as a tensor: itself if it is one, otherwise a plain value of element type `et`,
+    * as a scalar constant broadcast to `like`'s shape.
+    * @throws IllegalArgumentException if a plain value isn't valid for `et`
+    */
+  private[tensoralg] def operand[E](like: Expr[?], et: ElemType[E], value: Expr[E] | HostOf[E]): Expr[E] =
+    value match
+      case e: Expr[?] => e.asInstanceOf[Expr[E]]
+      case v          => plain(like, et, v)
+
+  /** A plain value of element type `et`, as a scalar constant broadcast to `like`'s shape. */
+  private[tensoralg] def plain[E](like: Expr[?], et: ElemType[E], value: Any): Expr[E] =
+    val c       = Const.scalar[E](using et)(value.asInstanceOf[et.Host])
+    val targets = like.shape.entries.map {
+      case (d, SizeTerm.Fixed(n))     => d := n
+      case (d, SizeTerm.Variable(sz)) => d := sz
+    }
+    if targets.isEmpty then c else c.broadcast(targets*)
 
 /** A named, typed placeholder for data supplied when a program runs.
   *
@@ -569,6 +692,112 @@ private[tensoralg] object Join:
 
 end Join
 
+/** Each element combined with its neighbours in a window; see [[Expr.reduceWindow]].
+  *
+  * @param input  the tensor reduced
+  * @param window the window's size along each dimension
+  * @param anchor the window position lined up with each element
+  * @param op     how elements are combined
+  */
+final class ReduceWindow[E] private[tensoralg] (
+    val input: Expr[E],
+    val window: Shape,
+    val anchor: Index,
+    val op: Reduction,
+    private val fillValue: Any // a valid host value of the element type
+) extends Expr[E]:
+
+  def elemType: ElemType[E]   = input.elemType
+  def shape: ShapeExpr        = input.shape
+  def children: List[Expr[?]] = List(input)
+
+  /** What positions outside the input read, untyped, for printing and executors. */
+  private[tensoralg] def fillAny: Any = fillValue
+
+  /** For each window position `j`, in the window's layout order, the offset translating the
+    * input so that its element at `i + j − anchor` lands at `i`: `anchor − j`. */
+  private[tensoralg] def offsets: List[Offset] =
+    val dims = window.support.toList
+    window.indices.toList.map(j => Offset(dims.map(d => d := anchor(d) - j(d))*))
+
+  override def toString: String = s"ReduceWindow(${elemType.name}${shape.render} ${window.toExpr.render} ${op.name})"
+
+end ReduceWindow
+
+/** Two tensors compared element by element; see [[Expr.compare]].
+  *
+  * @param a  the left operand
+  * @param b  the right operand, of the same element type and shape
+  * @param op the comparison
+  */
+final class Compare[E] private[tensoralg] (val a: Expr[E], val b: Expr[E], val op: Comparison) extends Expr[Bool]:
+
+  def elemType: ElemType[Bool] = ElemType.bool
+  def shape: ShapeExpr         = a.shape
+  def children: List[Expr[?]]  = List(a, b)
+
+  override private[tensoralg] def checkSizes(bound: Expr[?] => Shape): Option[String] =
+    Elementwise.boundMismatch("compare", List(a, b), bound)
+
+  override def toString: String = s"Compare(${a.elemType.name}${shape.render} ${op.name})"
+
+end Compare
+
+/** One of two tensors' elements, chosen by a condition; see `Expr.select`.
+  *
+  * @param p       the condition
+  * @param onTrue  the elements where it is true
+  * @param onFalse the elements where it is false, of the same element type and shape
+  */
+final class Select[E] private[tensoralg] (val p: Expr[Bool], val onTrue: Expr[E], val onFalse: Expr[E])
+    extends Expr[E]:
+
+  def elemType: ElemType[E]   = onTrue.elemType
+  def shape: ShapeExpr        = p.shape
+  def children: List[Expr[?]] = List(p, onTrue, onFalse)
+
+  override private[tensoralg] def checkSizes(bound: Expr[?] => Shape): Option[String] =
+    Elementwise.boundMismatch("select", List(p, onTrue, onFalse), bound)
+
+  override def toString: String = s"Select(${elemType.name}${shape.render})"
+
+end Select
+
+/** The shape checks of element-wise operations, whose operands must all have one shape. */
+private[tensoralg] object Elementwise:
+
+  private val names = List("the condition", "the true operand", "the false operand")
+
+  private def describe(op: String, k: Int): String =
+    if op == "select" then names(k) else if k == 0 then "the left operand" else "the right operand"
+
+  /** A message if two operands have different numeric sizes along some dimension. */
+  def mismatch(op: String, operands: List[Expr[?]]): Option[String] =
+    val dims = operands.flatMap(_.shape.declaredSupport.toList).distinct.sortBy(_.ordinal)
+    dims.iterator.flatMap { d =>
+      val sizes = operands.map(e => e.shape(d))
+      sizes.zipWithIndex.tail.iterator.collect {
+        case (SizeTerm.Fixed(n), k) if (sizes.head match { case SizeTerm.Fixed(m) => m != n; case _ => false }) =>
+          message(op, d, 0, sizes.head.toString, k, n.toString)
+      }
+    }.nextOption() // sizes involving size variables are checked when the program is compiled
+
+  /** A message if two operands have different sizes once size variables are bound. */
+  def boundMismatch(op: String, operands: List[Expr[?]], bound: Expr[?] => Shape): Option[String] =
+    val shapes = operands.map(bound)
+    val dims   = shapes.flatMap(_.support.toList).distinct.sortBy(_.ordinal)
+    dims.iterator.flatMap { d =>
+      shapes.zipWithIndex.tail.iterator.collect {
+        case (s, k) if s(d) != shapes.head(d) => message(op, d, 0, shapes.head(d).toString, k, s(d).toString)
+      }
+    }.nextOption()
+
+  private def message(op: String, d: Dim, a: Int, aSize: String, b: Int, bSize: String): String =
+    s"$op needs its operands to have the same shape, but ${describe(op, a)} has size $aSize along ${d.name} " +
+      s"and ${describe(op, b)} has $bSize"
+
+end Elementwise
+
 /** This tensor's elements combined along some dimensions; see [[Expr.reduce]].
   *
   * @param input the tensor reduced
@@ -612,17 +841,20 @@ private[tensoralg] object Cast:
       case ElemKind.I64 => v
       case ElemKind.F32 => v.toFloat // nearest, also for an Int: int to long is exact
       case ElemKind.F64 => v.toDouble
+      case ElemKind.Bool => v != 0L
     def fromFloating(v: Double): Any = to match
       case ElemKind.U8  => if v.isNaN then 0 else math.max(0.0, math.min(255.0, v)).toInt
       case ElemKind.I32 => v.toInt // truncates, saturates, NaN to 0
       case ElemKind.I64 => v.toLong
       case ElemKind.F32 => v.toFloat
       case ElemKind.F64 => v
+      case ElemKind.Bool => v != 0.0 // NaN is true, -0.0 false
     from match
       case ElemKind.U8 | ElemKind.I32 => x => fromInteger(x.asInstanceOf[Int].toLong)
       case ElemKind.I64               => x => fromInteger(x.asInstanceOf[Long])
       case ElemKind.F32               => x => fromFloating(x.asInstanceOf[Float].toDouble) // exact
       case ElemKind.F64               => x => fromFloating(x.asInstanceOf[Double])
+      case ElemKind.Bool              => x => fromInteger(if x.asInstanceOf[Boolean] then 1L else 0L)
 
 end Cast
 

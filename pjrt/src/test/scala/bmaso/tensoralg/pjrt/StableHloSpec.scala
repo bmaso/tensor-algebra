@@ -196,11 +196,126 @@ class StableHloSpec extends FunSuite:
     val clamp = moduleOf(Program("g")(Input[I64]("ix", Shape(_X := 3)))(ix => table.gather(ix, OutOfBounds.Clamp)))
     assert(!clamp.contains("\"stablehlo.or\"") && !clamp.contains("\"stablehlo.convert\""), clamp)
 
+  test("compare: a stablehlo.compare with its direction and comparison type"):
+    val f = moduleOf(Program("c")(Input[F32]("v", Shape(_X := 3)))(_ < 0.5f))
+    assert(f.contains("comparison_direction LT>, compare_type = #stablehlo<comparison_type FLOAT>"), f)
+    assert(f.contains("-> tensor<3xi1>"), f)
+    val u = moduleOf(Program("c")(Input[U8]("v", Shape(_X := 3)))(_ >= 200))
+    assert(u.contains("comparison_direction GE>, compare_type = #stablehlo<comparison_type UNSIGNED>"), u)
+    val i = moduleOf(Program("c")(Input[I64]("v", Shape(_X := 3)))(_ === 1L))
+    assert(i.contains("compare_type = #stablehlo<comparison_type SIGNED>"), i)
+
+  test("select: a stablehlo.select of a condition and two tensors"):
+    val p = Program("s")(Input[U8]("v", Shape(_X := 2)))(x => (x > 1).select(x, 0))
+    assert(moduleOf(p).contains("""= "stablehlo.select"("""), moduleOf(p))
+    assert(moduleOf(p).contains("(tensor<2xi1>, tensor<2xui8>, tensor<2xui8>) -> tensor<2xui8>"), moduleOf(p))
+
+  test("bool: i1, with constants written as true and false"):
+    assertEquals(StableHlo.tensorType(Shape(_X := 2), ElemKind.Bool), "tensor<2xi1>")
+    val c = Const.fromArray[Bool](Shape(_X := 3, _Y := 2))(Array(true, false, false, true, true, true))
+    val m = moduleOf(Program("b")(Input[Bool]("v", Shape(_X := 3, _Y := 2)))(_.join(_Z, c)))
+    assert(m.contains("dense<[[true, false, false], [true, true, true]]> : tensor<2x3xi1>"), m)
+    val splat = moduleOf(Program("b")(Input[Bool]("v", Shape(_X := 3)))(_.translate(Offset(_X := 1))))
+    assert(splat.contains("dense<false> : tensor<i1>"), splat)
+
+  test("casts to bool compare with zero; casts from bool convert"):
+    val to = moduleOf(Program("c")(Input[F64]("v", Shape(_X := 2)))(_.cast[Bool]))
+    assert(to.contains("comparison_direction NE>, compare_type = #stablehlo<comparison_type FLOAT>"), to)
+    val from = moduleOf(Program("c")(Input[Bool]("v", Shape(_X := 2)))(_.cast[I32]))
+    assert(from.contains("""%v1 = "stablehlo.convert"(%arg0) : (tensor<2xi1>) -> tensor<2xi32>"""), from)
+
+  test("bool reductions: or for Max, and for Min"):
+    val any = moduleOf(Program("r")(Input[Bool]("v", Shape(_X := 3)))(_.reduce(_X)(Max)))
+    assert(any.contains("\"stablehlo.or\"") && any.contains("dense<false> : tensor<i1>"), any)
+    val all = moduleOf(Program("r")(Input[Bool]("v", Shape(_X := 3)))(_.reduce(_X)(Min)))
+    assert(all.contains("\"stablehlo.and\"") && all.contains("dense<true> : tensor<i1>"), all)
+
+  test("a small reduceWindow: shifted copies padded with the fill, stacked and reduced"):
+    val m = moduleOf(Program("w")(Input[U8]("g", Shape(_X := 4, _Y := 3)))(_.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)))
+    assert(!m.contains("reduce_window"), m)
+    assertEquals(m.linesIterator.count(_.contains("\"stablehlo.pad\"")), 8, m)
+    assert(
+      m.contains("""%v1_0 = "stablehlo.pad"(%arg0, %v1_fill) {edge_padding_low = array<i64: 1, 1>, edge_padding_high = array<i64: -1, -1>"""),
+      m
+    )
+    assert(m.contains("""%v1_4s = "stablehlo.reshape"(%arg0) : (tensor<3x4xui8>) -> tensor<1x3x4xui8>"""), m)
+    assert(m.contains("-> tensor<9x3x4xui8>"), m)
+    assert(m.contains("""%v1 = "stablehlo.reduce"(%v1_stack, %v1_init) ({"""), m)
+    assert(m.contains("""}) {dimensions = array<i64: 0>} : (tensor<9x3x4xui8>, tensor<ui8>) -> tensor<3x4xui8>"""), m)
+
+  test("a small reduceWindow with another fill pads with it"):
+    val m = moduleOf(Program("w")(Input[I32]("v", Shape(_X := 4)))(_.reduceWindow(Shape(_X := 3), fill = Some(7))(Sum)))
+    assert(m.contains("""%v1_fill = "stablehlo.constant"() {value = dense<"0x07000000"> : tensor<i32>}"""), m)
+    assert(m.contains("""%v1_0 = "stablehlo.pad"(%arg0, %v1_fill) {edge_padding_low = array<i64: 1>, edge_padding_high = array<i64: -1>"""), m)
+
+  test("a small reduceWindow along a dimension the input lacks: the fill there, reshapes on and off"):
+    val m = moduleOf(Program("w")(Input[I32]("v", Shape(_X := 4)))(_.reduceWindow(Shape(_Y := 3))(Max)))
+    assert(m.contains("""%v1_in = "stablehlo.reshape"(%arg0) : (tensor<4xi32>) -> tensor<1x4xi32>"""), m)
+    assert(m.contains("""%v1_0 = "stablehlo.broadcast_in_dim"(%v1_fill)"""), m)
+    assert(m.contains("""%v1 = "stablehlo.reshape"(%v1_w) : (tensor<1x4xi32>) -> tensor<4xi32>"""), m)
+
+  test("a small reduceWindow with floating-point Max uses the written-out comparisons"):
+    val m = moduleOf(Program("w")(Input[F64]("v", Shape(_X := 4)))(_.reduceWindow(Shape(_X := 3))(Max)))
+    assert(!m.contains("reduce_window") && m.contains("comparison_direction NE") && !m.contains("stablehlo.maximum"), m)
+
+  test("a large reduceWindow: a reduce_window, padded by the anchor with the identity"):
+    val m = moduleOf(Program("w")(Input[U8]("g", Shape(_X := 40)))(_.reduceWindow(Shape(_X := 33))(Sum)))
+    assert(m.contains("""%v1 = "stablehlo.reduce_window"(%arg0, %v1_init) ({"""), m)
+    assert(m.contains("window_dimensions = array<i64: 33>, padding = dense<[[16, 16]]> : tensor<1x2xi64>} : (tensor<40xui8>, tensor<ui8>) -> tensor<40xui8>"), m)
+
+  test("a large reduceWindow with another fill: a pad of the fill, then an unpadded reduce_window"):
+    val m = moduleOf(Program("w")(Input[I32]("v", Shape(_X := 40)))(_.reduceWindow(Shape(_X := 33), fill = Some(7))(Sum)))
+    assert(m.contains("""= "stablehlo.pad"(%arg0, %v1_fill) {edge_padding_low = array<i64: 16>, edge_padding_high = array<i64: 16>"""), m)
+    assert(m.contains("padding = dense<[[0, 0]]> : tensor<1x2xi64>} : (tensor<72xi32>, tensor<i32>) -> tensor<40xi32>"), m)
+
   test("explain abbreviates large constants, and only those"):
     val small = """%v1 = "stablehlo.constant"() {value = dense<"0x0102"> : tensor<2xui8>} : () -> tensor<2xui8>"""
     val large = s"""%v2 = "stablehlo.constant"() {value = dense<"0x${"AB" * 100}"> : tensor<100xui8>} : () -> tensor<100xui8>"""
     val text  = StableHlo.abbreviated(s"$small\n$large")
     assert(text.contains(small), text)
     assert(text.contains("""dense<"0xABABABABABABABAB…"> /* 100 bytes */ : tensor<100xui8>"""), text)
+
+  // --- loops ----------------------------------------------------------------------------
+
+  private def loopModuleOf(loop: Loop[?]): String =
+    StableHlo.loopModule(
+      loop,
+      Checks.bindShapes(loop.body, Sizing.empty),
+      loop.condition.fold(Map.empty[Expr[?], Shape])(Checks.bindShapes(_, Sizing.empty))
+    )
+
+  private def assertLines(module: String, expected: String*): Unit =
+    val lines = module.linesIterator.map(_.trim).toSet
+    expected.foreach(l => assert(lines.contains(l), s"missing line: $l\nin:\n$module"))
+
+  test("a loop of one tensor, with no condition: the body as a function, called from a while"):
+    val m = loopModuleOf(LoopSuite.counter)
+    assert(!m.contains("@condition"), m)
+    assertLines(
+      m,
+      "func.func private @body(%arg0: tensor<i32>) -> (tensor<i32>) {",
+      "func.func @main(%arg0: tensor<i32>, %steps: tensor<i64>) -> (tensor<i32>, tensor<i64>, tensor<i1>) {",
+      """%held = "stablehlo.constant"() {value = dense<false> : tensor<i1>} : () -> tensor<i1>""",
+      """%loop:4 = "stablehlo.while"(%zero, %steps, %held, %arg0) ({""",
+      "^bb0(%k: tensor<i64>, %n: tensor<i64>, %h: tensor<i1>, %s0: tensor<i32>):",
+      """%c = "stablehlo.and"(%more, %go) : (tensor<i1>, tensor<i1>) -> tensor<i1>""",
+      "%next = func.call @body(%s0) : (tensor<i32>) -> tensor<i32>",
+      """"stablehlo.return"(%k2, %n, %h2, %next) : (tensor<i64>, tensor<i64>, tensor<i1>, tensor<i32>) -> ()""",
+      "}) : (tensor<i64>, tensor<i64>, tensor<i1>, tensor<i32>) -> (tensor<i64>, tensor<i64>, tensor<i1>, tensor<i32>)",
+      "func.return %loop#3, %loop#0, %loop#2 : tensor<i32>, tensor<i64>, tensor<i1>"
+    )
+
+  test("a loop of two tensors, with a condition: checked before the while and after each iteration"):
+    val m = loopModuleOf(LoopSuite.flipping)
+    assertLines(
+      m,
+      "func.func private @body(%arg0: tensor<i64>, %arg1: tensor<i1>) -> (tensor<i64>, tensor<i1>) {",
+      "func.func private @condition(%arg0: tensor<i64>, %arg1: tensor<i1>) -> (tensor<i1>) {",
+      "%held = func.call @condition(%arg0, %arg1) : (tensor<i64>, tensor<i1>) -> tensor<i1>",
+      """%loop:5 = "stablehlo.while"(%zero, %steps, %held, %arg0, %arg1) ({""",
+      "%next:2 = func.call @body(%s0, %s1) : (tensor<i64>, tensor<i1>) -> (tensor<i64>, tensor<i1>)",
+      "%h2 = func.call @condition(%next#0, %next#1) : (tensor<i64>, tensor<i1>) -> tensor<i1>",
+      "func.return %loop#3, %loop#4, %loop#0, %loop#2 : tensor<i64>, tensor<i1>, tensor<i64>, tensor<i1>"
+    )
 
 end StableHloSpec

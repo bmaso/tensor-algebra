@@ -11,12 +11,21 @@ program is compiled, and raise a `CompileException` with the same kind of messag
 There are two kinds of operation:
 
 - **Primitives** are the nodes of a program: `translate`, `slice`, `broadcast`, `reshape`,
-  `pivot`, `join`, `reduce`, `cast` and `gather`. Each is described below in the same way:
-  what it computes, its shape rules, its errors, how the CPU executor stores it, and an
-  example with its result.
+  `pivot`, `join`, `reduce`, `reduceWindow`, `cast`, `gather`, `compare` and `select`. Each is
+  described below in the same way: what it computes, its shape rules, its errors, how the CPU
+  executor stores it, what the PJRT executor translates it into, and an example with its
+  result.
 - **Derived operations**, `matmul` and `crossCorrelate`, are library functions built from the
   primitives. They add no kind of node: a program's `show` and an executor's `explain` print
   their expansion.
+
+**On PJRT** says which StableHLO operations the PJRT executor writes for each primitive, and
+how it keeps this page's semantics where StableHLO's own operation doesn't promise them. A
+tensor becomes a StableHLO tensor with one axis per dimension of its support, the highest
+dimension first, so that `_X` varies fastest, as in layout order; dimensions of size 1 have
+no axis. A whole program becomes one module, which XLA compiles: it fuses what it can, so the
+operations below are a starting point, not what runs. `explain` on a compiled program prints
+its module.
 
 In the examples, a vector is written as a list of its elements, and a matrix as rows (along
 `_Y`) of columns (along `_X`): the matrix `[[1, 2, 3], [4, 5, 6]]` is 3 along `_X` and 2
@@ -25,7 +34,9 @@ varying fastest.
 
 Contents: [`translate`](#translate) · [`slice`](#slice) · [`broadcast`](#broadcast) ·
 [`reshape`](#reshape) · [`pivot`](#pivot) · [`join`](#join) · [`reduce`](#reduce) ·
-[`cast`](#cast) · [`gather`](#gather) · [`matmul`](#matmul) ·
+[`reduceWindow`](#reducewindow) ·
+[`cast`](#cast) · [`gather`](#gather) · [`compare`](#compare) · [`select`](#select) ·
+[`matmul`](#matmul) ·
 [`crossCorrelate`](#crosscorrelate) · [Patterns](#patterns)
 
 ## Primitives
@@ -49,6 +60,10 @@ everything out.
 
 **On the CPU:** a *masked view* of its input, costing no memory. An offset at least as large
 as the size leaves nothing of the input: `explain` reports `fill only, no memory`.
+
+**On PJRT:** `pad`, with the offset as low padding and its negation as high padding, padding
+with `fill`; negative padding cuts elements off. An offset that leaves nothing of the input is
+a `broadcast_in_dim` of `fill`.
 
 **Example:**
 
@@ -82,6 +97,9 @@ of known size and when the program is compiled for dimensions whose size is a si
 
 **On the CPU:** a view, costing no memory. A slice of a translate that stays inside the
 original input is a plain view of the input, with no mask.
+
+**On PJRT:** `slice`, with unit strides, then a `reshape` if the slice's support is smaller
+than its input's.
 
 **Example:**
 
@@ -117,6 +135,9 @@ multiple of the input's size along that dimension: from size 1 to any size, or f
 **On the CPU:** a view, costing no memory: from size 1, a stride of 0; with repeats, a *tiled
 view* whose coordinates wrap around.
 
+**On PJRT:** `broadcast_in_dim`. Repeats of a size larger than 1 split each repeated axis in
+two, the repeat count outside the original size, and a `reshape` merges them again.
+
 **Example:**
 
 ```scala
@@ -149,6 +170,9 @@ different shape.
 isn't one contiguous run in layout order (a pivot, a join, a translate, a repeat) is copied
 first: `explain` reports `copy of %1 (not contiguous)`.
 
+**On PJRT:** `reshape`: StableHLO's reshape reads and writes elements in the same row-major
+order as layout order.
+
 **Example:**
 
 ```scala
@@ -173,6 +197,8 @@ included.
 **Errors:** none.
 
 **On the CPU:** a view with two strides exchanged, costing no memory.
+
+**On PJRT:** `transpose`, with the permutation that exchanges the two dimensions' axes.
 
 **Example:**
 
@@ -207,6 +233,9 @@ result is this tensor itself.
   `join along _Y needs every part to have the same size along _X, but part 1 has h = 3 and part 2 has w = 4`.
 
 **On the CPU:** a view of its parts, wherever they are, costing no memory.
+
+**On PJRT:** `concatenate` along the join dimension's axis, after a `reshape` of any part that
+lacks an axis the result has.
 
 **Example:**
 
@@ -259,6 +288,15 @@ nothing, and `x.reduce()(Sum)` is `x` itself.
 **On the CPU:** a new tensor. Its input is read through views, so a reduce of a join of
 translations reads the original grid.
 
+**On PJRT:** `reduce` over the reduced dimensions' axes, starting from the reduction's
+identity, combining with `add`, `multiply`, `maximum` or `minimum`, or for `Bool` with `or`
+(`Max`) and `and` (`Min`). For floating point, `Max` and `Min` are written out with
+comparisons and `select`s, because StableHLO's `maximum` and `minimum` don't promise this
+page's rules: a NaN wins, found by comparing each value with itself; and a tie between 0.0
+and −0.0 is decided by the sign bit, read through a `bitcast_convert` to the integer of the
+same width. XLA combines a sum's elements in its own order, so floating-point sums and
+products can differ from the CPU executor's in their last bits.
+
 **Example:**
 
 ```scala
@@ -273,9 +311,83 @@ m.reduce(_Y)(Product)    // [4, 10, 18]
 u.reduce(_X)(Sum)        // 44: 300 wraps around
 ```
 
+For `Bool`, `Max` is "any" and `Min` is "all". `Sum` and `Product` aren't defined for it,
+and are rejected when the node is built:
+`` `reduce` with Sum isn't defined for bool: use Max for any, Min for all, or cast to an integer type to count ``.
+
 The reductions are a closed set. Custom reductions need a combining function that every
-executor can translate, including a GPU's; that comes with the scalar-function language,
-after phase 1.
+executor can translate, including the PJRT executor's; that comes with the scalar-function
+language, in a later phase.
+
+### `reduceWindow`
+
+```scala
+def reduceWindow(window: Shape, anchor: Option[Index] = None, fill: Option[Host] = None)(op: Reduction): Expr[E]
+```
+
+**Computes:** each element combined with its neighbours in a window around it: the result's
+element at `i` combines, with `op`, the input's elements at `i + j − anchor` for every index
+`j` of `window`, in `window`'s layout order. Positions outside the input read `fill`.
+
+- **The window** gives a size along each dimension: any dimensions, in the input's support or
+  not.
+- **The anchor** is the window position that lines up with each element. By default it is the
+  window's centre, which needs an odd size along every windowed dimension; an even-sized
+  window needs one given, as for [`crossCorrelate`](#crosscorrelate).
+- **The fill** is by default the identity of `op`, so that positions outside the input count
+  for nothing:
+
+  | `op` | default fill |
+  |---|---|
+  | `Sum` | 0 |
+  | `Product` | 1 |
+  | `Max` | the lowest value: −∞ for floating point, `false` for `Bool` |
+  | `Min` | the highest value: +∞ for floating point, `true` for `Bool` |
+
+The reductions behave as in [`reduce`](#reduce): integers wrap, floating-point `Max` and `Min`
+let NaN win and count −0.0 as smaller than 0.0, and `Bool` has `Max` and `Min` only.
+
+**Shape:** the input's shape, size variables included. A window of size 1 everywhere gives the
+input itself.
+
+**Errors**, when the node is built:
+
+- an even size with no anchor: `reduceWindow needs an anchor for a window of even size 2 along _X`;
+- an anchor outside the window: `reduceWindow's anchor {_X: 3} lies outside the window {_X: 3}`;
+- a fill that isn't valid for the element type: `256 is not a valid u8`;
+- `Sum` or `Product` on `Bool`.
+
+**On the CPU:** a new tensor. The window is the input's translation by each window offset,
+joined along a dimension the input doesn't use and reduced along it: the translations and the
+join are views of the input, costing no memory, and `explain` says how many.
+
+**On PJRT:** for a window of up to 32 elements, one `pad` of the input per window position,
+shifted by that position's offset and padded with `fill`, stacked with `concatenate` and
+combined with a `reduce` over the stack, as the `reduce` above: XLA fuses this into one loop,
+where it compiles `reduce_window` much more slowly for a CPU. A larger window is one
+`reduce_window`, padded with `fill` by a `pad` first when `fill` isn't the reduction's
+identity.
+
+**Example:**
+
+```scala
+// v = [1, 2, 3, 4]
+v.reduceWindow(Shape(_X := 3))(Sum)                       // [3, 6, 9, 7]
+v.reduceWindow(Shape(_X := 3))(Max)                       // [2, 3, 4, 4]
+v.reduceWindow(Shape(_X := 3), fill = Some(100))(Sum)     // [103, 6, 9, 107]
+v.reduceWindow(Shape(_X := 2), anchor = Some(Index.origin))(Sum)   // [3, 5, 7, 4]
+```
+
+Game of Life with a window: `s`, the 3×3 sum, counts each cell together with its neighbours,
+and the rule is `(s === 3).select(1, (s === 4).select(grid, 0))`:
+
+| Cell | Neighbours | `s` | Next |
+|---|---|---|---|
+| alive | 2 | 3 | alive: survives |
+| dead | 3 | 3 | alive: a birth |
+| alive | 3 | 4 | alive: survives (the cell as it is) |
+| dead | 4 | 4 | dead (the cell as it is) |
+| either | any other | anything else | dead |
 
 ### `cast`
 
@@ -293,6 +405,8 @@ def cast[T]: Expr[T]
 | `F32` | `F64` | exact | |
 | `F64` | `F32` | nearest value; ±∞ out of range | 1e40 → ∞ |
 | floating point | integer | truncates towards zero, then saturates; NaN → 0 | 300.7 → 255 (u8); −2.9 → −2 (i32) |
+| any | `Bool` | whether the value isn't zero: NaN → true, −0.0 → false | 255 → true; 0.0 → false |
+| `Bool` | any | 1 or 0 | true → 1 (u8), 1.0 (f64) |
 
 The integer rules match how integer arithmetic wraps, and how C and GPUs convert. The
 floating-point rules match Java's conversions, and GPUs' saturating, round-towards-zero
@@ -303,6 +417,11 @@ conversions.
 **Errors:** none.
 
 **On the CPU:** a new tensor, read from its input through views.
+
+**On PJRT:** `convert`, for integer to integer, integer to floating point and floating point
+to floating point. Floating point to integer needs more, because `convert` leaves values out
+of range undefined: after the `convert`, `compare`s and `select`s give the integer type's
+largest value for values above its range, its smallest for values below it, and 0 for NaN. A cast to `Bool` is a `compare` with zero.
 
 **Example:**
 
@@ -345,6 +464,11 @@ IndexType[F32]`); cast them first.
 
 **On the CPU:** a new tensor. The table and the indices are read through views.
 
+**On PJRT:** `gather` from the table, reshaped to one axis, with the indices converted to
+`I64` and clamped into range with `clamp`, so the `gather` never reads outside the table.
+With a fill value, `compare`s find the indices that were out of range, and a `select` puts
+the fill value there.
+
 **Example:** the table holds the squares of 0 to 4, so entry `k` is `k²`.
 
 ```scala
@@ -362,10 +486,88 @@ squares.gather(strays, OutOfBounds.Fill(-1))   // [-1, 4, -1, -1]
 squares.gather(strays, OutOfBounds.Clamp)      // [0, 4, 16, 16]    entry 0 or entry 4
 ```
 
+### `compare`
+
+```scala
+def compare(op: Comparison, other: Expr[E] | HostOf[E]): Expr[Bool]
+def ===(other: Expr[E] | HostOf[E]): Expr[Bool]   // and =!=, <, <=, >, >=
+```
+
+**Computes:** whether `this(i) op other(i)` holds, for each index `i`, as a `Bool`. `op` is
+`Eq`, `Ne`, `Lt`, `Le`, `Gt` or `Ge`; the operators `===`, `=!=`, `<`, `<=`, `>` and `>=` are
+the same comparisons. Integers compare exactly, and `U8` unsigned. Floating point follows IEEE
+754: NaN is unequal to everything, itself included, so only `Ne` holds for it, and −0.0
+equals 0.0. `Bool` orders `false` before `true`.
+
+`other` is a tensor of the same element type, or a plain value; see
+[Plain values in operations](guide.md#plain-values-in-operations).
+
+**Shape:** the operands' shape, which must be the same for both, size variables included.
+
+**Errors:**
+
+- operands of different shapes, when the node is built for numbers and when the program is
+  compiled for size variables:
+  `compare needs its operands to have the same shape, but the left operand has size 3 along _X and the right operand has 4`;
+- a plain value that isn't valid for the element type, when the node is built:
+  `300 is not a valid u8`.
+
+**On the CPU:** a new tensor of bytes, 0 or 1, reading its operands through views; a plain
+value is a broadcast constant, costing no memory.
+
+**On PJRT:** `compare`, with the comparison type (`FLOAT`, `SIGNED` or `UNSIGNED`) written
+out from the element type, so that `U8` and `Bool` compare as unsigned and NaN compares as
+IEEE 754 says.
+
+**Example:**
+
+```scala
+// v = [1, 5, 3], w = [1, 2, 3]
+v === 3            // [false, false, true]
+v > 2              // [false, true, true]
+v.compare(Le, w)   // [true, false, true]
+// F64 f = [NaN, -0.0]
+f === f            // [false, true]
+```
+
+### `select`
+
+```scala
+extension (p: Expr[Bool]) def select[E](onTrue: Expr[E] | HostOf[E], onFalse: Expr[E] | HostOf[E]): Expr[E]
+```
+
+**Computes:** `onTrue(i)` where `p(i)` is true, and `onFalse(i)` where it is false: an
+element-wise `p ? onTrue : onFalse`. Nested selects choose among more cases:
+`(n === 3).select(1, (n === 2).select(grid, 0))` is Life's rule.
+
+Either branch can be a plain value, taking the condition's shape and the other branch's
+element type; with two plain values the element type is written, `p.select[U8](1, 0)`. See
+[Plain values in operations](guide.md#plain-values-in-operations).
+
+**Shape:** the condition's shape, which both branches must have.
+
+**Errors:** branches of a different shape from the condition, when the node is built for
+numbers and when the program is compiled for size variables:
+`select needs its operands to have the same shape, but the condition has size 5 along _X and the false operand has 2`;
+a plain value that isn't valid for the element type.
+
+**On the CPU:** a new tensor, reading the condition and both branches through views.
+
+**On PJRT:** `select`, with the same three operands.
+
+**Example:**
+
+```scala
+// v = [1, 5, 3]
+(v > 2).select(v, 0)           // [0, 5, 3]
+(v === 3).select[I32](-1, 7)   // [7, 7, -1]
+```
+
 ## Derived operations
 
-A derived operation builds several nodes. Where its expansion needs extra dimensions, it
-uses *scratch dimensions*: the lowest dimensions that none of its operands use (`_Z` and
+A derived operation builds several nodes, and the PJRT executor translates those nodes as
+above: there is no `dot_general` or `convolution` in its modules. Where its expansion needs
+extra dimensions, it uses *scratch dimensions*: the lowest dimensions that none of its operands use (`_Z` and
 `_W` for operands along `_X` and `_Y`).
 
 ### `matmul`
@@ -436,6 +638,11 @@ broadcast to the input's shape; the two joined along a second scratch dimension,
 reducing it with `Product`, and summed. On the CPU the translations, joins, reshape and
 broadcast are views; the products and the result are new tensors.
 
+**Compared with `reduceWindow`:** `crossCorrelate` weights each window position by its
+kernel element and sums; [`reduceWindow`](#reducewindow) combines the window's elements without
+weights, with any reduction, `Max` and `Min` included. A 3×3 kernel of ones and a 3×3 `Sum`
+window give the same result.
+
 **Example:**
 
 ```scala
@@ -446,6 +653,19 @@ v.crossCorrelate(k, anchor = Some(Index.origin)) // [321, 432, 43, 4]
 // [[0, 1, 2], [3, 4, 5], [6, 7, 8]] with kernel [[0, 1, 2], [2, 1, 0], [0, 0, 1]]
 m.crossCorrelate(k)   // [[4, 6, 4], [12, 23, 15], [17, 33, 27]]
 ```
+
+## Loops
+
+A loop isn't an operation: it is built from a body and a condition, which are ordinary
+expressions of its state, and compiled with `compileLoop` (see
+[Loops](guide.md#loops) in the guide). On the PJRT executor, a loop becomes one StableHLO
+module whose `@main` takes the state and a count of iterations to run, and returns the new
+state, the number of iterations run, and whether the condition holds. Inside it, a
+`stablehlo.while` carries an iteration counter, the count, a flag for the condition, and the
+state; the body and the condition are private functions, called from its regions with
+`func.call`. The condition is computed once before the `while` and once after each
+iteration, and the `while` continues while the counter is below the count and the flag is
+false.
 
 ## Patterns
 

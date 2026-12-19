@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Runs the test suites and the Life comparison from this bundle, and writes the results (see
+# docs/harness.md). Needs a JDK 25 or later on the PATH and TENSORALG_PJRT_PLUGIN set: the
+# env/ scripts arrange both, then call this.
+#
+#   bin/harness [--quick] [--name NAME] [--out DIR]
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec java --enable-native-access=ALL-UNNAMED -cp "$root/lib/*" \
+  bmaso.tensoralg.examples.harness.Harness --bundle "$root" "$@"

@@ -18,14 +18,30 @@ sealed trait F32
 /** 64-bit IEEE 754 floating-point elements. Host type `Double`. */
 sealed trait F64
 
+/** Boolean elements: the results of comparisons, and the conditions of `select`. Host type
+  * `Boolean`, stored as one byte, 0 or 1. */
+sealed trait Bool
+
+/** The Scala type an element type's values are written in: `Int` for [[U8]] and [[I32]], `Long`
+  * for [[I64]], `Float` for [[F32]], `Double` for [[F64]] and `Boolean` for [[Bool]]. It is the
+  * same type as `ElemType[E]#Host`, as a match type, so that a method can take a plain value of
+  * a tensor's element type (see the guide's "Plain values in operations"). */
+type HostOf[E] = E match
+  case U8   => Int
+  case I32  => Int
+  case I64  => Long
+  case F32  => Float
+  case F64  => Double
+  case Bool => Boolean
+
 /** Everything the library knows about the element type `E`.
   *
-  * `E` is one of the tags [[U8]], [[I32]], [[I64]], [[F32]] or [[F64]]: types with no values,
+  * `E` is one of the tags [[U8]], [[I32]], [[I64]], [[F32]], [[F64]] or [[Bool]]: types with no values,
   * used only as type parameters. Each tag has exactly one given `ElemType`, and no other type
   * has one, so `ElemType[String]` does not compile.
   *
   * `Host` is the Scala type you write element values in: `Int` for `U8` and `I32`, `Long`
-  * for `I64`, `Float` for `F32` and `Double` for `F64`. `U8` uses `Int` because Scala's
+  * for `I64`, `Float` for `F32`, `Double` for `F64` and `Boolean` for `Bool`. `U8` uses `Int` because Scala's
   * `Byte` is signed, and because Scala arithmetic produces `Int` anyway.
   *
   * Arithmetic matches GPU semantics:
@@ -50,7 +66,7 @@ trait ElemType[E]:
   /** The runtime description of this element type. */
   def kind: ElemKind
 
-  /** `u8`, `i32`, `i64`, `f32` or `f64`. */
+  /** `u8`, `i32`, `i64`, `f32`, `f64` or `bool`. */
   final def name: String = kind.name
 
   /** The size of one element in memory, in bytes. */
@@ -127,6 +143,7 @@ object ElemType:
     case ElemKind.I64 => i64
     case ElemKind.F32 => f32
     case ElemKind.F64 => f64
+    case ElemKind.Bool => bool
 
   // Each given is declared with its host type spelled out (Aux[U8, Int], not just
   // ElemType[U8]), so that code taking `using et: ElemType[E]` sees `et.Host` as the concrete
@@ -145,6 +162,9 @@ object ElemType:
 
   /** 64-bit floating point, written as `Double`s. */
   given f64: Aux[F64, Double] = F64Type
+
+  /** Booleans, written as `Boolean`s: `false` is the smaller, `max` is "or" and `min` "and". */
+  given bool: Aux[Bool, Boolean] = BoolType
 
   private object U8Type extends ElemType[U8]:
     type Host = Int
@@ -230,5 +250,23 @@ object ElemType:
     def write(seg: MemorySegment, offset: Long, value: Double): Unit =
       seg.set(ValueLayout.JAVA_DOUBLE, offset, value)
     val hostClassTag: ClassTag[Double] = ClassTag.Double
+
+  private object BoolType extends ElemType[Bool]:
+    type Host = Boolean
+    def kind: ElemKind                            = ElemKind.Bool
+    def isValid(h: Boolean): Boolean              = true
+    def zero: Boolean                             = false
+    def one: Boolean                              = true
+    // "or" and "and"; `reduce` doesn't use them for Bool, which rejects Sum and Product
+    def add(a: Boolean, b: Boolean): Boolean      = a || b
+    def mul(a: Boolean, b: Boolean): Boolean      = a && b
+    def min(a: Boolean, b: Boolean): Boolean      = a && b
+    def max(a: Boolean, b: Boolean): Boolean      = a || b
+    val ordering: Ordering[Boolean]               = Ordering.Boolean
+    def read(seg: MemorySegment, offset: Long): Boolean =
+      seg.get(ValueLayout.JAVA_BYTE, offset) != 0
+    def write(seg: MemorySegment, offset: Long, value: Boolean): Unit =
+      seg.set(ValueLayout.JAVA_BYTE, offset, if value then 1.toByte else 0.toByte)
+    val hostClassTag: ClassTag[Boolean] = ClassTag.Boolean
 
 end ElemType

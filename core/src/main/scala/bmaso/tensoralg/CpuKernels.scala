@@ -212,6 +212,77 @@ private[tensoralg] object CpuKernels:
         }
       }
 
+  /** `dst` = whether `a op b` holds for each pair of elements, as `Bool` bytes 0 and 1. `a`
+    * and `b` have element type `et`.
+    *
+    * Precondition: `dst` is newly allocated, with the operands' shape.
+    */
+  def compare(a: ViewTree, b: ViewTree, memory: Memory, et: ElemType[?], op: Comparison, dst: HostTensor[?]): Job =
+    val kind = et.kind
+    elementwise(List(a, b), memory, dst) { (cs, x, n, dstPos, dstStride) =>
+      CompareLoops.run(
+        kind, op,
+        cs(0).segment, cs(0).pos(x), cs(0).stride,
+        cs(1).segment, cs(1).pos(x), cs(1).stride,
+        dst.segment, dstPos, dstStride, n
+      )
+    }
+
+  /** `dst` = `onTrue`'s element where `p`'s is true, `onFalse`'s where it is false.
+    *
+    * Precondition: `dst` is newly allocated, with the operands' shape.
+    */
+  def select(p: ViewTree, onTrue: ViewTree, onFalse: ViewTree, memory: Memory, dst: HostTensor[?]): Job =
+    val elem = dst.elemType.byteSize
+    elementwise(List(p, onTrue, onFalse), memory, dst) { (cs, x, n, dstPos, dstStride) =>
+      SelectLoops.run(
+        elem,
+        cs(0).segment, cs(0).pos(x), cs(0).stride,
+        cs(1).segment, cs(1).pos(x), cs(1).stride,
+        cs(2).segment, cs(2).pos(x), cs(2).stride,
+        dst.segment, dstPos, dstStride, n
+      )
+    }
+
+  /** A job computing each element of `dst` from the elements at the same index of `sources`,
+    * a run at a time: `run(cursors, x, n, dstPos, dstStride)` computes elements `x` until
+    * `x + n` of the current row, which lie in one piece of every source (each cursor's
+    * `segment`, `pos(x)` and `stride`), writing them to `dst` from position `dstPos`. */
+  private def elementwise(sources: List[ViewTree], memory: Memory, dst: HostTensor[?])(
+      run: (Array[RowCursor], Long, Long, Long, Long) => Unit
+  ): Job =
+    val rows     = new Rows(dst.shape)
+    val rowStr   = if dst.shape.support.isEmpty then 0L else dst.layout.stride(rows.rowDim)
+    val otherStr = rows.others.map(dst.layout.stride)
+    val trees    = sources.toArray
+    val cursors  = trees.map(_ => new RowCursor(ArrayBuffer.empty[Piece]))
+    Job(rows.count, rows.rowLen * sources.size) { (from0, until) =>
+      forEachRow(rows.sizes, from0, until) { c =>
+        var dstPos = 0L
+        var k      = 0
+        while k < c.length do
+          dstPos += c(k) * otherStr(k)
+          k += 1
+        k = 0
+        while k < trees.length do
+          cursors(k).pieces.clear()
+          Piece.of(trees(k), memory, rows.rowDim, Coords(rows.others, c), 0L, rows.rowLen, cursors(k).pieces)
+          cursors(k).reset()
+          k += 1
+        var x = 0L
+        while x < rows.rowLen do
+          var n = rows.rowLen - x
+          k = 0
+          while k < cursors.length do
+            cursors(k).seek(x)
+            n = math.min(n, cursors(k).remaining(x))
+            k += 1
+          run(cursors, x, n, dstPos, rowStr)
+          dstPos += n * rowStr
+          x += n
+      }
+    }
+
   /** `dst` = each element of `src`, of element type `from`, converted by `convert`.
     *
     * Precondition: `dst` is newly allocated, with `src`'s shape.
@@ -303,7 +374,9 @@ private object ReduceLoops:
       length: Long
   ): Unit =
     kind match
-      case ElemKind.U8 =>
+      // Bool is stored as bytes 0 and 1, so its Max and Min (any and all) are U8's; it has no
+      // Sum or Product (rejected when the node is built)
+      case ElemKind.U8 | ElemKind.Bool =>
         op match
           case Reduction.Sum     => u8Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(_ + _)
           case Reduction.Product => u8Loop(src, srcPos, srcStride, dst, dstPos, dstStride, length)(_ * _)
@@ -385,6 +458,129 @@ private object ReduceLoops:
 
 end ReduceLoops
 
+/** Walks a row's pieces in order: `seek(x)` moves to the piece holding element `x` of the row
+  * (`x` never decreasing between resets), whose segment and element position `pos(x)` give. */
+private final class RowCursor(val pieces: ArrayBuffer[Piece]):
+  private var k     = 0
+  private var start = 0L
+
+  def reset(): Unit =
+    k = 0
+    start = 0L
+
+  def seek(x: Long): Unit =
+    while x >= start + pieces(k).length do
+      start += pieces(k).length
+      k += 1
+
+  def segment: MemorySegment = pieces(k).segment
+
+  def pos(x: Long): Long = pieces(k).pos + (x - start) * pieces(k).stride
+
+  /** The current piece's stride, in elements. */
+  def stride: Long = pieces(k).stride
+
+  /** How many elements of the current piece there are from element `x` of the row on. */
+  def remaining(x: Long): Long = start + pieces(k).length - x
+
+end RowCursor
+
+/** The loops of [[CpuKernels.compare]], one per element kind, on primitive values. The
+  * comparison is decided by the order of the two values (less, equal, greater, or unordered
+  * for a NaN), so each loop has no branch on the operator. Positions and strides are counted
+  * in elements; the output is `Bool` bytes. */
+private object CompareLoops:
+  import java.lang.foreign.ValueLayout.{JAVA_BYTE, JAVA_DOUBLE, JAVA_FLOAT, JAVA_INT, JAVA_LONG}
+
+  def run(
+      kind: ElemKind, op: Comparison,
+      a: MemorySegment, ap: Long, as: Long,
+      b: MemorySegment, bp: Long, bs: Long,
+      dst: MemorySegment, dp: Long, ds: Long,
+      n: Long
+  ): Unit =
+    // whether op holds when a is less than, equal to, greater than, or unordered with b
+    val lt = op == Comparison.Lt || op == Comparison.Le || op == Comparison.Ne
+    val eq = op == Comparison.Eq || op == Comparison.Le || op == Comparison.Ge
+    val gt = op == Comparison.Gt || op == Comparison.Ge || op == Comparison.Ne
+    val un = op == Comparison.Ne
+    kind match
+      case ElemKind.U8 | ElemKind.Bool =>
+        loop(dst, dp, ds, n) { i =>
+          val x = a.get(JAVA_BYTE, ap + i * as) & 0xff
+          val y = b.get(JAVA_BYTE, bp + i * bs) & 0xff
+          if x < y then lt else if x == y then eq else gt
+        }
+      case ElemKind.I32 =>
+        loop(dst, dp, ds, n) { i =>
+          val x = a.get(JAVA_INT, (ap + i * as) * 4L)
+          val y = b.get(JAVA_INT, (bp + i * bs) * 4L)
+          if x < y then lt else if x == y then eq else gt
+        }
+      case ElemKind.I64 =>
+        loop(dst, dp, ds, n) { i =>
+          val x = a.get(JAVA_LONG, (ap + i * as) * 8L)
+          val y = b.get(JAVA_LONG, (bp + i * bs) * 8L)
+          if x < y then lt else if x == y then eq else gt
+        }
+      case ElemKind.F32 =>
+        loop(dst, dp, ds, n) { i =>
+          val x = a.get(JAVA_FLOAT, (ap + i * as) * 4L)
+          val y = b.get(JAVA_FLOAT, (bp + i * bs) * 4L)
+          if x < y then lt else if x == y then eq else if x > y then gt else un
+        }
+      case ElemKind.F64 =>
+        loop(dst, dp, ds, n) { i =>
+          val x = a.get(JAVA_DOUBLE, (ap + i * as) * 8L)
+          val y = b.get(JAVA_DOUBLE, (bp + i * bs) * 8L)
+          if x < y then lt else if x == y then eq else if x > y then gt else un
+        }
+
+  private inline def loop(dst: MemorySegment, dp: Long, ds: Long, n: Long)(inline holds: Long => Boolean): Unit =
+    var i = 0L
+    while i < n do
+      dst.set(JAVA_BYTE, dp + i * ds, if holds(i) then 1.toByte else 0.toByte)
+      i += 1
+
+end CompareLoops
+
+/** The loops of [[CpuKernels.select]], one per element size: each element is copied as raw
+  * bits, whatever its type. Positions and strides are counted in elements; the condition is
+  * `Bool` bytes. */
+private object SelectLoops:
+  import java.lang.foreign.ValueLayout.{JAVA_BYTE, JAVA_INT, JAVA_LONG}
+
+  def run(
+      elem: Int,
+      p: MemorySegment, pp: Long, ps: Long,
+      t: MemorySegment, tp: Long, ts: Long,
+      f: MemorySegment, fp: Long, fs: Long,
+      dst: MemorySegment, dp: Long, ds: Long,
+      n: Long
+  ): Unit =
+    elem match
+      case 1 =>
+        loop(p, pp, ps, n) { (i, cond) =>
+          dst.set(JAVA_BYTE, dp + i * ds, if cond then t.get(JAVA_BYTE, tp + i * ts) else f.get(JAVA_BYTE, fp + i * fs))
+        }
+      case 4 =>
+        loop(p, pp, ps, n) { (i, cond) =>
+          dst.set(JAVA_INT, (dp + i * ds) * 4L, if cond then t.get(JAVA_INT, (tp + i * ts) * 4L) else f.get(JAVA_INT, (fp + i * fs) * 4L))
+        }
+      case 8 =>
+        loop(p, pp, ps, n) { (i, cond) =>
+          dst.set(JAVA_LONG, (dp + i * ds) * 8L, if cond then t.get(JAVA_LONG, (tp + i * ts) * 8L) else f.get(JAVA_LONG, (fp + i * fs) * 8L))
+        }
+      case other => throw new IllegalStateException(s"select has no loop for $other-byte elements")
+
+  private inline def loop(p: MemorySegment, pp: Long, ps: Long, n: Long)(inline body: (Long, Boolean) => Unit): Unit =
+    var i = 0L
+    while i < n do
+      body(i, p.get(JAVA_BYTE, pp + i * ps) != 0)
+      i += 1
+
+end SelectLoops
+
 /** A kernel's work, ready to run: `rows` output rows, computed in any order of ranges by
   * `run(from, until)`, each range of whole rows. `elementsPerRow` (the source elements read
   * per output row) lets the executor size chunks of roughly equal work. */
@@ -447,6 +643,9 @@ private object GatherLoops:
       case ElemKind.F64 =>
         val fill = if t.clamp then 0.0 else t.fill.asInstanceOf[Double]
         loop(indexKind, t, idx, ip, is, n, fill)((s, k) => s.get(JAVA_DOUBLE, k * 8L))((x, v) => dst.set(JAVA_DOUBLE, (dp + x * ds) * 8L, v))
+      case ElemKind.Bool =>
+        val fill = if t.clamp || !t.fill.asInstanceOf[Boolean] then 0.toByte else 1.toByte
+        loop(indexKind, t, idx, ip, is, n, fill)((s, k) => s.get(JAVA_BYTE, k))((x, v) => dst.set(JAVA_BYTE, dp + x * ds, v))
 
   private inline def readIndex(indexKind: ElemKind, s: MemorySegment, pos: Long): Long = indexKind match
     case ElemKind.U8  => (s.get(JAVA_BYTE, pos) & 0xff).toLong

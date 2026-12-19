@@ -296,6 +296,42 @@ class DocExamplesSpec extends CatsEffectSuite:
     check(cells.crossCorrelate(k421), List(0, 1, 2, 4, 0)) *>
       check(rule30.gather(cells.crossCorrelate(k421)), List(0, 1, 1, 1, 0))
 
+  test("guide.md › Plain values in operations"):
+    val w = Size("w")
+    val h = Size("h")
+    val p = Program("p")(Input[U8]("n", ShapeExpr(_X := w, _Y := h)))(_ === 3)
+    assertEquals(
+      p.show,
+      """program p
+        |  %0 = input "n" : u8{_X: w, _Y: h}
+        |  %1 = const : u8{} = [3]
+        |  %2 = broadcast %1 to {_X: w, _Y: h} : u8{_X: w, _Y: h}
+        |  %3 = compare %0 eq %2 : bool{_X: w, _Y: h}
+        |  out "out0" = %3""".stripMargin
+    )
+    assertEquals(message(Input[U8]("n", Shape(_X := 2)) === 300), "300 is not a valid u8")
+
+  test("operations.md › compare"):
+    val v  = u8(Shape(_X := 3))(1, 5, 3)
+    val w  = u8(Shape(_X := 3))(1, 2, 3)
+    val fs = f64(Shape(_X := 2))(Double.NaN, -0.0)
+    check(v === 3, List(false, false, true)) *>
+      check(v > 2, List(false, true, true)) *>
+      check(v.compare(Le, w), List(true, false, true)) *>
+      check(fs === fs, List(false, true))
+
+  test("operations.md › select"):
+    val v = u8(Shape(_X := 3))(1, 5, 3)
+    check((v > 2).select(v, 0), List(0, 5, 3)) *>
+      check((v === 3).select[I32](-1, 7), List(7, 7, -1))
+
+  test("operations.md › reduceWindow"):
+    val v = i32(Shape(_X := 4))(1, 2, 3, 4)
+    check(v.reduceWindow(Shape(_X := 3))(Sum), List(3, 6, 9, 7)) *>
+      check(v.reduceWindow(Shape(_X := 3))(Max), List(2, 3, 4, 4)) *>
+      check(v.reduceWindow(Shape(_X := 3), fill = Some(100))(Sum), List(103, 6, 9, 107)) *>
+      check(v.reduceWindow(Shape(_X := 2), anchor = Some(Index.origin))(Sum), List(3, 5, 7, 4))
+
 end DocExamplesSpec
 
 object DocExamplesSpec:

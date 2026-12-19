@@ -13,7 +13,7 @@ class BufferSpec extends PjrtSuite:
   private def roundTrip(client: Client, data: MemorySegment, kind: ElemKind, dims: Long*): IO[MemorySegment] =
     client.toDevice[IO](data, kind, dims, client.devices.head).use: buffer =>
       val back = Host.zeros(data.byteSize)
-      buffer.toHost[IO](back).as(back)
+      buffer.toHost[IO](back, dims.size).as(back)
 
   private val cases: List[(ElemKind, MemorySegment)] = List(
     ElemKind.U8  -> Host.bytes(0, 1, 127, -128, -1),
@@ -25,7 +25,15 @@ class BufferSpec extends PjrtSuite:
 
   cases.foreach: (kind, data) =>
     pjrtTest(s"${kind.name} elements survive a round trip, bit for bit"): (_, client) =>
-      roundTrip(client, data, kind, 5).map(back => assertEquals(Host.contents(back), Host.contents(data)))
+      if kind == ElemKind.F64 && !PjrtTesting.exactF64 then
+        // emulated F64 (a TPU): float32's range, and close but not bit for bit
+        val values = List(Double.NaN, Double.PositiveInfinity, 0.0, 3.0e30, -1.5)
+        val inRange = Host.doubles(values*)
+        roundTrip(client, inRange, kind, 5).map { back =>
+          val got = back.toArray(java.lang.foreign.ValueLayout.JAVA_DOUBLE).toList
+          assert(bmaso.tensoralg.OperationTesting.close(got, values), got)
+        }
+      else roundTrip(client, data, kind, 5).map(back => assertEquals(Host.contents(back), Host.contents(data)))
 
   pjrtTest("a two-dimensional array survives a round trip"): (_, client) =>
     val data = Host.ints(0, 1, 2, 3, 4, 5)
@@ -33,7 +41,7 @@ class BufferSpec extends PjrtSuite:
 
   pjrtTest("a buffer reports its size in bytes"): (_, client) =>
     client.toDevice[IO](Host.doubles(1, 2, 3), ElemKind.F64, Seq(3), client.devices.head).use: buffer =>
-      buffer.byteSize[IO].map(assertEquals(_, 24L))
+      buffer.byteSize[IO](1).map(assertEquals(_, 24L))
 
   pjrtTest("data of the wrong size for its dimensions is rejected"): (_, client) =>
     interceptMessageIO[IllegalArgumentException](
@@ -43,7 +51,7 @@ class BufferSpec extends PjrtSuite:
   pjrtTest("a destination of the wrong size is rejected"): (_, client) =>
     client.toDevice[IO](Host.ints(1, 2, 3), ElemKind.I32, Seq(3), client.devices.head).use: buffer =>
       interceptMessageIO[IllegalArgumentException]("the buffer has 12 bytes, but its destination has 8")(
-        buffer.toHost[IO](Host.zeros(8))
+        buffer.toHost[IO](Host.zeros(8), 1)
       )
 
   pjrtTest("heap memory is rejected"): (_, client) =>
@@ -55,7 +63,7 @@ class BufferSpec extends PjrtSuite:
     client.devices.traverse_ { device =>
       client.toDevice[IO](Host.ints(7, 8), ElemKind.I32, Seq(2), device).use: buffer =>
         val back = Host.zeros(8)
-        buffer.toHost[IO](back).map(_ => assertEquals(Host.contents(back), Host.contents(Host.ints(7, 8))))
+        buffer.toHost[IO](back, 1).map(_ => assertEquals(Host.contents(back), Host.contents(Host.ints(7, 8))))
     }
 
 end BufferSpec

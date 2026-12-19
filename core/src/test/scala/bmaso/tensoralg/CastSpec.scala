@@ -4,15 +4,25 @@ import cats.effect.{IO, Resource}
 
 import OperationTesting.bits
 
-/** The cast tests every executor must pass; the CPU executor's also run its own tests. */
-abstract class CastSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false)
+/** The cast tests every executor must pass; the CPU executor's also run its own tests.
+  *
+  * @param exactF64 whether the executor computes `F64` as IEEE 754 doubles: not on a TPU, which
+  *                 emulates it with float32's range and about 48 bits of precision (see the
+  *                 guide's "Differences between platforms"), so its `F64` results are compared
+  *                 within a tolerance there, and tests of `F64`'s edge cases are left out
+  */
+abstract class CastSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false, exactF64: Boolean = true)
     extends OperationSuite(executor, bothWays):
 
 
   /** `values` cast from `A` to `B`, compared bit for bit with `expected`. */
   private def check[A, B](using ea: ElemType[A], eb: ElemType[B])(values: Array[ea.Host], expected: List[eb.Host]): IO[Unit] =
     resultAs[A, B](Shape(_X := values.length))(values)(_.cast[B])
-      .map(r => assertEquals(bits(r), bits(expected), s"${ea.name} to ${eb.name}"))
+      .map { r =>
+        if !exactF64 && (ea.kind == ElemKind.F64 || eb.kind == ElemKind.F64) then
+          assert(OperationTesting.close(r, expected), s"${ea.name} to ${eb.name}: $r, expected $expected")
+        else assertEquals(bits(r), bits(expected), s"${ea.name} to ${eb.name}")
+      }
 
   // --- integers ------------------------------------------------------------------------------
 
@@ -123,6 +133,22 @@ abstract class CastSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean
 
   test("f64 to f32: the nearest value, infinite out of range, NaN kept"):
     check[F64, F32](Array(1e40, -1e40, 0.1, Double.NaN), List(Float.PositiveInfinity, Float.NegativeInfinity, 0.1f, Float.NaN))
+
+
+  // --- bool ---------------------------------------------------------------------------------
+
+  test("to bool: whether the value isn't zero, so NaN is true and -0.0 false"):
+    check[U8, Bool](Array(0, 1, 255), List(false, true, true)) *>
+      check[I64, Bool](Array(0L, Long.MinValue), List(false, true)) *>
+      check[F64, Bool](Array(0.0, -0.0, Double.NaN, 0.5, Double.NegativeInfinity), List(false, false, true, true, true)) *>
+      check[F32, Bool](Array(-0.0f, Float.NaN), List(false, true))
+
+  test("from bool: 1 and 0"):
+    check[Bool, U8](Array(true, false), List(1, 0)) *>
+      check[Bool, I32](Array(true, false), List(1, 0)) *>
+      check[Bool, I64](Array(true, false), List(1L, 0L)) *>
+      check[Bool, F32](Array(true, false), List(1f, 0f)) *>
+      check[Bool, F64](Array(true, false), List(1.0, 0.0))
 
 end CastSuite
 

@@ -4,11 +4,15 @@ A tour of the library's API, in the order you meet it: shapes, element types, ho
 programs, and running them. Every operation is described in the
 [operations reference](operations.md); [Life](life.md) builds a complete program from scratch.
 
-`import bmaso.tensoralg.*` brings in everything below.
+`import bmaso.tensoralg.*` brings in everything below, except the PJRT executor, which is in
+the `pjrt` subproject: `import bmaso.tensoralg.pjrt.PjrtExecutor`.
 
 Contents: [Shapes and indices](#shapes-and-indices) · [Element types](#element-types) ·
 [Host tensors](#host-tensors) · [Programs](#programs) ·
-[Compiling and running](#compiling-and-running) · [`explain` and memory](#explain-and-memory) ·
+[Plain values in operations](#plain-values-in-operations) ·
+[Compiling and running](#compiling-and-running) · [The PJRT executor](#the-pjrt-executor) ·
+[Loops](#loops) ·
+[Differences between platforms](#differences-between-platforms) · [`explain` and memory](#explain-and-memory) ·
 [Chunks and cancellation](#chunks-and-cancellation) · [What's not here yet](#whats-not-here-yet)
 
 ## Shapes and indices
@@ -139,6 +143,7 @@ everything the library knows about one.
 | `I64` | signed 64-bit integers | `Long` | 8 |
 | `F32` | 32-bit IEEE 754 floating point | `Float` | 4 |
 | `F64` | 64-bit IEEE 754 floating point | `Double` | 8 |
+| `Bool` | `true` or `false`: comparisons' results, `select`'s conditions | `Boolean` | 1 |
 
 The **host type** is the Scala type you write element values in. `U8` uses `Int`, not
 `Byte`: Scala's `Byte` is signed (so 200 would be −56), and Scala arithmetic produces `Int`
@@ -150,13 +155,19 @@ u8.check(200)      // 200, an Int
 u8.check(256)      // throws IllegalArgumentException: 256 is not a valid u8
 ```
 
-Only `U8` restricts its host type; every `Int`, `Long`, `Float` or `Double` is a valid value
-of the other types, including NaN and infinities for the floating-point types.
+Only `U8` restricts its host type; every `Int`, `Long`, `Float`, `Double` or `Boolean` is a
+valid value of the other types, including NaN and infinities for the floating-point types.
+
+`Bool` is what [`compare`](operations.md#compare) gives and [`select`](operations.md#select)
+takes. It orders `false` before `true`; its `max` is "or" and its `min` "and", so
+`reduce(…)(Max)` asks whether any element is true and `reduce(…)(Min)` whether all are.
+`Sum` and `Product` aren't defined for it: cast to an integer type to count. Casting to `Bool`
+gives whether a value isn't zero; casting from it gives 1 or 0.
 
 ### Arithmetic
 
 Each element type provides `zero`, `one`, `add`, `mul`, `min`, `max` and an `ordering`, with
-the semantics a GPU uses, so that CPU and GPU executors can agree:
+the semantics a GPU uses, so that the CPU executor and the PJRT executor, on any device, agree:
 
 - **Integer arithmetic wraps around.** For `U8`, 200 + 100 = 44 and 16 × 16 = 0; for `I32`,
   `Int.MaxValue + 1` is `Int.MinValue`.
@@ -296,6 +307,44 @@ program demo
   out "out1" = %1
 ```
 
+## Plain values in operations
+
+Some operations take a plain value where a tensor operand is expected: `n === 3` compares a
+tensor with the number 3, and `p.select(grid, 0)` picks `grid`'s element or 0. The
+operations that accept them are [`compare`](operations.md#compare) and its operators (`===`,
+`=!=`, `<`, `<=`, `>`, `>=`), and [`select`](operations.md#select).
+
+A plain value stands for a tensor filled with that value:
+
+- **Its shape** is the shape of the tensor it's used with: for `compare`, the tensor compared
+  (the one the method is called on); for `select`, the condition. Size variables included:
+  with `n` of shape `{_X: w, _Y: h}`, `n === 3` compares with a `{_X: w, _Y: h}` tensor of 3s.
+- **Its element type** is the tensor operand's: in `n === 3`, the 3 is a `U8` if `n` is; in
+  `p.select(grid, 0)`, the 0 has `grid`'s type.
+- **Two plain values,** as in `select(1, 0)`, leave nothing to give the element type, so it's
+  written: `p.select[U8](1, 0)`. Without it the expression doesn't compile.
+- **An invalid value** is rejected when the node is built: `n === 300`, with a `U8` `n`, throws
+  `300 is not a valid u8`.
+
+A call always has a tensor in it to give the shape, since `compare` and `select` are methods
+on a tensor (the compared tensor, or the condition): there is no "both operands plain".
+
+In the program, a plain value is a scalar constant broadcast to the shape, and `show` and
+`explain` list both nodes like any others:
+
+```
+program p
+  %0 = input "n" : u8{_X: w, _Y: h}
+  %1 = const : u8{} = [3]
+  %2 = broadcast %1 to {_X: w, _Y: h} : u8{_X: w, _Y: h}
+  %3 = compare %0 eq %2 : bool{_X: w, _Y: h}
+  out "out0" = %3
+```
+
+These are operands. The values some operations take as *settings* are different:
+`translate`'s `fill` and `gather`'s `OutOfBounds.Fill(v)` are parameters of the operation,
+not tensors, and have no shape of their own.
+
 ## Compiling and running
 
 An **executor** compiles a program for particular sizes and runs it. The CPU executor is the
@@ -387,6 +436,206 @@ On the CPU executor, the device's memory is host memory, so device tensors save 
 there. They are for executors whose devices have memory of their own, such as GPUs and TPUs,
 where copying a large tensor to the host and back on every run can cost more than the run.
 
+## The PJRT executor
+
+The PJRT executor runs programs on any hardware that has a PJRT plugin: CPUs, NVIDIA GPUs and
+Google TPUs among them. It translates each program into a StableHLO module, and the plugin's
+compiler, XLA, compiles it for the device; the [operations reference](operations.md) says how
+each operation translates. Its results are the CPU executor's, which its tests check it
+against, with the few exceptions in
+[Differences between platforms](#differences-between-platforms).
+
+### Creating one
+
+A plugin is a shared library; [Platforms](platforms.md) says where each platform's comes from
+and how to fetch it. The executor is a `Resource`, created from the plugin's path or from the
+`TENSORALG_PJRT_PLUGIN` environment variable:
+
+```scala
+import java.nio.file.Path
+import bmaso.tensoralg.pjrt.PjrtExecutor
+
+PjrtExecutor.fromEnvironment[IO]                       // the plugin TENSORALG_PJRT_PLUGIN names
+PjrtExecutor.resource[IO](Path.of("/opt/pjrt/pjrt_c_api_cpu_plugin.so"))
+```
+
+Acquiring it raises an `IllegalStateException` if the variable isn't set, and an
+`IllegalArgumentException` if there is no usable plugin at the path: no file, a different
+major version of the PJRT C API, or a plugin lacking a function the executor calls. The
+executor uses the plugin's first device. Releasing it releases everything it compiled; device
+tensors it made must be released first.
+
+### The same program on either executor
+
+Both executors are an `Executor[F]`, so code given one runs unchanged on the other:
+
+```scala
+val N     = Size("n")
+val cells = Input[U8]("cells", ShapeExpr(_X := N))
+val pairs = Program("pairs")(cells)(c => c.join(_Z, c.translate(Offset(_X := 1))).reduce(_Z)(Sum))
+
+def pairsOn(executor: Resource[IO, Executor[IO]]): IO[List[Int]] =
+  executor.use { ex =>
+    ex.compile(pairs, Sizing(N := 4)).flatMap { compiled =>
+      HostTensor.fromArray[IO, U8](Shape(_X := 4))(Array(1, 2, 3, 4)).use { in =>
+        compiled.run(in).use(out => IO(out.toArray.toList))
+      }
+    }
+  }
+
+pairsOn(CpuExecutor.resource[IO])           // List(1, 3, 5, 7)
+pairsOn(PjrtExecutor.fromEnvironment[IO])   // List(1, 3, 5, 7)
+```
+
+### How it differs from the CPU executor
+
+- **XLA plans the work.** The executor hands XLA the whole program as one module, and XLA
+  decides what to fuse and how to store intermediate results; there are no views. `explain`
+  shows the module, between the sizes and platform, such as
+  `compiled pairs for n = 4, on PJRT (cpu)`, and the device memory a run needs for its inputs,
+  constants and outputs, such as
+  `device memory per run: 4 B for inputs, 0 B for constants, 4 B for outputs; XLA decides how intermediates are stored`.
+- **Compiling costs more:** tens to hundreds of milliseconds on a CPU or GPU, and a second or
+  more on a TPU. Compile a program once and run it many times.
+- **Device tensors are in the device's memory.** On a GPU or TPU, keeping tensors on the
+  device between runs ([above](#keeping-tensors-on-the-device)) and running loops on it
+  ([Loops](#loops)) saves copying them to the host and back.
+
+### Client options
+
+Some plugins take options when the executor's client is created. They come from the
+`TENSORALG_PJRT_CREATE_OPTIONS` environment variable, as comma-separated `name=value` pairs,
+each typed by how it looks: `true` or `false`, a whole number, a decimal, or a string. The
+CUDA plugin, for one, reserves most of the GPU's memory for each client unless told not to:
+
+```
+TENSORALG_PJRT_CREATE_OPTIONS=preallocate=false
+```
+
+With the variable unset, the client gets no options, as the CPU and TPU plugins expect.
+
+## Loops
+
+A `Loop` repeats a computation on a state, all inside the executor: on the PJRT executor, the
+state stays in the device's memory between iterations, and is copied to the host only when
+you ask for a snapshot.
+
+### Defining a loop
+
+A loop has a **state**, one or more inputs; a **body**, which computes the next state from
+the current one; and optionally a **condition**, which stops it:
+
+```scala
+val grid = Input[U8]("grid", ShapeExpr(_X := W, _Y := H))
+
+def next(g: Expr[U8]): Expr[U8] =
+  val s = g.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)
+  (s === 3).select(1, (s === 4).select(g, 0))
+
+val life      = Loop("life")(grid)(next)
+val untilDead = life.until(g => g.reduce(_X, _Y)(Max) === 0)
+```
+
+The body returns an expression for each state input, in the same order, with the same
+element type and the same shape: for a state of type `(Input[I64], Input[I64])` it returns
+an `(Expr[I64], Expr[I64])`, so a body of the wrong element types doesn't compile:
+
+```scala
+val fibonacci = Loop("fibonacci")((Input[I64]("a", Shape.scalar), Input[I64]("b", Shape.scalar))) {
+  (a, b) => (b, a.join(_X, b).reduce(_X)(Sum))                 // (a, b) to (b, a + b)
+}
+```
+
+Shapes are checked when the loop is built if they are concrete, and when it is compiled
+otherwise. The condition must be a scalar `Expr[Bool]`: reduce it with `Max` for "any
+element" or `Min` for "every element". Calling `until` again replaces the condition. `show`
+lists the body's program and the condition's.
+
+The loop runs like a `while` loop: **the condition is checked before each iteration,
+including the first**. A loop whose condition holds for its initial state runs no
+iterations.
+
+### Running a loop
+
+`compileLoop` compiles a loop for concrete sizes, as `compile` does a program. A compiled
+loop runs as an fs2 stream of `LoopSnapshot`s:
+
+```scala
+executor.compileLoop(life, Sizing(W := 64, H := 64)).flatMap { compiled =>
+  compiled
+    .stream(start, every = 10, maxIterations = Some(100))
+    .map(snapshot => (snapshot.iteration, snapshot.state.toBytes))
+    .compile
+    .toList
+}
+```
+
+- `stream(initial, every, maxIterations)` starts from host tensors, copied to the device
+  first. `streamOnDevice` starts from device tensors of the same executor.
+- A snapshot holds the iteration number, 0 for the initial state; the whole state, copied to
+  host tensors; and, for the last snapshot, why the loop stopped: `ConditionHeld` or
+  `LimitReached`. `last` tells you whether it is the last.
+- Snapshots are emitted at iteration 0, at every iteration divisible by `every`, and at the
+  iteration where the loop stops, once even when that iteration is also divisible by `every`.
+- **A snapshot's host tensors are valid until the next element of the stream is pulled**,
+  and are released then: copy what you need to keep, as `toBytes` does above.
+- The iteration limit belongs to each run, not to the loop: `None` runs until the condition
+  holds, or forever if there is none. When both stop the loop at the same iteration, the
+  reason given is `ConditionHeld`.
+- The stream runs the loop as it is pulled. Taking a few snapshots, or interrupting the
+  stream, stops it, and the state the loop made is released.
+- `every` must be at least 1, and `maxIterations` at least 0; otherwise the stream raises
+  an `IllegalArgumentException`.
+
+`streamOnDevice` **borrows its initial tensors**: the loop never releases them. Since device
+tensors never change, the same tensors can start several runs, at the same time or one after
+another, and still be inputs to ordinary programs afterwards. Each iteration's new state
+belongs to the loop, which releases it once the next state has been computed, and releases
+the last when the stream ends. A compiled loop holds no mutable state, so runs can go on
+concurrently.
+
+### How executors run a loop
+
+An executor runs the iterations between two snapshots as a **chunk**: up to the next
+iteration divisible by `every`, or to the limit, stopping early if the condition holds.
+Chunks never change the snapshots, only how much work each device execution does.
+
+- **The PJRT executor** runs each chunk as one execution of a StableHLO module: a `while`
+  that calls the body, then the condition, as functions, with the state staying on the
+  device. Only the number of iterations run and whether the condition holds, a few bytes,
+  come back to the host after a chunk. A chunk can't be stopped partway, so interrupting the
+  stream takes effect when the current chunk ends: with a large `every` and no limit, that
+  can be a while.
+- **The CPU executor** runs one iteration per chunk: a run of the body as a program, then a
+  run of the condition and a one-byte copy to the host. Interrupting it takes effect after
+  the current iteration.
+
+On either, a snapshot copies the whole state to the host. A chunk's input buffers are never
+reused for its outputs, so a loop needs room for two copies of its state on the device: the
+current one, and the next. `explain` on a compiled loop shows how it will run: the PJRT
+executor's module, or the CPU executor's body and condition programs.
+
+## Differences between platforms
+
+A program gives the same results on every executor and every platform tested: the CPU
+executor, and the PJRT executor on CPUs (macOS on Apple silicon, Linux on Intel and AMD), on an
+NVIDIA GPU and on a Google TPU. The exceptions, all of them about floating point:
+
+- **Floating-point sums and products** may combine their elements in a different order on
+  different executors and platforms, so they can differ in their last bits. Everything else
+  in `F32` and `F64` is exact.
+- **`F64` on a TPU is emulated.** TPUs have no 64-bit floating-point hardware, and XLA stands
+  in for each `F64` value with a pair of `F32`s. Such a value has `F32`'s range, up to about
+  3.4 × 10³⁸ with no subnormals, so larger values become infinite and smaller ones zero; about
+  48 bits of precision, so results can differ in their last few bits, even after a copy to the
+  TPU and back; and it doesn't keep IEEE 754's rules for NaN and -0.0 in every operation.
+  Programs that need IEEE 754 doubles shouldn't use `F64` on a TPU.
+
+Integer and `Bool` results are exact everywhere, `I64` included: on a TPU, where it is
+emulated too, its emulation is exact. Results always come back in the order this guide
+describes, whatever order a device keeps them in in its own memory: a TPU, for one, chooses
+its own.
+
 ## `explain` and memory
 
 `explain` describes how a compiled program will run: each node with its concrete shape, and
@@ -470,9 +719,11 @@ measurements in [Life](life.md#the-big-run).
 
 - **Operations:** `reverse`; `map` and `explode`, with a scalar-function language;
   `scatter`; custom reductions; multi-dimensional and batched `gather`; wrap-around
-  boundaries for `translate`; reshapes of symbolic shapes; a general `permute`.
-- **Running programs:** a planner (fusing operations, reusing buffers, dividing the work),
-  keeping constants between runs, iterating a program inside the program (`iterate`/`scan`;
-  Life loops in Scala), and GPU executors.
-- **Data:** other element types (`I8`, `I16`, `U16`, `U32`, `Bool`, …), host tensors backed by
-  memory-mapped files for data larger than RAM, and copying data to and from a GPU.
+  boundaries for `translate`; reshapes of symbolic shapes; a general `permute`; `if` and
+  `case`.
+- **Loops:** an emit condition, emitting a snapshot when a predicate holds.
+- **Running programs:** a planner for the CPU executor (fusing operations, reusing buffers,
+  dividing the work), keeping constants between runs, reusing a loop's state buffers on the
+  device, several devices at once and sharding a program across them, and Apple GPUs.
+- **Data:** other element types (`I8`, `I16`, `U16`, `U32`, `F16`, `BF16`, …), and host tensors
+  backed by memory-mapped files for data larger than RAM.

@@ -1,0 +1,250 @@
+# The environment harness
+
+The harness runs the whole test suite and the Life comparison on a machine, with nothing but
+a JDK there, and writes a results file. It is how the measurements in
+[Measurements](measurements.md) are taken on machines other than the one the code is written
+on: Linux on EC2, an NVIDIA GPU and a TPU on Google Cloud. What each platform's plugin needs,
+outside the harness, is in [Platforms](platforms.md).
+
+## The bundle
+
+`sbt stage` builds `target/harness/tensor-algebra-harness-<commit>.tar.gz`:
+
+```
+tensor-algebra-harness-<commit>/
+  lib/          every jar the library, its tests and the examples need
+  suites.txt    the test suites, by class name
+  commit.txt    the commit it was built from, with "-dirty" if the working tree had changes
+  bin/harness   runs the suites and the comparison
+  env/          one script per kind of machine, which sets it up and runs bin/harness
+  pjrt/         fetch-plugin.sh, plugins.txt and the CUDA lock files, to fetch and check the
+                PJRT plugins
+```
+
+Build it from a clean commit, so that the results name the code they measured.
+
+## Running it
+
+Unpack the bundle and run the script for the machine:
+
+```
+tar xzf tensor-algebra-harness-<commit>.tar.gz
+cd tensor-algebra-harness-<commit>
+env/linux-cpu.sh --out ~/results       # Linux x86-64
+env/macos.sh --out ~/results           # macOS on Apple silicon
+env/nvidia.sh --out ~/results          # Linux x86-64 with an NVIDIA GPU (see below)
+env/tpu.sh --out ~/results             # a Google Cloud TPU VM (see below)
+```
+
+Each `env/` script:
+
+1. uses the `java` on the `PATH` if it is version 25 or later, or `$JAVA_HOME`'s, and
+   otherwise downloads Temurin 25 once into `~/.cache/tensor-algebra/jdk/`, checked against
+   its published SHA-256;
+2. fetches this platform's PJRT plugin from the repository's release, checked against
+   `plugins.txt`, once into `~/.cache/tensor-algebra/pjrt/`;
+3. on Linux, checks that the system's glibc is new enough for the plugin, when `objdump` is
+   installed;
+4. runs `bin/harness`, which:
+   - records the machine: CPU model and vector features, cores, memory, OS, kernel, glibc,
+     JDK, and the plugin's checksum;
+   - runs every test suite in a JVM of its own, with `TENSORALG_REQUIRE_PLUGIN=1`, so the
+     PJRT suites fail rather than skip if the plugin doesn't load;
+   - runs the four Life runs of [Measurements](measurements.md), each in its own JVM: both
+     programs on the PJRT executor (10,000 × 10,000, 10 generations of warm-up and 100
+     timed), then on the CPU executor (2 and 20);
+   - checks that within each executor both programs end with the same grid, and that it is
+     the grid the macOS runs ended with.
+
+Options, for every script: `--quick` runs the comparison on a 1,000 × 1,000 grid with few
+generations, to check the harness itself in a minute or two; `--name NAME` names the results;
+`--out DIR` is where they go (`./results` by default). The exit code is 1 if a suite or a
+run failed, or the grids didn't agree.
+
+## The results
+
+In the `--out` directory:
+
+- `results-<name>-<host>-<date>.json`: the machine, the suites' counts, each run's numbers
+  and any problems;
+- `results.md`: a line describing the machine, and the rows for the table in
+  [Measurements](measurements.md);
+- `suites.log` and `life-<executor>-<program>.log`: everything each JVM printed;
+- `runs/`: each run's `LifeMain --json` file;
+- `snapshots/`: the runs' first and last grids, as PBM images, about 12 MB each at full
+  size. They needn't be copied back.
+
+## On EC2
+
+An x86-64 instance with enough memory for the 10,000 × 10,000 runs, a few GB, and a
+recent glibc: the plugin is built on Ubuntu 24.04, so use the **Ubuntu Server 24.04 LTS
+(x86-64)** AMI. Amazon Linux 2023's glibc is older than the plugin needs.
+
+The Linux measurements use a `c7i.4xlarge` (Intel) and a `c7a.4xlarge` (AMD), each with 16
+vCPUs and 32 GB. A full run takes about 15 to 20 minutes.
+
+1. Build the bundle on your own machine, from a clean commit: `sbt stage`.
+2. Launch the instance in the EC2 console: the Ubuntu 24.04 AMI, the instance type, your SSH
+   key pair, a security group allowing SSH from your address, and a 30 GB disk.
+3. Copy the bundle across, run the harness, and copy the results back:
+
+   ```
+   scp target/harness/tensor-algebra-harness-<commit>.tar.gz ubuntu@<host>:
+   ssh ubuntu@<host> 'tar xzf tensor-algebra-harness-*.tar.gz && tensor-algebra-harness-*/env/linux-cpu.sh --out ~/results'
+   scp ubuntu@<host>:'results/*.json' ubuntu@<host>:'results/*.md' ./results-<type>/
+   ```
+
+4. Terminate the instance.
+
+The run can take a while, and an SSH connection that drops stops it. To keep it running
+whatever happens to the connection, start it with `nohup … > harness.out 2>&1 &` and check on
+`harness.out`, or run it inside `tmux`.
+
+## On a GPU machine
+
+`env/nvidia.sh` runs the harness with JAX's CUDA PJRT plugin, so the comparison's PJRT runs are
+on the GPU; the CPU executor's runs are still on the host's CPU. It:
+
+1. checks that `nvidia-smi` can reach a GPU, and reads the newest CUDA version its driver
+   supports, from "CUDA Version" or, on newer drivers, "CUDA UMD Version": 13 or later uses
+   the CUDA 13 plugin and libraries, 12 the CUDA 12 ones;
+2. finds or installs a JDK, as the other scripts do;
+3. installs the plugin and NVIDIA's libraries (cuBLAS, cuDNN, NCCL and the rest, several GB)
+   into a Python environment of its own, once, from `pjrt/cuda13-requirements.txt` or
+   `pjrt/cuda12-requirements.txt`, every file checked against its hash; it needs `python3`
+   with its `venv` module;
+4. points `TENSORALG_PJRT_PLUGIN` at the plugin, `LD_LIBRARY_PATH` at the libraries and `PATH`
+   at CUDA's `ptxas`, sets `TENSORALG_PJRT_CREATE_OPTIONS=preallocate=false`, and runs
+   `bin/harness`, named after the GPU, such as `nvidia-l4`.
+
+[Platforms](platforms.md#nvidia-gpus-on-linux) describes the same steps by hand.
+
+The GPU measurements use a Google Cloud **`g2-standard-4`**: an NVIDIA L4 with 24 GB, 4 vCPUs
+and 16 GB of host memory, with Google's Deep Learning VM image, which comes with the driver.
+A full run takes about 15 minutes, most of it the CPU executor's runs. GPUs need quota first,
+which a new account usually doesn't have (see [Platforms](platforms.md#troubleshooting)): on
+Google Cloud, `GPUS_ALL_REGIONS` and the region's `NVIDIA_L4_GPUS`, at least 1 each.
+
+### A Google Cloud session
+
+From your own machine, with the bundle built (`sbt stage`) and `gcloud` set up as for a TPU
+([below](#setting-up-google-cloud-once)):
+
+```
+ZONE=us-central1-a
+gcloud compute instances create tensoralg-gpu --zone=$ZONE \
+  --machine-type=g2-standard-4 --maintenance-policy=TERMINATE \
+  --image-family=common-cu129-ubuntu-2404-nvidia-580 \
+  --image-project=deeplearning-platform-release \
+  --boot-disk-size=100GB --metadata=install-nvidia-driver=True
+gcloud compute scp target/harness/tensor-algebra-harness-<commit>.tar.gz tensoralg-gpu:~ --zone=$ZONE
+gcloud compute ssh tensoralg-gpu --zone=$ZONE
+```
+
+L4s are often all taken in a zone (`ZONE_RESOURCE_POOL_EXHAUSTED`): try each zone that has
+them, which `gcloud compute accelerator-types list --filter="name=nvidia-l4"` lists, in
+regions where you have quota. The measurements' VM came from `asia-east1-b`.
+
+On the VM, inside `tmux`:
+
+```
+nvidia-smi                       # the L4, once the driver has finished installing
+sudo apt update && sudo apt install -y python3-venv
+tar xzf tensor-algebra-harness-<commit>.tar.gz
+tensor-algebra-harness-<commit>/env/nvidia.sh --quick --out ~/results-quick
+tensor-algebra-harness-<commit>/env/nvidia.sh --out ~/results
+```
+
+Back on your own machine, copy the results back and delete the VM, which is charged for as
+long as it runs:
+
+```
+gcloud compute scp --recurse tensoralg-gpu:~/results ~/tensor-algebra-results/gpu --zone=$ZONE
+gcloud compute instances delete tensoralg-gpu --zone=$ZONE
+```
+
+### On EC2
+
+A **`g6.xlarge`** (one L4, 4 vCPUs, 16 GB) with the **Deep Learning Base OSS Nvidia Driver
+GPU AMI (Ubuntu 24.04)** and a 60 GB disk, run as in [On EC2](#on-ec2) with `env/nvidia.sh`;
+not yet tried, since the account's GPU quota wasn't granted.
+Its quota, "Running On-Demand G and VT instances", is counted in vCPUs: ask for at least 4.
+Between two sessions, **stop** the instance rather than terminating it: a stopped instance
+costs only its disk, and the next session finds the JDK, the plugin and the libraries already
+installed.
+
+## On a Google Cloud TPU VM
+
+`env/tpu.sh` runs the harness with Google's `libtpu` PJRT plugin, so the comparison's PJRT
+runs are on the TPU; the CPU executor's runs are on the VM's CPU. It:
+
+1. checks for TPU devices (`/dev/vfio/*` on v5e and later, `/dev/accel*` on older TPUs), and
+   reads the TPU type, such as `v5litepod-1`, from the VM's metadata server;
+2. finds or installs a JDK, as the other scripts do;
+3. downloads the `libtpu` wheel pinned in `pjrt/plugins.txt` from PyPI, once, checks it against
+   its SHA-256, and takes the plugin, `libtpu.so`, out of it; `libtpu` needs nothing else (see
+   [Platforms](platforms.md#google-cloud-tpus));
+4. points `TENSORALG_PJRT_PLUGIN` at the plugin and runs `bin/harness`, named after the TPU,
+   such as `tpu-v5litepod-1`.
+
+The TPU measurements use a single-chip **v5e** TPU VM, `v5litepod-1`, with the v5e TPU VM
+image, `v2-alpha-tpuv5-lite`.
+
+### Setting up Google Cloud, once
+
+1. A Google Cloud account with billing set up, and a project, such as `tensor-algebra`.
+2. In the project, enable the **Cloud TPU API** and the **Compute Engine API** (APIs &
+   Services → Library).
+3. The `gcloud` command-line tool on your own machine (`brew install --cask google-cloud-sdk`
+   on macOS), signed in and set to the project with `gcloud init`.
+4. TPU quota in the zone you'll use: under IAM & Admin → Quotas, "TPU v5 lite pod cores per
+   project per zone" must allow at least 1. Choose a zone that offers v5e, such as
+   `us-west1-c` or `us-central1-a`.
+
+### A session
+
+From your own machine, with the bundle built (`sbt stage`):
+
+```
+ZONE=us-west1-c
+gcloud compute tpus tpu-vm create tensor-algebra-tpu --zone=$ZONE \
+  --accelerator-type=v5litepod-1 --version=v2-alpha-tpuv5-lite
+gcloud compute tpus tpu-vm scp target/harness/tensor-algebra-harness-<commit>.tar.gz tensor-algebra-tpu: --zone=$ZONE
+gcloud compute tpus tpu-vm ssh tensor-algebra-tpu --zone=$ZONE
+```
+
+On the TPU VM, inside `tmux`:
+
+```
+tar xzf tensor-algebra-harness-<commit>.tar.gz
+tensor-algebra-harness-<commit>/env/tpu.sh --quick --out ~/results-quick
+tensor-algebra-harness-<commit>/env/tpu.sh --out ~/results
+```
+
+Back on your own machine, copy the results back, then **delete** the TPU VM; a TPU VM is
+charged for as long as it exists, and isn't stopped and restarted like an EC2 instance:
+
+```
+mkdir -p ~/tensor-algebra-results/tpu
+gcloud compute tpus tpu-vm scp --recurse tensor-algebra-tpu:results ~/tensor-algebra-results/tpu --zone=$ZONE
+gcloud compute tpus tpu-vm delete tensor-algebra-tpu --zone=$ZONE
+```
+
+Creating a TPU VM fails at once if the zone has no capacity for it at the time: try again
+later, or another zone that offers v5e.
+
+## In CI
+
+The `harness` job in `.github/workflows/ci.yml` builds the bundle on every push and runs
+`env/linux-cpu.sh --quick`, so that a broken bundle, script or results file shows up before
+a GPU or TPU session finds it. Its results are uploaded as the `harness-results` artifact.
+
+CI has no GPU or TPU. The same job runs `pjrt/native/check-plugin-wheels.sh`, which checks what
+it can without them: that the CUDA lock files pin every package with hashes, and that each
+plugin wheel from PyPI, the CUDA plugins and `libtpu`, downloads with its checksum and holds a
+plugin exporting `GetPjrtApi`.
+
+## Adding an environment
+
+A new kind of machine gets a script in `harness/env/` that sets up what that machine needs,
+such as a GPU plugin and its drivers, and then calls `bin/harness` with its own `--name`.

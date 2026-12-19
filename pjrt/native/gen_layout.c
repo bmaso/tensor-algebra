@@ -70,12 +70,20 @@ int main(void) {
 
   printf("\n  // clients\n");
   SIZE(PJRT_Client_Create_Args); OFF(PJRT_Client_Create_Args, client);
+  OFF(PJRT_Client_Create_Args, create_options); OFF(PJRT_Client_Create_Args, num_options);
   SIZE(PJRT_Client_Destroy_Args); OFF(PJRT_Client_Destroy_Args, client);
   SIZE(PJRT_Client_PlatformName_Args); OFF(PJRT_Client_PlatformName_Args, client);
   OFF(PJRT_Client_PlatformName_Args, platform_name); OFF(PJRT_Client_PlatformName_Args, platform_name_size);
   SIZE(PJRT_Client_AddressableDevices_Args); OFF(PJRT_Client_AddressableDevices_Args, client);
   OFF(PJRT_Client_AddressableDevices_Args, addressable_devices);
   OFF(PJRT_Client_AddressableDevices_Args, num_addressable_devices);
+
+  printf("\n  // named values: a client's creation options\n");
+  SIZE(PJRT_NamedValue); OFF(PJRT_NamedValue, name); OFF(PJRT_NamedValue, name_size);
+  OFF(PJRT_NamedValue, type); OFF(PJRT_NamedValue, string_value); OFF(PJRT_NamedValue, int64_value);
+  OFF(PJRT_NamedValue, float_value); OFF(PJRT_NamedValue, bool_value); OFF(PJRT_NamedValue, value_size);
+  ENUM(PJRT_NamedValue_kString); ENUM(PJRT_NamedValue_kInt64);
+  ENUM(PJRT_NamedValue_kFloat); ENUM(PJRT_NamedValue_kBool);
 
   printf("\n  // devices\n");
   SIZE(PJRT_Device_GetDescription_Args); OFF(PJRT_Device_GetDescription_Args, device);
@@ -125,11 +133,18 @@ int main(void) {
   SIZE(PJRT_Buffer_ToHostBuffer_Args); OFF(PJRT_Buffer_ToHostBuffer_Args, src);
   OFF(PJRT_Buffer_ToHostBuffer_Args, dst); OFF(PJRT_Buffer_ToHostBuffer_Args, dst_size);
   OFF(PJRT_Buffer_ToHostBuffer_Args, event);
+  OFF(PJRT_Buffer_ToHostBuffer_Args, host_layout);
+  SIZE(PJRT_Buffer_MemoryLayout); OFF(PJRT_Buffer_MemoryLayout, tiled); OFF(PJRT_Buffer_MemoryLayout, type);
+  SIZE(PJRT_Buffer_MemoryLayout_Tiled); OFF(PJRT_Buffer_MemoryLayout_Tiled, minor_to_major);
+  OFF(PJRT_Buffer_MemoryLayout_Tiled, minor_to_major_size); OFF(PJRT_Buffer_MemoryLayout_Tiled, tile_dims);
+  OFF(PJRT_Buffer_MemoryLayout_Tiled, tile_dim_sizes); OFF(PJRT_Buffer_MemoryLayout_Tiled, num_tiles);
+  ENUM(PJRT_Buffer_MemoryLayout_Type_Tiled);
   SIZE(PJRT_Buffer_Destroy_Args); OFF(PJRT_Buffer_Destroy_Args, buffer);
 
   printf("\n  // enums\n");
   ENUM(PJRT_Buffer_Type_U8); ENUM(PJRT_Buffer_Type_S32); ENUM(PJRT_Buffer_Type_S64);
   ENUM(PJRT_Buffer_Type_F32); ENUM(PJRT_Buffer_Type_F64);
+  ENUM(PJRT_Buffer_Type_PRED);
   ENUM(PJRT_HostBufferSemantics_kImmutableOnlyDuringCall);
   ENUM(PJRT_Error_Code_OK); ENUM(PJRT_Error_Code_CANCELLED); ENUM(PJRT_Error_Code_UNKNOWN);
   ENUM(PJRT_Error_Code_INVALID_ARGUMENT); ENUM(PJRT_Error_Code_DEADLINE_EXCEEDED);

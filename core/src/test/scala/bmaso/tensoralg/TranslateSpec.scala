@@ -76,6 +76,13 @@ abstract class TranslateSuite(executor: Resource[IO, Executor[IO]], bothWays: Bo
       }
     })
 
+
+  test("bool: false is the default fill"):
+    result[Bool](Shape(_X := 3))(Array(true, false, true))(_.translate(Offset(_X := 1)))
+      .map(assertEquals(_, List(false, true, false))) *>
+      result[Bool](Shape(_X := 3))(Array(true, false, true))(_.translate(Offset(_X := -1), fill = true))
+        .map(assertEquals(_, List(false, true, true)))
+
 end TranslateSuite
 
 /** The translate tests on the CPU executor. */

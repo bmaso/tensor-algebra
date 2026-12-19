@@ -9,9 +9,12 @@ import munit.{AnyFixture, CatsEffectSuite, Location}
 /** A suite of tests that need a PJRT plugin: the one named by `TENSORALG_PJRT_PLUGIN`.
   *
   * The plugin is loaded, and one client created, once per suite. When the variable isn't set,
-  * each `pjrtTest` is reported as skipped rather than failed.
+  * each `pjrtTest` is reported as skipped rather than failed, unless `TENSORALG_REQUIRE_PLUGIN`
+  * is set, which fails the suite.
   */
 abstract class PjrtSuite extends CatsEffectSuite:
+
+  PjrtTesting.failIfRequired()
 
   private val pjrt = ResourceSuiteLocalFixture("pjrt", PjrtSuite.pluginAndClient)
 
@@ -35,7 +38,7 @@ object PjrtSuite:
       case Some(_) =>
         for
           plugin <- Plugin.fromEnvironment[IO]
-          client <- plugin.client[IO]
+          client <- plugin.client[IO](ClientOptions.fromEnvironment)
         yield Some((plugin, client))
 
 end PjrtSuite
