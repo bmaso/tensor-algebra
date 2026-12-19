@@ -130,6 +130,8 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
   and its performance on a 10,000 × 10,000 grid.
 - [Platforms](docs/platforms.md): the PJRT plugin for each platform, where it comes from and
   what it needs.
+- [Making videos](docs/video.md): coloring a simulation's grids with tensor programs, and
+  writing them as an MP4 with `ffmpeg`.
 - [Measurements](docs/measurements.md): Life's timings on each executor and machine, and
   [the harness](docs/harness.md) that takes them on a new machine.
 - Roadmaps for [phase 1](docs/roadmap-phase-1.md), [phase 2](docs/roadmap-phase-2.md) and

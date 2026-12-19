@@ -27,10 +27,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: echo "TENSORALG_PJRT_PLUGIN=$(pjrt/native/fetch-plugin.sh)" >> "$GITHUB_ENV"
+      - name: Install ffmpeg
+        # for the video tests, which are skipped without it elsewhere
+        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
       - name: Build and test
-        # the PJRT suites run against the Linux plugin, and fail rather than skip without it
+        # the PJRT suites run against the Linux plugin, and the video tests with ffmpeg, and
+        # fail rather than skip without them
         env:
           TENSORALG_REQUIRE_PLUGIN: "1"
+          TENSORALG_REQUIRE_FFMPEG: "1"
         run: sbt -v test
       - name: Documentation
         run: sbt -v doc
