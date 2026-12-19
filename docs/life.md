@@ -285,7 +285,8 @@ over the cores; the loop version's are the simpler, and it takes 44% less time. 
 executor, which computes every node in a pass of its own, the loop version's five passes
 cost more than the classic version's two. On a GPU or a TPU, where the loop version keeps the
 grid in the device's memory and the classic version copies it there and back every
-generation, the loop version is 10 to 17 times faster: 1.8 ms per generation on a TPU v5e.
+generation, the loop version is 10 to 17 times faster: 1.1 ms per generation on an NVIDIA
+RTX 5070 Ti, and 1.8 ms on a TPU v5e.
 Every machine's numbers, and why, are in [Measurements](measurements.md).
 
 ## Other automata

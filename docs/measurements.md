@@ -22,7 +22,8 @@ The loop version's steady time per generation, on the PJRT executor, on each mac
 
 | Machine | PJRT plugin | Loop, per generation | Classic, per generation |
 |---|---|---|---|
-| Google Cloud TPU v5e | `libtpu` | **1.8 ms** | 18.0 ms |
+| NVIDIA GeForce RTX 5070 Ti, Windows (WSL2) | JAX's CUDA plugin | **1.1 ms** | 14.5 ms |
+| Google Cloud TPU v5e | `libtpu` | 1.8 ms | 18.0 ms |
 | NVIDIA L4 GPU, Google Cloud | JAX's CUDA plugin | 3.5 ms | 58.8 ms |
 | EC2 c7i.4xlarge, Intel | XLA's CPU plugin | 7.5 ms | 152.8 ms |
 | EC2 c7a.4xlarge, AMD | XLA's CPU plugin | 10.3 ms | 194.6 ms |
@@ -162,8 +163,8 @@ generations as Apple silicon, Intel and AMD CPUs.
 
 ### The loop version keeps the grid on the TPU, and is ten times faster for it
 
-At 1.8 ms per generation, the loop version on the TPU is the fastest run of all, about seven
-and a half times the M3 Max's PJRT run and four times the c7i's. The classic version takes ten
+At 1.8 ms per generation, the loop version on the TPU was the fastest run when it was
+recorded, second now only to the RTX 5070 Ti's 1.1 ms: about seven and a half times the M3 Max's PJRT run and four times the c7i's. The classic version takes ten
 times as long on the same TPU, 18.0 ms per generation, because it is run as phase 1 runs it:
 each generation copies the 100 MB grid from the host to the TPU and the result back. The loop
 version copies the grid once at the start and once at the end, and runs the 100 generations
@@ -217,8 +218,8 @@ The final grids are the same as on every other machine.
 
 ### The loop version is 17 times faster than the classic version
 
-On the GPU, the loop version takes 3.5 ms per generation, the second-fastest run after the
-TPU's 1.8 ms: about twice the c7i's PJRT speed and four times the M3 Max's. The classic
+On the GPU, the loop version takes 3.5 ms per generation, the third-fastest run after the
+RTX 5070 Ti's 1.1 ms and the TPU's 1.8 ms: about twice the c7i's PJRT speed and four times the M3 Max's. The classic
 version takes 58.8 ms, 17 times as long. As on the TPU, the classic version copies the 100 MB
 grid to the device and the result back for every generation, while the loop version keeps
 the grid on the GPU for all 100. Those copies are likely most of the classic version's time
@@ -252,20 +253,66 @@ The CPU executor runs on one thread of the host's Xeon, the slowest single core 
 two versions take 2.9 (loop) to 3.3 (classic) times as long as on the M3 Max, and 60 to 90%
 longer than on the c7i.
 
+## NVIDIA GeForce RTX 5070 Ti, Windows through WSL2
+
+Recorded 2026-12-18 with the harness, from commit `86ff0f9`, on a desktop PC running Windows,
+inside WSL2: Ubuntu 24.04.5 LTS (kernel 6.18.58.1-microsoft-standard-WSL2, glibc 2.39), with
+Temurin JDK 25.0.5.1. The GPU is an NVIDIA GeForce RTX 5070 Ti (Blackwell, 16 GB), with the
+Windows driver 610.88, which WSL2 shares with Linux; the host is an AMD Ryzen 9 9900X (Zen 5,
+12 cores, 24 threads), with 31 GiB given to WSL2. The PJRT plugin is JAX's `jax-cuda13-pjrt`
+0.12.1 with NVIDIA's CUDA 13 libraries, as on the L4. All 913 tests of the suite passed, none
+skipped, with no allowances.
+
+| Executor | Program | Compile | Warm-up, per generation | Steady, per generation | Final grid |
+|---|---|---|---|---|---|
+| PJRT (CUDA plugin) | classic | 71.4 ms | 28.3 ms (10 generations) | 14.5 ms (100 generations) | `b20e1765cadb8f4c` |
+| PJRT (CUDA plugin) | loop | 76.0 ms | 10.6 ms (10 generations) | 1.1 ms (100 generations) | `b20e1765cadb8f4c` |
+| CPU executor | classic | 12.7 ms | 1,472 ms (2 generations) | 1,354 ms (20 generations) | `bf4fc3e7ec3c8f94` |
+| CPU executor | loop | 42.7 ms | 1,929 ms (2 generations) | 1,641 ms (20 generations) | `bf4fc3e7ec3c8f94` |
+
+The final grids are the same as on every other machine.
+
+### The fastest run of all
+
+At 1.1 ms per generation, about 90 billion cell updates a second, the loop version on the
+5070 Ti is the fastest run measured: 1.6 times the TPU v5e's speed, 3.2 times the L4's, and 12
+times the M3 Max's CPU plugin. The classic version takes 14.5 ms, 13 times as long, for the
+same reason as on the L4 and the TPU: it copies the 100 MB grid to the GPU and back every
+generation. Even so, it is faster here than on any other machine, the TPU included; the
+copies cost a quarter of what they did on the L4 VM, as a desktop's GPU has a faster
+connection to its host than a cloud VM's.
+
+The L4 is a data-centre GPU built for low power, and the 5070 Ti a desktop one with several
+times its memory bandwidth, which is what Life's byte arithmetic needs; the gap says more
+about that than about either GPU's arithmetic. Compiling takes 70 to 80 ms, half the L4 VM's
+time, and the whole test suite 64 seconds.
+
+### WSL2 costs nothing measurable
+
+The run is inside WSL2, Windows' Linux virtual machine, with the GPU reached through
+Windows' driver. Nothing in the numbers shows a cost for that: the GPU runs are the fastest
+measured, and the CPU executor's are close to the M3 Max's.
+
+### The CPU executor on a Zen 5 core
+
+The CPU executor runs on one thread of the Ryzen 9 9900X, the second-fastest core measured
+after the M3 Max's: both versions take 16% (loop) to 22% (classic) longer than on the M3 Max,
+and 30 to 35% less time than on the c7i.
+
 ## Across the machines
 
 Steady time per generation:
 
-| Executor | Program | macOS, M3 Max | c7i (Intel) | c7a (AMD) | TPU v5e | NVIDIA L4 |
-|---|---|---|---|---|---|---|
-| PJRT | classic | 24.5 ms | 152.8 ms | 194.6 ms | 18.0 ms | 58.8 ms |
-| PJRT | loop | 13.6 ms | 7.5 ms | 10.3 ms | **1.8 ms** | 3.5 ms |
-| CPU executor | classic | 1,108 ms | 1,923 ms | 2,248 ms | 3,058 ms | 3,697 ms |
-| CPU executor | loop | 1,411 ms | 2,512 ms | 2,597 ms | 3,133 ms | 4,031 ms |
+| Executor | Program | macOS, M3 Max | c7i (Intel) | c7a (AMD) | TPU v5e | NVIDIA L4 | RTX 5070 Ti |
+|---|---|---|---|---|---|---|---|
+| PJRT | classic | 24.5 ms | 152.8 ms | 194.6 ms | 18.0 ms | 58.8 ms | 14.5 ms |
+| PJRT | loop | 13.6 ms | 7.5 ms | 10.3 ms | 1.8 ms | 3.5 ms | **1.1 ms** |
+| CPU executor | classic | 1,108 ms | 1,923 ms | 2,248 ms | 3,058 ms | 3,697 ms | 1,354 ms |
+| CPU executor | loop | 1,411 ms | 2,512 ms | 2,597 ms | 3,133 ms | 4,031 ms | 1,641 ms |
 
 PJRT runs on the CPU plugin on the first three machines, on the TPU through `libtpu`, and on
-the GPU through JAX's CUDA plugin. The CPU executor runs on one thread of each machine's CPU;
-on the TPU and GPU VMs, that is their hosts'.
+the two GPUs through JAX's CUDA plugin. The CPU executor runs on one thread of each machine's
+CPU; on the TPU and GPU machines, that is their hosts'.
 
 ### On x86, the classic version is very slow on the PJRT executor
 

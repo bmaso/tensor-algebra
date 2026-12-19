@@ -15,7 +15,7 @@ written two ways, as a worked example.
 |---|---|---|---|
 | macOS on Apple silicon | XLA's CPU plugin | every slice, by hand | 13.6 ms per generation (M3 Max) |
 | Linux on x86-64 | XLA's CPU plugin | every push, in CI | 7.5 ms (EC2 c7i, Intel) |
-| NVIDIA GPUs on Linux | JAX's CUDA plugin | by hand | 3.5 ms (L4) |
+| NVIDIA GPUs on Linux | JAX's CUDA plugin | by hand | 1.1 ms (RTX 5070 Ti), 3.5 ms (L4) |
 | Google Cloud TPUs | Google's `libtpu` | by hand | 1.8 ms (TPU v5e) |
 
 Every platform passes the whole test suite and computes the same results, with the few

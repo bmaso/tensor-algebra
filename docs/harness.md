@@ -163,6 +163,27 @@ gcloud compute scp --recurse tensoralg-gpu:~/results ~/tensor-algebra-results/gp
 gcloud compute instances delete tensoralg-gpu --zone=$ZONE
 ```
 
+### On Windows, through WSL2
+
+A Windows PC with an NVIDIA GPU runs the harness inside WSL2, with Ubuntu 24.04:
+
+1. In Windows, update the NVIDIA driver (580 or newer, for CUDA 13); `nvidia-smi` in
+   PowerShell lists the GPU.
+2. In PowerShell, `wsl --install -d Ubuntu-24.04` (or `wsl --update` if WSL is installed),
+   then open Ubuntu from the Start menu. Never install a Linux NVIDIA driver inside it.
+3. In Ubuntu: `nvidia-smi`, then `sudo apt update && sudo apt install -y python3-venv tmux`.
+4. Copy the bundle into Ubuntu's own disk, which is much faster than the Windows drive under
+   `/mnt/c`, and run it as on any other machine:
+
+   ```
+   cp /mnt/c/Users/<user>/Downloads/tensor-algebra-harness-<commit>.tar.gz ~
+   tar xzf tensor-algebra-harness-<commit>.tar.gz
+   tensor-algebra-harness-<commit>/env/nvidia.sh --out ~/results
+   ```
+
+Keep Windows from sleeping during the run. Afterwards, `wsl --shutdown` in PowerShell frees
+WSL2's memory. The RTX 5070 Ti measurements were taken this way.
+
 ### On EC2
 
 A **`g6.xlarge`** (one L4, 4 vCPUs, 16 GB) with the **Deep Learning Base OSS Nvidia Driver
