@@ -773,30 +773,85 @@ private[tensoralg] object Elementwise:
 
   /** A message if two operands have different numeric sizes along some dimension. */
   def mismatch(op: String, operands: List[Expr[?]]): Option[String] =
-    val dims = operands.flatMap(_.shape.declaredSupport.toList).distinct.sortBy(_.ordinal)
+    labelledMismatch(op, operands.zipWithIndex.map((e, k) => (e, describe(op, k))))
+
+  /** As [[mismatch]], with each operand's description for the message. */
+  def labelledMismatch(op: String, operands: List[(Expr[?], String)]): Option[String] =
+    val dims = operands.flatMap(_._1.shape.declaredSupport.toList).distinct.sortBy(_.ordinal)
     dims.iterator.flatMap { d =>
-      val sizes = operands.map(e => e.shape(d))
+      val sizes = operands.map((e, _) => e.shape(d))
       sizes.zipWithIndex.tail.iterator.collect {
         case (SizeTerm.Fixed(n), k) if (sizes.head match { case SizeTerm.Fixed(m) => m != n; case _ => false }) =>
-          message(op, d, 0, sizes.head.toString, k, n.toString)
+          message(op, d, operands.head._2, sizes.head.toString, operands(k)._2, n.toString)
       }
     }.nextOption() // sizes involving size variables are checked when the program is compiled
 
   /** A message if two operands have different sizes once size variables are bound. */
   def boundMismatch(op: String, operands: List[Expr[?]], bound: Expr[?] => Shape): Option[String] =
-    val shapes = operands.map(bound)
+    labelledBoundMismatch(op, operands.zipWithIndex.map((e, k) => (e, describe(op, k))), bound)
+
+  /** As [[boundMismatch]], with each operand's description for the message. */
+  def labelledBoundMismatch(op: String, operands: List[(Expr[?], String)], bound: Expr[?] => Shape): Option[String] =
+    val shapes = operands.map((e, _) => bound(e))
     val dims   = shapes.flatMap(_.support.toList).distinct.sortBy(_.ordinal)
     dims.iterator.flatMap { d =>
       shapes.zipWithIndex.tail.iterator.collect {
-        case (s, k) if s(d) != shapes.head(d) => message(op, d, 0, shapes.head(d).toString, k, s(d).toString)
+        case (s, k) if s(d) != shapes.head(d) =>
+          message(op, d, operands.head._2, shapes.head(d).toString, operands(k)._2, s(d).toString)
       }
     }.nextOption()
 
-  private def message(op: String, d: Dim, a: Int, aSize: String, b: Int, bSize: String): String =
-    s"$op needs its operands to have the same shape, but ${describe(op, a)} has size $aSize along ${d.name} " +
-      s"and ${describe(op, b)} has $bSize"
+  private def message(op: String, d: Dim, a: String, aSize: String, b: String, bSize: String): String =
+    s"$op needs its operands to have the same shape, but $a has size $aSize along ${d.name} " +
+      s"and $b has $bSize"
 
 end Elementwise
+
+/** Each element computed from its operands' elements at the same index by a formula; see
+  * [[map]].
+  *
+  * @param operands the tensors whose elements are the formula's parameters, in order; those
+  *   whose shape has no support (scalar operands) apply to every element
+  * @param formula  the formula, of the operands' [[ScalarParam]]s
+  */
+final class Mapped[R] private[tensoralg] (val operands: List[Expr[?]], val formula: Scalar[R]) extends Expr[R]:
+
+  def elemType: ElemType[R]   = formula.elemType
+  def children: List[Expr[?]] = operands
+
+  /** The operands that aren't scalar, with their descriptions for messages. */
+  private[tensoralg] def shaped: List[(Expr[?], String)] =
+    operands.zipWithIndex.collect { case (e, k) if !Mapped.isScalar(e) => (e, s"operand ${k + 1}") }
+
+  val shape: ShapeExpr = shaped.headOption.fold(ShapeExpr.scalar)(_._1.shape)
+
+  override private[tensoralg] def checkSizes(bound: Expr[?] => Shape): Option[String] =
+    Elementwise.labelledBoundMismatch("map", shaped, bound)
+
+  override def toString: String = s"Mapped(${elemType.name}${shape.render})"
+
+end Mapped
+
+private[tensoralg] object Mapped:
+
+  /** The most operands a `map` takes. */
+  val MaxOperands = 10
+
+  /** Whether `e` is a scalar operand: its declared shape has no support. */
+  def isScalar(e: Expr[?]): Boolean = e.shape.entries.isEmpty
+
+  /** A `map` of `operands` by the formula `f` builds from their parameters.
+    * @throws IllegalArgumentException if the operands that aren't scalar have different sizes
+    *   along a dimension of known size
+    */
+  def build[R](operands: List[Expr[?]], f: List[Scalar[?]] => Scalar[R]): Expr[R] =
+    checkArg(operands.nonEmpty && operands.size <= MaxOperands, s"map takes 1 to $MaxOperands operands")
+    val params = operands.zipWithIndex.map((e, k) => new ScalarParam(k, e.elemType))
+    val m      = new Mapped[R](operands, f(params))
+    Elementwise.labelledMismatch("map", m.shaped).foreach(message => throw new IllegalArgumentException(message))
+    m
+
+end Mapped
 
 /** This tensor's elements combined along some dimensions; see [[Expr.reduce]].
   *

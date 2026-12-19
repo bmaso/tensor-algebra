@@ -23,6 +23,7 @@ class DocExamplesSpec extends CatsEffectSuite:
   private def u8(shape: Shape)(vs: Int*): Const[U8]     = Const.fromArray[U8](shape)(vs.toArray)
   private def i32(shape: Shape)(vs: Int*): Const[I32]   = Const.fromArray[I32](shape)(vs.toArray)
   private def f64(shape: Shape)(vs: Double*): Const[F64] = Const.fromArray[F64](shape)(vs.toArray)
+  private def f32(shape: Shape)(vs: Float*): Const[F32]  = Const.fromArray[F32](shape)(vs.toArray)
   private def v(n: Int): Shape                           = Shape(_X := n)
   private def m(x: Int, y: Int): Shape                   = Shape(_X := x, _Y := y)
 
@@ -331,6 +332,66 @@ class DocExamplesSpec extends CatsEffectSuite:
       check(v.reduceWindow(Shape(_X := 3))(Max), List(2, 3, 4, 4)) *>
       check(v.reduceWindow(Shape(_X := 3), fill = Some(100))(Sum), List(103, 6, 9, 107)) *>
       check(v.reduceWindow(Shape(_X := 2), anchor = Some(Index.origin))(Sum), List(3, 5, 7, 4))
+
+  test("operations.md › map"):
+    val u    = f32(Shape(_X := 4))(1f, 2f, 3f, 4f)
+    val prev = f32(Shape(_X := 4))(0f, 2f, 4f, 8f)
+    val lap  = f32(Shape(_X := 4))(4f, 0f, -4f, 8f)
+    val x    = i32(Shape(_X := 6))(-3, -1, 0, 1, 5, 9)
+    val vs   = f32(Shape(_X := 3))(1f, 2f, 3f)
+    val t    = Const.scalar[F32](0.5f)
+    check(map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25), List(3f, 2f, 1f, 2f)) *>
+      check(map(x)(a => (a > 0 && a < 6).select(a, -100)), List(-100, -100, -100, 1, 5, -100)) *>
+      check(map(x)(a => a / 2 + a % 2), List(-2, -1, 0, 1, 3, 5)) *>
+      check(map(vs, t)((x, t) => x + t), List(1.5f, 2.5f, 3.5f)) *>
+      check(map(f64(Shape(_X := 3))(1.0, 2.0, 3.0), f64(Shape(_X := 3))(0.5, 0.5, 0.5)) { (a, b) =>
+        val d = a - b
+        d * d + d
+      }, List(0.75, 3.75, 8.75))
+
+  test("operations.md › map: printing"):
+    val (a, b, c) = (Input[F32]("a", Shape(_X := 4)), Input[F32]("b", Shape(_X := 4)), Input[F32]("c", Shape(_X := 4)))
+    val wave = Program("p")((a, b, c))((u, p, l) => map(u, p, l)((u, p, l) => u * 2.0 - p + l * 0.25))
+    assert(wave.show.linesIterator.contains("  %3 = map %0, %1, %2 { a * 2.0 - b + c * 0.25 } : f32{_X: 4}"), wave.show)
+    val (x, y) = (Input[F64]("x", Shape(_X := 3)), Input[F64]("y", Shape(_X := 3)))
+    val shared = Program("p")((x, y)) { (x, y) =>
+      map(x, y) { (a, b) =>
+        val d = a - b
+        d * d + d
+      }
+    }
+    assert(shared.show.linesIterator.contains("  %2 = map %0, %1 { let s1 = a - b; s1 * s1 + s1 } : f64{_X: 3}"), shared.show)
+
+  test("operations.md › map: errors"):
+    val e = intercept[IllegalArgumentException](
+      map(Const.scalar[I32](1), i32(Shape(_X := 3))(1, 2, 3), i32(Shape(_X := 2))(1, 2))((s, a, b) => a + b + s)
+    )
+    assertEquals(e.getMessage, "map needs its operands to have the same shape, but operand 2 has size 3 along _X and operand 3 has 2")
+    assertEquals(message(map(u8(Shape(_X := 2))(1, 2))(n => n + 300)), "300 is not a valid u8")
+
+  test("guide.md › Element-wise formulas with map"):
+    val u    = Input[F32]("u", ShapeExpr(_X := W, _Y := H))
+    val prev = Input[F32]("prev", ShapeExpr(_X := W, _Y := H))
+    val lap  = Input[F32]("lap", ShapeExpr(_X := W, _Y := H))
+    val next = map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)
+    assertEquals(next.shape, ShapeExpr(_X := W, _Y := H))
+    val counts = u8(Shape(_X := 3))(0, 2, 8)
+    val field  = f32(Shape(_X := 4))(1f, 2f, 3f, 4f)
+    val mask   = Const.fromArray[Bool](Shape(_X := 4))(Array(true, false, true, false))
+    val c      = 3.0
+    // ripples: a loop with a scalar time in its state
+    val f     = Input[F32]("field", ShapeExpr(_X := W))
+    val time  = Input[F32]("t", Shape.scalar)
+    val ripples = Loop("ripples")((f, time)) { (f, t) =>
+      (map(f, t)((x, t) => x + (t * 3.0).sin), map(t)(t => t + 0.1))
+    }
+    assert(ripples.show.nonEmpty)
+    assertEquals(map(time)(t => t + 0.1).shape, ShapeExpr.scalar)
+    check(map(counts)(n => n.cast[F32] / 8), List(0f, 0.25f, 1f)) *>
+      check(map(field, mask)((x, m) => m.select(x * 10, 0)), List(10f, 0f, 30f, 0f)) *>
+      check(map(field)(x => x * c * c), List(9f, 18f, 27f, 36f)) *>
+      check(map(field, mask)((x, m) => m.select[F32](0.0, x)), List(0f, 2f, 0f, 4f)) *>
+      IO(assertEquals(message(map(counts)(n => n + 300)), "300 is not a valid u8"))
 
 end DocExamplesSpec
 

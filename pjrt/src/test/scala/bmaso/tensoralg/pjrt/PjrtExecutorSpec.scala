@@ -26,6 +26,12 @@ class PjrtExecutorSpec extends CatsEffectSuite with NeedsPlugin:
       )
     }
 
+  test("a map isn't supported yet, and is rejected when compiling"):
+    val p = Program("m")(Input[F32]("x", Shape(_X := 3)))(x => map(x)(a => a * 2.0))
+    PjrtTesting.executor.use(_.compile(p, Sizing.empty)).intercept[CompileException].map { e =>
+      assertEquals(e.getMessage, "map isn't supported by the PJRT executor yet")
+    }
+
   test("run, runInto and runOnDevice agree"):
     PjrtTesting.executor.use { ex =>
       ex.compile(roll, Sizing.empty).flatMap { c =>

@@ -10,6 +10,7 @@ the `pjrt` subproject: `import bmaso.tensoralg.pjrt.PjrtExecutor`.
 Contents: [Shapes and indices](#shapes-and-indices) · [Element types](#element-types) ·
 [Host tensors](#host-tensors) · [Programs](#programs) ·
 [Plain values in operations](#plain-values-in-operations) ·
+[Element-wise formulas with `map`](#element-wise-formulas-with-map) ·
 [Compiling and running](#compiling-and-running) · [The PJRT executor](#the-pjrt-executor) ·
 [Loops](#loops) ·
 [Differences between platforms](#differences-between-platforms) · [`explain` and memory](#explain-and-memory) ·
@@ -312,7 +313,9 @@ program demo
 Some operations take a plain value where a tensor operand is expected: `n === 3` compares a
 tensor with the number 3, and `p.select(grid, 0)` picks `grid`'s element or 0. The
 operations that accept them are [`compare`](operations.md#compare) and its operators (`===`,
-`=!=`, `<`, `<=`, `>`, `>=`), and [`select`](operations.md#select).
+`=!=`, `<`, `<=`, `>`, `>=`), and [`select`](operations.md#select). Formulas inside a `map`
+take plain values too, with rules of their own (see
+[Element-wise formulas with `map`](#element-wise-formulas-with-map)).
 
 A plain value stands for a tensor filled with that value:
 
@@ -344,6 +347,93 @@ program p
 These are operands. The values some operations take as *settings* are different:
 `translate`'s `fill` and `gather`'s `OutOfBounds.Fill(v)` are parameters of the operation,
 not tensors, and have no shape of their own.
+
+## Element-wise formulas with `map`
+
+`map` computes each element of its result from its operands' elements at the same index,
+with a formula written once, for one element. One step of the wave equation, say, takes a
+cell's height, its previous height and its Laplacian:
+
+```scala
+val W = Size("w")
+val H = Size("h")
+val u    = Input[F32]("u", ShapeExpr(_X := W, _Y := H))
+val prev = Input[F32]("prev", ShapeExpr(_X := W, _Y := H))
+val lap  = Input[F32]("lap", ShapeExpr(_X := W, _Y := H))
+
+val next = map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)
+```
+
+The formula is a Scala function, but it runs on no data. Its parameters are `Scalar`s, one per
+operand, standing for "the element here"; calling the function once, when the node is built,
+records what it does to them as a tree of scalar operations, and that tree is what every
+executor translates. The operations are those of
+[the scalar-function language](operations.md#the-scalar-function-language): arithmetic,
+comparisons, logic, `select`, casts and floating-point functions, as methods (`a.sqrt`,
+`a.min(b)`).
+
+### Types
+
+Each parameter has its operand's element type, and the result has the formula's. Operations
+are checked by the compiler: `sqrt` of an integer, `+` on `Bool` or `+` between an `I32` and an
+`F32` doesn't compile. Mixing types takes a `cast`, as on tensors:
+
+```scala
+// counts = [0, 2, 8], a U8 vector
+map(counts)(n => n.cast[F32] / 8)                 // [0.0, 0.25, 1.0]
+
+// field = [1.0, 2.0, 3.0, 4.0], an F32 vector, and mask = [true, false, true, false]
+map(field, mask)((x, m) => m.select(x * 10, 0))   // [10.0, 0.0, 30.0, 0.0]
+```
+
+### Plain values
+
+Plain values go on the right of an operator, and as a `select`'s branches: `u * 2.0`, not
+`2.0 * u`. For `F32` and `F64`, any `Double`, `Float` or `Int` is accepted and rounded to the
+type, so `u * 0.1` works for an `F32` `u`; for `I64`, an `Int` is accepted too. A value that
+isn't valid for its type is rejected when the formula is built: `n + 300`, for a `U8` `n`,
+throws `300 is not a valid u8`. A `select` whose true branch is a plain value has its type
+written: `m.select[F32](0.0, x)`.
+
+Values computed in Scala are plain values too: in
+`map(u)(x => x * c * c)`, a `Double` `c` is captured when the node is built.
+
+### Scalar operands
+
+An operand whose shape has no support is a *scalar operand*: its one element applies to
+every element of the result. A loop's time is the usual one:
+
+```scala
+val field = Input[F32]("field", ShapeExpr(_X := W))
+val time  = Input[F32]("t", Shape.scalar)
+
+val ripples = Loop("ripples")((field, time)) { (f, t) =>
+  (map(f, t)((x, t) => x + (t * 3.0).sin), map(t)(t => t + 0.1))
+}
+```
+
+A `map` of scalar operands only, such as `map(t)(t => t + 0.1)`, is a scalar. Every other
+operand must have the same shape, and that is the result's shape.
+
+### Shared parts
+
+A scalar kept in a `val` and used twice is one node of the formula, computed once per
+element, and printed once, as a `let`:
+
+```scala
+map(a, b) { (a, b) =>
+  val d = a - b
+  d * d + d
+}
+// show:  %2 = map %0, %1 { let s1 = a - b; s1 * s1 + s1 } : f64{_X: 3}
+```
+
+### On the executors
+
+The CPU executor computes a `map` in one pass over memory, however long its formula, with no
+tensor for any part of it; its operands are read through views, so a `map` over a grid's
+translations reads the grid itself. The PJRT executor doesn't support `map` yet, and rejects a
+program that uses one when compiling it.
 
 ## Compiling and running
 
@@ -717,12 +807,12 @@ measurements in [Life](life.md#the-big-run).
 
 ## What's not here yet
 
-- **Operations:** `reverse`; `map` and `explode`, with a scalar-function language;
-  `scatter`; custom reductions; multi-dimensional and batched `gather`; wrap-around
+- **Operations:** `reverse`; `explode`; `scatter`; custom reductions, with combining
+  functions in the scalar-function language; `map` with several outputs; multi-dimensional and batched `gather`; wrap-around
   boundaries for `translate`; reshapes of symbolic shapes; a general `permute`; `if` and
   `case`.
 - **Loops:** an emit condition, emitting a snapshot when a predicate holds.
-- **Running programs:** a planner for the CPU executor (fusing operations, reusing buffers,
+- **Running programs:** `map` on the PJRT executor; a planner for the CPU executor (fusing operations, reusing buffers,
   dividing the work), keeping constants between runs, reusing a loop's state buffers on the
   device, several devices at once and sharding a program across them, and Apple GPUs.
 - **Data:** other element types (`I8`, `I16`, `U16`, `U32`, `F16`, `BF16`, …), and host tensors

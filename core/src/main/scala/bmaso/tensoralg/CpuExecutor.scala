@@ -58,6 +58,8 @@ object CpuExecutor:
         case _: Gather[?] => None
         // Comparisons and selects compute new values, reading their operands through views.
         case _: Compare[?] | _: Select[?] => None
+        // A map computes new values, in one pass, reading its operands through views.
+        case _: Mapped[?] => None
         // A windowed reduction folds views of its input's translations: a new tensor.
         case _: ReduceWindow[?] => None
         // A translate is a *masked* view: elements shifted in from outside read the fill
@@ -170,6 +172,12 @@ private final class CpuCompiled[F[_], I, O](
       }
       val joined = Shape((in.support.toList.map(d => d := in(d)) :+ (scratch := terms.size.toLong))*)
       (w: Expr[?]) -> (ViewTree.join(scratch, joined, terms), scratch)
+    }.toMap
+
+  /** Each map's formula, compiled for evaluation. */
+  private val evaluators: Map[Expr[?], MapEvaluator] =
+    program.nodes.iterator.collect { case m: Mapped[?] =>
+      (m: Expr[?]) -> new MapEvaluator(m.formula, IArray.from(m.operands.map(_.elemType.kind)))
     }.toMap
 
   /** Every fill value the program's views read, each once. */
@@ -316,6 +324,12 @@ private final class CpuCompiled[F[_], I, O](
             computed(c)(dst => CpuKernels.compare(treeOf(c.a), treeOf(c.b), memory, c.a.elemType, c.op, dst))
           case s: Select[?] =>
             computed(s)(dst => CpuKernels.select(treeOf(s.p), treeOf(s.onTrue), treeOf(s.onFalse), memory, dst))
+          case m: Mapped[?] =>
+            val out     = shapes(m)
+            val sources = m.operands.map { e =>
+              if shapes(e) == out then treeOf(e) else ViewTree.broadcast(treeOf(e), shapes(e), out) // a scalar operand
+            }
+            computed(m)(dst => CpuKernels.map(sources, memory, evaluators(m), dst))
           case _: Translate[?] | _: Slice[?] | _: Broadcast[?] | _: Pivot[?] | _: Join[?] =>
             throw new IllegalStateException(s"$node is always a view or materialized")
 

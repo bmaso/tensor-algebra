@@ -1,8 +1,8 @@
 # Operations reference
 
-Every operation is a method on `Expr`, the type of a node in a program, and builds a new node:
-`grid.translate(…)`, `m.slice(…)`, `table.gather(…)`. Nothing is computed until an executor
-runs the program.
+Every operation builds a new node of a program: `grid.translate(…)`, `m.slice(…)`,
+`table.gather(…)` are methods on `Expr`, the type of a node, and `map(u, v)(…)` is a function of
+its operands. Nothing is computed until an executor runs the program.
 
 Shapes are checked when a node is built, so a mistake is reported where it is written, as an
 `IllegalArgumentException`. Checks that depend on the value of a size variable happen when the
@@ -11,8 +11,8 @@ program is compiled, and raise a `CompileException` with the same kind of messag
 There are two kinds of operation:
 
 - **Primitives** are the nodes of a program: `translate`, `slice`, `broadcast`, `reshape`,
-  `pivot`, `join`, `reduce`, `reduceWindow`, `cast`, `gather`, `compare` and `select`. Each is
-  described below in the same way: what it computes, its shape rules, its errors, how the CPU
+  `pivot`, `join`, `reduce`, `reduceWindow`, `cast`, `gather`, `compare`, `select` and `map`.
+  Each is described below in the same way: what it computes, its shape rules, its errors, how the CPU
   executor stores it, what the PJRT executor translates it into, and an example with its
   result.
 - **Derived operations**, `matmul` and `crossCorrelate`, are library functions built from the
@@ -36,7 +36,7 @@ Contents: [`translate`](#translate) · [`slice`](#slice) · [`broadcast`](#broad
 [`reshape`](#reshape) · [`pivot`](#pivot) · [`join`](#join) · [`reduce`](#reduce) ·
 [`reduceWindow`](#reducewindow) ·
 [`cast`](#cast) · [`gather`](#gather) · [`compare`](#compare) · [`select`](#select) ·
-[`matmul`](#matmul) ·
+[`map`](#map) ([the scalar-function language](#the-scalar-function-language)) · [`matmul`](#matmul) ·
 [`crossCorrelate`](#crosscorrelate) · [Patterns](#patterns)
 
 ## Primitives
@@ -563,6 +563,101 @@ a plain value that isn't valid for the element type.
 (v === 3).select[I32](-1, 7)   // [7, 7, -1]
 ```
 
+### `map`
+
+```scala
+def map[A, B, …, R](a: Expr[A], b: Expr[B], …)(formula: (Scalar[A], Scalar[B], …) => Scalar[R]): Expr[R]
+```
+
+**Computes:** each element from the operands' elements at the same index, by a formula written
+once, for one element: `map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)`. The formula is
+a function of symbolic [`Scalar`](#the-scalar-function-language)s, one per operand, called once
+when the node is built: it builds a tree of scalar operations and computes nothing. A `map`
+takes 1 to 10 operands, each with an element type of its own, and its result has the formula's
+element type.
+
+A scalar kept in a `val` and used twice is one node of the formula, computed once per
+element:
+
+```scala
+map(a, b) { (a, b) =>
+  val d = a - b
+  d * d + d
+}
+```
+
+**Shape:** operands whose shape has no support are *scalar operands*, such as a loop's time,
+and apply to every element. The other operands must all have one shape, which is the result's.
+With only scalar operands, the result is a scalar.
+
+**Errors:**
+
+- operands that aren't scalar and have different shapes, when the node is built for numbers
+  and when the program is compiled for size variables:
+  `map needs its operands to have the same shape, but operand 2 has size 3 along _X and operand 3 has 2`;
+- a plain value that isn't valid for its type, when the node is built: `300 is not a valid u8`;
+- an operation on a type it isn't defined for, such as `sqrt` of an `I32`, `+` on `Bool`, or
+  `+` between an `I32` and an `F32` without a `cast`, doesn't compile.
+
+**On the CPU:** a new tensor, computed in one pass over memory however long the formula: the
+operands are read through views, in blocks of 512 elements, with no tensor for any part of
+the formula. A `map` over translations of a grid, such as a stencil, reads the grid itself.
+
+**On PJRT:** not supported yet: compiling a program with a `map` raises a `CompileException`,
+`map isn't supported by the PJRT executor yet`.
+
+**Printing:** `show` and `explain` print a `map` as one node, with the operands named `a`,
+`b`, `c`, … in order and the formula as it is written in code. A part used more than once is
+written once, as a `let`:
+
+```
+%3 = map %0, %1, %2 { a * 2.0 - b + c * 0.25 } : f32{_X: 4}
+%4 = map %0, %1 { let s1 = a - b; s1 * s1 + s1 } : f64{_X: 3}
+```
+
+**Example:**
+
+```scala
+// u = [1, 2, 3, 4], prev = [0, 2, 4, 8] and lap = [4, 0, -4, 8], all F32
+map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)   // [3, 2, 1, 2]
+
+// x = [-3, -1, 0, 1, 5, 9], an I32 vector
+map(x)(a => (a > 0 && a < 6).select(a, -100))           // [-100, -100, -100, 1, 5, -100]
+map(x)(a => a / 2 + a % 2)                              // [-2, -1, 0, 1, 3, 5]
+
+// v = [1, 2, 3] and t = 0.5, a scalar, both F32
+map(v, t)((x, t) => x + t)                              // [1.5, 2.5, 3.5]
+```
+
+#### The scalar-function language
+
+A formula's parameters and everything computed from them are `Scalar`s. Their operations are
+methods, so that `import bmaso.tensoralg.*` doesn't bring names such as `min` and `sqrt` into
+scope:
+
+| Operation | For | Result |
+|---|---|---|
+| `a + b`, `a - b`, `a * b`, `-a` | numbers | integers wrap around (`U8` modulo 256); floating point is IEEE 754 |
+| `a / b` | numbers | floating point is IEEE 754. Integers truncate towards zero; `x / 0` is −1 for `I32` and `I64` and 255 for `U8`, and the most negative value divided by −1 is itself |
+| `a % b` | numbers | the remainder of `/`, with the dividend's sign; `x % 0` is `x` for integers. Floating point is C's `fmod`, NaN for `x % 0` |
+| `a.min(b)`, `a.max(b)` | numbers | as `reduce`'s `Max` and `Min`: NaN if either is NaN, and −0.0 is smaller than 0.0 |
+| `a.abs` | numbers | integers wrap: the most negative value is its own; floating point clears the sign |
+| `a.sqrt`, `a.exp`, `a.log`, `a.sin`, `a.cos`, `a.tanh`, `a.floor`, `a.pow(b)` | `F32`, `F64` | `StrictMath`'s results: `F64` as `StrictMath` gives them, `F32` computed in `F64` and rounded once |
+| `a === b`, `a =!= b`, `a < b`, `a <= b`, `a > b`, `a >= b` | every type | a `Bool`, as [`compare`](#compare) gives it: `U8` unsigned, `Bool` with `false` first, floating point IEEE 754 (NaN unequal to everything, −0.0 equal to 0.0) |
+| `p && q`, `p \|\| q`, `p ^ q`, `!p` | `Bool` | and, or, exclusive or, not |
+| `p.select(x, y)` | a `Bool` condition, branches of any one type | `x` where `p` holds, `y` where it doesn't, as [`select`](#select) |
+| `a.cast[T]` | any type to any type | as [`cast`](#cast): integers wrap when narrowed; floating point to integer truncates and saturates, NaN to 0; to `Bool`, whether the value isn't zero |
+
+**Plain values** can be given where a scalar is expected, on the right of an operator and as a
+`select`'s branches, as in `u * 2.0`. A plain value is the scalar type's host type, or, for
+`F32` and `F64`, any `Double`, `Float` or `Int`, rounded to the type, and for `I64` an `Int`.
+It is checked when the formula is built. When a `select`'s true branch is a plain value, its
+element type is written: `p.select[F32](0.0, x)`.
+
+The functions are `StrictMath`'s on the CPU executor, so that the reference gives the same
+results on every machine and JVM. Other executors' floating-point functions may differ from
+them in the last bits.
+
 ## Derived operations
 
 A derived operation builds several nodes, and the PJRT executor translates those nodes as
@@ -671,8 +766,10 @@ false.
 
 ### Element-wise arithmetic from `join` and `reduce`
 
-There is no element-wise multiply, and none is needed: join two tensors along a new
-dimension, then reduce that dimension.
+Element-wise arithmetic is a [`map`](#map), but sums, products and extremes of tensors of one
+type can also be written with the primitives that existed before it: join the tensors along a
+new dimension, then reduce that dimension. A `map` computes a whole formula in one pass; each
+`join` and `reduce` is a pass of its own.
 
 ```scala
 // a = [1, 2, 3], b = [4, 5, 6]

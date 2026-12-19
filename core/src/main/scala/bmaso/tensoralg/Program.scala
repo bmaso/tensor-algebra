@@ -159,6 +159,7 @@ object Program:
         s"reduceWindow ${ref(w.input)} window ${w.window.toExpr.render} anchor ${w.anchor.render} fill ${w.fillAny} with ${w.op.name}"
       case c: Compare[?] => s"compare ${ref(c.a)} ${c.op.name} ${ref(c.b)}"
       case s: Select[?]  => s"select ${ref(s.p)}, ${ref(s.onTrue)}, ${ref(s.onFalse)}"
+      case m: Mapped[?]  => s"map ${m.operands.map(ref).mkString(", ")} { ${ScalarPrinter.render(m.formula)} }"
 
   /** At most this many values of a constant are printed in full. */
   private val MaxPrintedValues = 16

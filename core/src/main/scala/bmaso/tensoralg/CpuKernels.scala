@@ -244,6 +244,26 @@ private[tensoralg] object CpuKernels:
       )
     }
 
+  /** `dst` = `evaluator`'s formula of the elements at the same index of `sources`, the
+    * operands in order (a scalar operand as a broadcast view of the result's shape).
+    *
+    * Precondition: `dst` is newly allocated, with the result's shape and element type.
+    */
+  def map(sources: List[ViewTree], memory: Memory, evaluator: MapEvaluator, dst: HostTensor[?]): Job =
+    val instance  = evaluator.instance()
+    val segments  = new Array[MemorySegment](sources.size)
+    val positions = new Array[Long](sources.size)
+    val strides   = new Array[Long](sources.size)
+    elementwise(sources, memory, dst) { (cs, x, n, dstPos, dstStride) =>
+      var k = 0
+      while k < cs.length do
+        segments(k) = cs(k).segment
+        positions(k) = cs(k).pos(x)
+        strides(k) = cs(k).stride
+        k += 1
+      instance.run(segments, positions, strides, n, dst.segment, dstPos, dstStride)
+    }
+
   /** A job computing each element of `dst` from the elements at the same index of `sources`,
     * a run at a time: `run(cursors, x, n, dstPos, dstStride)` computes elements `x` until
     * `x + n` of the current row, which lie in one piece of every source (each cursor's

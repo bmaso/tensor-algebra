@@ -5,11 +5,12 @@ them on different hardware. A program is an inspectable graph of a few primitive
 written once for any problem size; an executor binds the sizes, plans the work and runs it,
 inside cats-effect.
 
-**Status:** phase 2 is complete. There are two executors: a single-threaded CPU executor,
-the reference every other result is checked against, and a PJRT executor, which translates
-programs to StableHLO and runs them through XLA on CPUs, NVIDIA GPUs and Google TPUs. Twelve
-primitive operations, loops that keep their state on the device, and Conway's Game of Life,
-written two ways, as a worked example.
+**Status:** phase 2 is complete, and phase 3, a series of worked examples, is under way.
+There are two executors: a single-threaded CPU executor, the reference every other result is
+checked against, and a PJRT executor, which translates programs to StableHLO and runs them
+through XLA on CPUs, NVIDIA GPUs and Google TPUs. Thirteen primitive operations, among them
+`map` for element-wise formulas (on the CPU executor so far), loops that keep their state on
+the device, and Conway's Game of Life, written two ways, as a worked example.
 
 | Platform | PJRT plugin | Tested | Life, loop version, 10,000 × 10,000 |
 |---|---|---|---|
@@ -100,9 +101,13 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
   uses: integers wrap around, floating point is IEEE 754.
   [Element types](docs/guide.md#element-types)
 - **Programs are data.** Operations build nodes of a graph (`translate`, `slice`, `broadcast`,
-  `reshape`, `pivot`, `join`, `reduce`, `reduceWindow`, `cast`, `gather`, `compare` and
-  `select`, and the derived `matmul` and `crossCorrelate`), checked as they are written.
-  Building a program computes nothing. [Programs](docs/guide.md#programs) ·
+  `reshape`, `pivot`, `join`, `reduce`, `reduceWindow`, `cast`, `gather`, `compare`,
+  `select` and `map`, and the derived `matmul` and `crossCorrelate`), checked as they are
+  written. Building a program computes nothing.
+- **Formulas, once per element.** `map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)`
+  writes element-wise arithmetic as a Scala lambda over symbolic scalars, which builds a
+  formula rather than computing; executors translate it, the CPU executor into one pass over
+  memory. [Element-wise formulas](docs/guide.md#element-wise-formulas-with-map) [Programs](docs/guide.md#programs) ·
   [Operations](docs/operations.md)
 - **Sizes come in at compile time.** A program is written against size variables; `compile`
   binds them, checks the sizes, and plans the work. `run` only follows the plan, so a program
@@ -128,8 +133,9 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
   what it needs.
 - [Measurements](docs/measurements.md): Life's timings on each executor and machine, and
   [the harness](docs/harness.md) that takes them on a new machine.
-- Roadmaps for [phase 1](docs/roadmap-phase-1.md) and [phase 2](docs/roadmap-phase-2.md):
-  how the library was built, slice by slice, and the decisions made along the way.
+- Roadmaps for [phase 1](docs/roadmap-phase-1.md), [phase 2](docs/roadmap-phase-2.md) and
+  [phase 3](docs/roadmap-phase-3.md): how the library was built, slice by slice, and the
+  decisions made along the way.
 - Scaladoc: `sbt doc`.
 
 ## Building
@@ -166,9 +172,8 @@ skipping them. Building a plugin from XLA's sources, and the details of the bind
 
 Where the project could go after phase 2:
 
-- **More operations:** `reverse`; `map` and `explode`, with a small scalar-function language
-  that every executor can translate, which also brings custom reductions; `scatter`; `if`
-  and `case`; and composites that lower to native operations, such as `matmul` to
+- **More operations:** `reverse`; `explode`; custom reductions, with combining functions in
+  the scalar-function language; `scatter`; `if` and `case`; and composites that lower to native operations, such as `matmul` to
   `dot_general`.
 - **More of the hardware:** several devices at once, and sharding a program across them;
   more element types, such as `BF16` and `I8`, which GPUs and TPUs are built around.

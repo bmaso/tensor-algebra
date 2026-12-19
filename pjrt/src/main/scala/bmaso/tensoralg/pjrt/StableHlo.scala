@@ -525,6 +525,9 @@ private[pjrt] object StableHlo:
           val t = typeOf(s)
           op(name, "select", List((values(s.p), typeOf(s.p)), (values(s.onTrue), t), (values(s.onFalse), t)), "", t)
 
+        case _: Mapped[?] =>
+          throw new CompileException("map isn't supported by the PJRT executor yet")
+
         case g: Gather[?] =>
           val n         = shapes(g.table).elementCount
           val tableT    = tensorType(List(n), kind)
