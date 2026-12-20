@@ -27,6 +27,13 @@ later example turns out to fit better earlier, it moves.
 
 ## Decisions made
 
+**The API follows the [design principles](design-principles.md):** a small core that defines
+meaning, *composites* that are named compositions of core operations, which executors may
+implement directly, such as `reduceWindow` as StableHLO's `reduce_window`, and *helpers*,
+which are plain functions of core operations. New features are designed by them, and the
+features 3a adds follow the [design of windows, blocks and composites](design-map-windows.md),
+decided during 3a.
+
 **Element-wise math is `map`, with a scalar-function language.** Arithmetic is written once, for
 one element, as a Scala lambda over symbolic scalars, and becomes a single node applied to every
 element:
@@ -40,6 +47,11 @@ Squeryl work, and it gives one language for every per-element computation: `map`
 and later the combining functions of custom reductions. The CPU executor evaluates a `map` in
 one pass over memory, so chains of arithmetic cost one pass, not one per operation; the PJRT
 executor translates it into StableHLO's element-wise operations, which XLA fuses.
+
+A `map` operand can also give its formula a small tensor at each position, a *block*: with
+`near = u.windows(…)`, the operand `near.over(_X, _Y)` gives each cell its neighbourhood, which
+the formula indexes and weights. Inside a formula, `position(_X)` is the current element's
+index, so masks, walls and sources need no coordinate grids.
 
 **Videos are made with `ffmpeg`.** The examples' snapshots become frames, colored by a tensor
 program where that helps, and are piped as raw RGB into an `ffmpeg` child process that writes an
@@ -95,7 +107,8 @@ The features each needs are a first estimate; its goals settle them.
 
 **3a. The wave equation.** Ripples in a pond, with interference between several sources. Two
 states, the current and previous heights, and a Laplacian stencil.
-*Needs:* `map` and the scalar-function language; `Video` and colormaps; the harness for any
+*Needs:* `map` and the scalar-function language; windows, blocks in `map` and `position`;
+composites, with `reduceWindow` as the first; `Video` and colormaps; the harness for any
 example; the floating-point checking rules; the `docs/examples` pages.
 
 **3b. Reaction-diffusion: predators and prey.** Two species diffusing and reacting, forming
@@ -103,28 +116,30 @@ spots, stripes and waves of pursuit.
 *Needs:* a state of several fields; diffusion as a stencil; parameters as plain values.
 
 **3c. Lenia.** Life with smooth kernels and continuous states, whose creatures look alive.
-*Needs:* large kernels, so `crossCorrelate` translated natively to StableHLO's `convolution`
-rather than as shifted copies; `exp` for the growth function.
+*Needs:* large kernels, so `crossCorrelate` as a composite that PJRT implements as
+StableHLO's `convolution`, rather than as shifted copies; `exp` for the growth function.
 
 ### Element-wise iteration with masking
 
 **3d. Mandelbrot and Julia sets.** Infinite detail from a two-line formula, and zooms into it.
-*Needs:* complex arithmetic, as pairs of floats or a complex element type (decided here, with
-3v in mind); escape counts with masks; a loop that stops when no point is still iterating.
+*Needs:* complex arithmetic, as blocks of two along a dimension, with block-valued results
+from `map`, or a complex element type (decided here, with 3v in mind); escape counts with masks; a loop that stops when no point is still iterating.
 
 **3e. Ray-marched signed distance fields.** A whole renderer, of shapes and soft shadows, from
 tensor operations, one ray per pixel.
-*Needs:* vectors as tensors along a dimension; per-ray loops with masks.
+*Needs:* vectors as blocks along a dimension, with block-valued results; per-ray loops with
+masks.
 
 **3f. Lorenz attractor ensembles.** 100,000 trajectories from nearly the same start, showing
 chaos spreading them over the attractor.
-*Needs:* an ODE integrator (Runge–Kutta) in `map`; particle rendering.
+*Needs:* an ODE integrator (Runge–Kutta) in `map`, with each state a block of three;
+particle rendering.
 
 ### All-pairs interactions
 
 **3g. n-body gravity.** Galaxies and clusters from Newton's law, all pairs at once.
-*Needs:* all-pairs work with `broadcast` and `reduce`; `sqrt`; `matmul` translated to
-`dot_general`, if the measurements want it.
+*Needs:* all-pairs work with `broadcast` and `reduce`; `sqrt`; `matmul` as a composite that
+PJRT implements as `dot_general`, if the measurements want it.
 
 **3h. Particle Life.** A random attraction matrix between species gives cells that seem to move
 with purpose.
@@ -170,7 +185,7 @@ means.
 ### Linear algebra and iterative methods
 
 **3r. Hopfield networks.** Storing patterns and recalling them from noisy copies.
-*Needs:* `matmul`; `sign`.
+*Needs:* `matmul`, as a composite implemented as `dot_general`; `sign`.
 
 **3s. Sinkhorn optimal transport.** One image's colour palette morphing into another's.
 *Needs:* `exp` and `log` of large matrices; iterations to convergence.

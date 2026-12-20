@@ -134,6 +134,8 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
   writing them as an MP4 with `ffmpeg`.
 - [Measurements](docs/measurements.md): Life's timings on each executor and machine, and
   [the harness](docs/harness.md) that takes them on a new machine.
+- [Design principles](docs/design-principles.md): how the API is designed, above all a small
+  core that defines meaning, and named composites that executors may implement directly.
 - Roadmaps for [phase 1](docs/roadmap-phase-1.md), [phase 2](docs/roadmap-phase-2.md) and
   [phase 3](docs/roadmap-phase-3.md): how the library was built, slice by slice, and the
   decisions made along the way.

@@ -1,15 +1,17 @@
 # Mini-phase 3a roadmap: the wave equation
 
 Part of [phase 3](roadmap-phase-3.md). **Goal:** ripples in a pond, with interference between
-several sources, as the first example of phase 3, and `map` with its scalar-function language,
-which nearly every later example needs.
+several sources, as the first example of phase 3; `map` with its scalar-function language,
+which nearly every later example needs; and, following the
+[design principles](design-principles.md), windows, blocks in `map`, positions and composites,
+as [designed](design-map-windows.md) during 3a.
 
 ## The example
 
 Drop stones into still water and rings spread, pass through each other, and reflect off the
 banks; where two sets of rings meet they reinforce in some places and cancel in others. The
 water's surface is a grid of heights, and each time step computes every cell's next height
-from its current height, its previous height and the Laplacian stencil of its four neighbours,
+from its current height, its previous height and the Laplacian stencil of its eight neighbours,
 with a little damping, sources (drops, or points that oscillate steadily) and a mask for fixed
 obstacles. Three scenarios, each a short video:
 
@@ -25,7 +27,10 @@ obstacles. Three scenarios, each a short video:
 | Scenarios | Raindrops, two sources, a double slit |
 | Boundaries | Reflecting walls, with an optional absorbing border |
 | Time-dependent sources | A `map` takes scalar operands besides same-shaped tensors; the time travels in the loop's state as a scalar |
-| `map`'s outputs | One per `map` in 3a; several come with 3d, for complex numbers |
+| `map`'s outputs | One per `map` in 3a; block-valued results come with the first example that needs them (3d or 3f) |
+| `map`'s design | Windows, blocks (`over` and `Block`), `position` and composites, as in [the design](design-map-windows.md), added in 3a.4 and 3a.5 before the example, instead of starting `map` over |
+| Stencil | The 9-point isotropic Laplacian, with a Courant number of 0.5 |
+| Colors | A dark diverging colormap, `dolphin`, from the colors of the author's header image: navy calm water, warm crests, cool troughs; walls in teal |
 | Functions on the CPU executor | `StrictMath`, so the reference gives the same bits on every JVM and machine |
 | The harness's check | Statistics of the final field (its energy, sum and largest heights), within tolerance, not exact hashes |
 | Videos | Release assets of the repository, one release per example, linked from its page; PNG stills in the repository |
@@ -55,27 +60,45 @@ on the device; scaling a large grid down to the video's size; PNG stills; a Life
 pipeline's first test. `ffmpeg` stays optional: its tests are skipped without it.
 *Done when:* a Life video is one command on macOS.
 
-**3a.4. The wave example.** The package `bmaso.tensoralg.examples.wave`: the loop's state (the
-current and previous heights, and the time), the Laplacian, the step as one `map` (damping,
-absorbing border, obstacles, sources), a stability check on the time step, the three scenarios,
-and `WaveMain`, which runs a scenario, makes its video and still, and prints its statistics and
-timing. Tests against a plain reference model, for symmetry and for energy, and between the
-executors. The three videos made, reviewed and published as the release `examples-wave`.
+**3a.4. Windows, blocks and positions.** As [designed](design-map-windows.md): first, a
+prototype of the Scala typing of `map` operands that are plain or blocked; then `position`, the
+current element's index inside a formula; `slice` with a step; `windows`, a helper of
+translations and joins; and blocks in `map`, `x.over(dims…)` with the `Block` API, expanded into
+sliced operands when the `map` is built, so that executors run them unchanged. On both
+executors, with tests against the plain reference, the guide and the operations reference.
+*Done when:* the wave's step can be written as in the design, and runs on both executors.
+
+**3a.5. Composites.** The `Composite` node, with its name, parameters, operands and
+decomposition; each executor implementing some directly and expanding the rest; `show` and
+`explain` saying which; property tests of every direct implementation against its
+decomposition. `reduceWindow` as the first composite, with `offset` in place of `anchor` and a
+new `step`. The operations reference organized into core operations, composites and helpers.
+*Done when:* `reduceWindow` is a composite on both executors, and its tests pass.
+
+**3a.6. The wave example.** The package `bmaso.tensoralg.examples.wave`, written with windows,
+blocks and positions: the loop's state (the current and previous heights, and the step), the
+9-point Laplacian, the step as one `map` (damping, absorbing border, walls, sources), a
+stability check, the three scenarios, statistics of a field, the `dolphin` colormap and walls
+drawn in frames, and `WaveMain`, which runs a scenario, makes its video and still, and prints
+its statistics and timing. Tests against a plain reference model, for symmetry, energy and wave
+speed, and between the executors. The three videos made, reviewed and published as the
+release `examples-wave`.
 *Done when:* the videos look right and are published, and the tests pass.
 
-**3a.5. The harness for any example, and the measurements.** Examples as harness entries, each
+**3a.7. The harness for any example, and the measurements.** Examples as harness entries, each
 with its own runs, check and numbers, Life first and the waves second. The wave entry: 8192 ×
 8192, a warm-up and 1,000 timed steps on PJRT, a shorter timed run on the CPU executor, and a
 common shorter run on both whose statistics are compared within tolerance with each other and
-with macOS's. Sessions on macOS, EC2 c7i and c7a, the L4 on Google Cloud, the 5070 Ti and the
-TPU v5e, which also gives phase 2's pending TPU run. The waves in `docs/measurements.md`.
+with macOS's; the block stencil compared with the alternatives. Sessions on macOS, EC2 c7i and
+c7a, the L4 on Google Cloud, the 5070 Ti and the TPU v5e, which also gives phase 2's pending
+TPU run. The waves in `docs/measurements.md`.
 *Done when:* every platform has run the wave entry, and the numbers are recorded.
 
-**3a.6. The example's documentation.** `docs/examples/wave.md` in four parts: the subject; the
+**3a.8. The example's documentation.** `docs/examples/wave.md` in four parts: the subject; the
 videos and stills; the features it highlights; the code explained (the central computation, the
-pond, its sources and obstacles as tensors, and a step in tensor-algebra's operations), with the
-numbers from every platform. `docs/examples/README.md`, the examples index, linked from the
-README. A final check of links, examples and everything 3a changed.
+pond, its sources and obstacles, and a step in tensor-algebra's operations), with the numbers
+from every platform. `docs/examples/README.md`, the examples index, linked from the README. A
+final check of links, examples and everything 3a changed.
 *Done when:* the page reads as a post, and every check passes.
 
 Each slice's plan is drafted and approved before it is implemented; each ends with the tests
