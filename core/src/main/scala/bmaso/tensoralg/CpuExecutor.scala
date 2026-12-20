@@ -66,7 +66,7 @@ object CpuExecutor:
         // value. It costs no memory, at the price of a mask check for each row read.
         case t: Translate[?] =>
           Some(ViewTree.translate(tree(t.input), shapes(t), t.offset, FillValue.of(t.elemType, t.fillAny)))
-        case sl: Slice[?]    => Some(ViewTree.slice(tree(sl.input), sl.from, sl.size))
+        case sl: Slice[?]    => Some(ViewTree.sliceStrided(tree(sl.input), sl.from, sl.size, sl.step))
         // Pivot is a view with two strides exchanged. If a general `permute` operation is
         // added, pivot can be redefined as a permute of two dimensions.
         case p: Pivot[?] => Some(ViewTree.pivot(tree(p.input), p.d1, p.d2, shapes(p)))
@@ -362,6 +362,9 @@ private final class CpuCompiled[F[_], I, O](
         case (_, Storage.Materialized(_)) => s"materialized view, new tensor per run, ${size(e)}"
         case (_: Input[?], _)             => s"caller's tensor, ${size(e)}"
         case (r: Reshape[?], _)           => s"copy of ${ref(r.input)} (not contiguous), ${size(e)}"
+        case (m: Mapped[?], _) =>
+          val n = m.operands.size
+          s"new tensor per run, ${size(e)} (one pass, reading ${if n == 1 then "1 operand" else s"$n operands"})"
         case (w: ReduceWindow[?], _) =>
           s"new tensor per run, ${size(e)} (a window of ${w.offsets.size} views of ${ref(w.input)})"
         case _                            => s"new tensor per run, ${size(e)}"

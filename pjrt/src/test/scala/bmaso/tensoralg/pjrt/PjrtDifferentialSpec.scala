@@ -31,6 +31,7 @@ class PjrtDifferentialSpec extends ScalaCheckSuite with NeedsPlugin:
       case Step.WindowS(_, Reduction.Sum | Reduction.Product) => true
       // a GPU may fuse a product and a sum into one rounding
       case Step.MapS(BinaryOp.Add | BinaryOp.Mul, _)          => true
+      case Step.BlockS(_, _, _, _)                            => true
       case _                                                  => false
     }
 
@@ -49,6 +50,7 @@ class PjrtDifferentialSpec extends ScalaCheckSuite with NeedsPlugin:
       case Step.ReduceS(_, Reduction.Product) => true
       case Step.WindowS(_, Reduction.Product) => true
       case Step.MapS(BinaryOp.Mul, _)         => true
+      case Step.BlockS(_, _, _, _)            => true
       case _                                  => false
     }
 

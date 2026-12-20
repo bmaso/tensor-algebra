@@ -32,6 +32,10 @@ private[tensoralg] final class MapEvaluator(formula: Scalar[?], operandKinds: IA
   private val params: IArray[(Int, Int)] =
     IArray.from(nodes.indices.collect { case k if nodes(k).isInstanceOf[ScalarParam[?]] => (nodes(k).asInstanceOf[ScalarParam[?]].index, k) })
 
+  /** The positions the formula reads, as (dimension, slot). */
+  private val positionSlots: IArray[(Dim, Int)] =
+    IArray.from(nodes.indices.collect { case k if nodes(k).isInstanceOf[ScalarPosition] => (nodes(k).asInstanceOf[ScalarPosition].dim, k) })
+
   private val resultSlot = slot(formula)
   private val resultKind = formula.elemType.kind
 
@@ -54,14 +58,37 @@ private[tensoralg] final class MapEvaluator(formula: Scalar[?], operandKinds: IA
 
     /** Computes `n` elements: operand `k`'s are at `positions(k) + i·strides(k)` in
       * `segments(k)`, and the results go to `dstPos + i·dstStride` in `dst`, positions and
-      * strides counted in elements. */
+      * strides counted in elements.
+      *
+      * The elements lie along `rowDim`, from index `rowStart`; along each of `others` they are
+      * at the coordinate in `coords`, and along any other dimension at 0. Only `position`s use
+      * these. */
     def run(
         segments: Array[MemorySegment], positions: Array[Long], strides: Array[Long],
-        n: Long, dst: MemorySegment, dstPos: Long, dstStride: Long
+        n: Long, dst: MemorySegment, dstPos: Long, dstStride: Long,
+        rowDim: Dim, rowStart: Long, others: IArray[Dim], coords: Array[Long]
     ): Unit =
       var done = 0L
       while done < n do
         val m = math.min(Block.toLong, n - done).toInt
+        var q = 0
+        while q < positionSlots.length do
+          val (d, k) = positionSlots(q)
+          val lane   = lanes(k).asInstanceOf[Array[Int]]
+          if d == rowDim then
+            val start = (rowStart + done).toInt
+            var i     = 0
+            while i < m do
+              lane(i) = start + i
+              i += 1
+          else
+            var c = 0L
+            var j = 0
+            while j < others.length do
+              if others(j) == d then c = coords(j)
+              j += 1
+            java.util.Arrays.fill(lane, 0, m, c.toInt)
+          q += 1
         var p = 0
         while p < params.length do
           val (operand, k) = params(p)
@@ -77,7 +104,7 @@ private[tensoralg] final class MapEvaluator(formula: Scalar[?], operandKinds: IA
     /** The instruction computing node `s` into slot `k`; none for parameters and literals. */
     private def instruction(s: Scalar[?], k: Int): Option[Instruction] =
       s match
-        case _: ScalarParam[?] | _: ScalarLiteral[?] => None
+        case _: ScalarParam[?] | _: ScalarLiteral[?] | _: ScalarPosition => None
         case u: ScalarUnary[?]   => Some(unaryInstruction(u.op, u.elemType.kind, laneOf(u.a), lane(k)))
         case b: ScalarBinary[?]  => Some(binaryInstruction(b.op, b.elemType.kind, laneOf(b.a), laneOf(b.b), lane(k)))
         case c: ScalarCompare[?] => Some(compareInstruction(c.op, c.a.elemType.kind, laneOf(c.a), laneOf(c.b), lane(k)))

@@ -369,6 +369,13 @@ class DocExamplesSpec extends CatsEffectSuite:
     assertEquals(e.getMessage, "map needs its operands to have the same shape, but operand 2 has size 3 along _X and operand 3 has 2")
     assertEquals(message(map(u8(Shape(_X := 2))(1, 2))(n => n + 300)), "300 is not a valid u8")
 
+  BlockDocExamples.all.foreach { (name, e, expected) =>
+    test(name):
+      values(e.asInstanceOf[Expr[Any]])(using e.elemType.asInstanceOf[ElemType[Any]]).map { vs =>
+        assert(BlockDocExamples.agrees(vs, expected), s"got $vs, expected $expected")
+      }
+  }
+
   test("guide.md › Element-wise formulas with map"):
     val u    = Input[F32]("u", ShapeExpr(_X := W, _Y := H))
     val prev = Input[F32]("prev", ShapeExpr(_X := W, _Y := H))

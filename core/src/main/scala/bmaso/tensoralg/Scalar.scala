@@ -244,6 +244,12 @@ private[tensoralg] enum BinaryOp(val name: String):
 private[tensoralg] final class ScalarParam[E](val index: Int, val elemType: ElemType[E]) extends Scalar[E]:
   private[tensoralg] def kids: List[Scalar[?]] = Nil
 
+/** The current element's index along `dim`, from 0; 0 along a dimension outside the result's
+  * support. See [[position]]. */
+private[tensoralg] final class ScalarPosition(val dim: Dim) extends Scalar[I32]:
+  def elemType: ElemType[I32]                  = ElemType.i32
+  private[tensoralg] def kids: List[Scalar[?]] = Nil
+
 /** A plain value: `value` is a valid host value of `elemType`. */
 private[tensoralg] final class ScalarLiteral[E](val value: Any, val elemType: ElemType[E]) extends Scalar[E]:
   private[tensoralg] def kids: List[Scalar[?]] = Nil
@@ -280,3 +286,31 @@ private[tensoralg] object ScalarNodes:
         order += s
     visit(root)
     order.toList
+
+  /** `root` with each node `f` maps to a replacement replaced, and every node above a
+    * replaced node rebuilt; nodes untouched by a replacement are kept, so shared nodes stay
+    * shared. */
+  def substitute(root: Scalar[?], f: Scalar[?] => Option[Scalar[?]]): Scalar[?] =
+    val done = new java.util.IdentityHashMap[Scalar[?], Scalar[?]]()
+    def go(s: Scalar[?]): Scalar[?] =
+      val known = done.get(s)
+      if known != null then known
+      else
+        val out: Scalar[?] = f(s).getOrElse {
+          val kids  = s.kids
+          val nkids = kids.map(go)
+          if kids.lazyZip(nkids).forall(_ eq _) then s
+          else rebuild(s, nkids)
+        }
+        done.put(s, out)
+        out
+    go(root)
+
+  private def rebuild(s: Scalar[?], k: List[Scalar[?]]): Scalar[?] = s match
+    case u: ScalarUnary[?]   => new ScalarUnary(u.op, k(0).asInstanceOf[Scalar[Any]])
+    case b: ScalarBinary[?]  => new ScalarBinary(b.op, k(0).asInstanceOf[Scalar[Any]], k(1).asInstanceOf[Scalar[Any]])
+    case c: ScalarCompare[?] => new ScalarCompare(c.op, k(0).asInstanceOf[Scalar[Any]], k(1).asInstanceOf[Scalar[Any]])
+    case _: ScalarSelect[?]  =>
+      new ScalarSelect(k(0).asInstanceOf[Scalar[Bool]], k(1).asInstanceOf[Scalar[Any]], k(2).asInstanceOf[Scalar[Any]])
+    case c: ScalarCast[?]    => new ScalarCast(k(0), c.elemType)
+    case other               => other // leaves have no kids

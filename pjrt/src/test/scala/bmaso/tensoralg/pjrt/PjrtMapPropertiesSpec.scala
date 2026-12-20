@@ -33,7 +33,7 @@ class PjrtMapPropertiesSpec extends ScalaCheckSuite with NeedsPlugin:
       yield (ks, columns, formula)
     forAll(gen) { (ks, columns, formula) =>
       val operands = ks.zip(columns).map((k, vs) => MapSuite.constOf(k, vs))
-      val m        = new Mapped[Any](operands, formula)
+      val m        = Mapped.plain[Any](operands, formula)
       val actual = PjrtTesting.executor.use(_.compile(Program("p")(EmptyTuple)(_ => m), Sizing.empty).flatMap { c =>
         c.run(EmptyTuple).use { out =>
           val t = out.asInstanceOf[HostTensor[Any]]

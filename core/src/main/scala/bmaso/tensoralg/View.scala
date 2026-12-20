@@ -30,6 +30,13 @@ private[tensoralg] final class ViewShape(val shape: Shape, val base: Long, val s
     val dense = ViewShape.denseStrides(shape)
     (0 until strides.length).forall(k => strides(k) == dense(k))
 
+  /** Every `step`-th element starting at `from`, `size` of them along each dimension (which
+    * must fit): the base moved, and the strides multiplied by the step. */
+  def slicedStrided(from: Index, size: Shape, step: Shape): ViewShape =
+    var newBase = base
+    from.support.foreach(d => newBase += from(d) * strideOf(d))
+    new ViewShape(size, newBase, size.support.map(d => strideOf(d) * step(d)))
+
   /** The part starting at `from`, with shape `size` (which must fit). */
   def sliced(from: Index, size: Shape): ViewShape =
     var newBase = base
@@ -172,6 +179,81 @@ private[tensoralg] object ViewTree:
 
   private def withSize(s: Shape, d: Dim, n: Long): Shape =
     Shape((s.support.toList.filterNot(_ == d).map(x => x := s(x)) :+ (d := n))*)
+
+  // ceiling and floor of a / b, for b > 0
+  private def ceilDiv(a: Long, b: Long): Long  = -Math.floorDiv(-a, b)
+  private def floorDiv(a: Long, b: Long): Long = Math.floorDiv(a, b)
+
+  /** Every `step`-th element of `t` starting at `from`, `size` of them along each dimension
+    * (which must fit): element `i` is `t(from + i·step)`. Every kind of view gives a view. */
+  def sliceStrided(t: ViewTree, from: Index, size: Shape, step: Shape): ViewTree =
+    if step.support.isEmpty then slice(t, from, size)
+    else
+      t match
+        case Strided(root, layout) => Strided(root, layout.slicedStrided(from, size, step))
+        case Filled(_, fill)       => Filled(size, fill)
+        case Joined(d, _, parts) =>
+          // each part's elements that fall on the stride along d, strided from its first one
+          val f = from(d)
+          val n = size(d)
+          val s = step(d)
+          val kept = parts.flatMap { (start, part) =>
+            val lo = math.max(0L, ceilDiv(start - f, s))
+            val hi = math.min(n - 1, floorDiv(start + part.shape(d) - 1 - f, s))
+            if lo <= hi then
+              Some((lo, sliceStrided(part, withCoord(from, d, f + lo * s - start), withSize(size, d, hi - lo + 1), step)))
+            else None
+          }
+          kept match
+            case List((_, only)) => only
+            case _               => Joined(d, size, kept)
+        case Masked(inner, shape, offset, fill) =>
+          // the elements on the stride that land on `inner`, strided, and where they start
+          val dims = all(size.support.toList, from.support.toList, step.support.toList, shape.support.toList,
+            inner.shape.support.toList, offset.support.toList)
+          val ranges = dims.map { d =>
+            val f  = from(d) - offset(d) // in inner's coordinates
+            val s  = step(d)
+            val lo = math.max(0L, ceilDiv(-f, s))
+            val hi = math.min(size(d) - 1, floorDiv(inner.shape(d) - 1 - f, s))
+            (d, f, s, lo, hi)
+          }
+          if ranges.exists((_, _, _, lo, hi) => lo > hi) then Filled(size, fill)
+          else
+            val shown = sliceStrided(
+              inner,
+              Index(ranges.map((d, f, s, lo, _) => d := f + lo * s)*),
+              Shape(ranges.map((d, _, _, lo, hi) => d := hi - lo + 1)*),
+              step
+            )
+            val at = Offset(ranges.map((d, _, _, lo, _) => d := lo)*)
+            if at == Offset.zero && shown.shape == size then shown else Masked(shown, size, at, fill)
+        case Tiled(inner, _, phase) =>
+          // The elements taken repeat with a period of n / gcd(n, step) along each dimension,
+          // for a tile of size n. One period of them is a strided slice of enough tiles joined
+          // end to end; that period, tiled again, gives the rest.
+          val dims = all(size.support.toList, from.support.toList, step.support.toList, inner.shape.support.toList,
+            phase.support.toList)
+          val plan = dims.map { d =>
+            val n      = inner.shape(d)
+            val q      = Math.floorMod(phase(d) + from(d), n)
+            val s      = step(d)
+            val period = n / java.math.BigInteger.valueOf(n).gcd(java.math.BigInteger.valueOf(s % n)).longValue
+            val taken  = math.min(size(d), period)
+            val copies = ceilDiv(q + (taken - 1) * s + 1, n)
+            (d, q, taken, copies)
+          }
+          val extended = plan.foldLeft(inner) { case (tree, (d, _, _, copies)) =>
+            if copies == 1 then tree
+            else join(d, withSize(tree.shape, d, tree.shape(d) * copies), List.fill(copies.toInt)(tree))
+          }
+          val sampled = sliceStrided(
+            extended,
+            Index(plan.map((d, q, _, _) => d := q)*),
+            Shape(plan.map((d, _, taken, _) => d := taken)*),
+            step
+          )
+          if sampled.shape == size then sampled else Tiled(sampled, size, Offset.zero)
 
   /** The part of `t` starting at `from`, with shape `size` (which must fit). */
   def slice(t: ViewTree, from: Index, size: Shape): ViewTree = t match

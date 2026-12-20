@@ -101,12 +101,16 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
   [Element types](docs/guide.md#element-types)
 - **Programs are data.** Operations build nodes of a graph (`translate`, `slice`, `broadcast`,
   `reshape`, `pivot`, `join`, `reduce`, `reduceWindow`, `cast`, `gather`, `compare`,
-  `select` and `map`, and the derived `matmul` and `crossCorrelate`), checked as they are
+  `select` and `map`, and the helpers `windows`, `matmul` and `crossCorrelate`), checked as they are
   written. Building a program computes nothing.
 - **Formulas, once per element.** `map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)`
   writes element-wise arithmetic as a Scala lambda over symbolic scalars, which builds a
   formula rather than computing; executors translate it, the CPU executor into one pass over
-  memory and the PJRT executor into StableHLO that XLA fuses into one kernel. [Element-wise formulas](docs/guide.md#element-wise-formulas-with-map) [Programs](docs/guide.md#programs) ·
+  memory and the PJRT executor into StableHLO that XLA fuses into one kernel. A formula can
+  also take a *block*, such as each cell's 3 × 3 neighbourhood from `windows`, and read the
+  element's `position`, so a stencil with walls and sources is still one pass.
+  [Element-wise formulas](docs/guide.md#element-wise-formulas-with-map) ·
+  [Windows, blocks and positions](docs/guide.md#windows-blocks-and-positions) · [Programs](docs/guide.md#programs) ·
   [Operations](docs/operations.md)
 - **Sizes come in at compile time.** A program is written against size variables; `compile`
   binds them, checks the sizes, and plans the work. `run` only follows the plan, so a program

@@ -11,6 +11,7 @@ Contents: [Shapes and indices](#shapes-and-indices) · [Element types](#element-
 [Host tensors](#host-tensors) · [Programs](#programs) ·
 [Plain values in operations](#plain-values-in-operations) ·
 [Element-wise formulas with `map`](#element-wise-formulas-with-map) ·
+[Windows, blocks and positions](#windows-blocks-and-positions) ·
 [Compiling and running](#compiling-and-running) · [The PJRT executor](#the-pjrt-executor) ·
 [Loops](#loops) ·
 [Differences between platforms](#differences-between-platforms) · [`explain` and memory](#explain-and-memory) ·
@@ -438,6 +439,108 @@ semantics where StableHLO's own differ (see the reference's `map`). Floating-poi
 and fused operations can differ in their last bits between platforms: see
 [Differences between platforms](#differences-between-platforms).
 
+## Windows, blocks and positions
+
+A stencil needs each cell's neighbourhood, and a formula often needs to know where a cell is.
+Three features give these to `map` without plumbing: [`windows`](operations.md#windows), which
+makes each cell's neighbourhood a few new dimensions; *blocks*, which hand a formula the small
+tensor at each position; and `position`, the current element's index.
+
+### Windows
+
+`windows` gives each element's window along new dimensions. Each windowed dimension names the
+dimension its windows' elements go along:
+
+```scala
+// v = [1, 2, 3, 4], an I32 vector
+v.windows(Shape(_X := 3), into = Map(_X -> _U))
+// [[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 0]]: element j of each window along _U
+```
+
+A window has a size, a step, an offset and a fill. With the defaults, there is a window at
+every position, centred on it, and zero outside the tensor; a step and an offset give tiles
+instead:
+
+```scala
+// four 2 × 2 tiles of a 4 × 4 field: step equal to size, each starting at its position
+field.windows(Shape(_X := 2, _Y := 2), into = Map(_X -> _U, _Y -> _V),
+              step = Shape(_X := 2, _Y := 2), offset = Some(Offset.zero))
+```
+
+Windows are translations of the tensor, joined along the new dimensions, so on the CPU they
+are views and cost no memory. A step uses [`slice`](operations.md#slice)'s step, which takes
+every few elements, also as a view.
+
+### Blocks in formulas
+
+An operand `x.over(_X, _Y)` is *blocked*: the `map` runs once for each position along `_X` and
+`_Y`, and at each position the formula receives everything else of `x` there, as a `Block`. For
+windows, that is each cell's neighbourhood. The wave equation's step takes it, weights it with
+the 9-point Laplacian by `dot`, and adds the rest:
+
+```scala
+val laplacian = Const.tabulate[F32](Shape(_U := 3, _V := 3)) { i =>
+  (i(_U) == 1, i(_V) == 1) match
+    case (true, true)                  => -20f / 6
+    case (true, false) | (false, true) => 4f / 6
+    case _                             => 1f / 6
+}
+
+val near = u.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
+val next = map(near.over(_X, _Y), prev) { (near, prev) =>
+  near(_U := 1, _V := 1) * 2 - prev + near.dot(laplacian) * 0.25
+}
+```
+
+The formula's parameters follow from the operands: `near` is a `Block[F32]` and `prev` a
+`Scalar[F32]`. A block is indexed at fixed positions, `near(_U := 1, _V := 1)`, and has folds
+(`sum`, `max`, `min`, `reduce` over some of its dimensions, `dot`), `map`, `zip` and `slice`;
+the [operations reference](operations.md#blocks) lists them. All of it is fixed when the formula
+is built, so it unrolls into ordinary scalar operations, and each element the formula uses is
+one read: the step above reads `u` nine times through views, and `prev` once, in one pass over
+memory.
+
+A block needn't come from windows. Any tensor iterated over some of its dimensions gives a
+block of the others, such as each row of a matrix:
+
+```scala
+// m = [[0, 1, 2], [10, 11, 12], [20, 21, 22], [30, 31, 32]], an I32 matrix
+map(m.over(_Y))(row => row(_X := 2) * 100 + row(_X := 0))   // [200, 1210, 2220, 3230]
+```
+
+Life's rule can be written either way. With a window sum, as in [Life, step by step](life.md):
+
+```scala
+val s = grid.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)
+(s === 3).select(1, (s === 4).select(grid, 0))
+```
+
+or with a block, in one `map`:
+
+```scala
+val near = grid.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
+map(near.over(_X, _Y)) { near =>
+  val s = near.sum
+  (s === 3).select[U8](1, (s === 4).select(near(_U := 1, _V := 1), 0))
+}
+```
+
+Both mean the same. The first says "a window sum, then a rule", and each executor uses its own
+window sum; the second is one pass by construction, and is what you'd write if the rule
+weighted its neighbours.
+
+### Positions
+
+Inside a formula, `position(_X)` is the current element's index along `_X`, as an `I32`. Walls,
+masks, borders and sources can be computed from positions, with no coordinate grids in memory:
+
+```scala
+// u = [5, 6, 7, 8], an F32 vector
+map(u)(x => (position(_X) < 2).select[F32](0f, x))   // [0, 0, 7, 8]
+```
+
+Along a dimension outside the result's support, a position is 0.
+
 ## Compiling and running
 
 An **executor** compiles a program for particular sizes and runs it. The CPU executor is the
@@ -849,7 +952,7 @@ measurements in [Life](life.md#the-big-run).
 ## What's not here yet
 
 - **Operations:** `reverse`; `explode`; `scatter`; custom reductions, with combining
-  functions in the scalar-function language; `map` with several outputs; multi-dimensional and batched `gather`; wrap-around
+  functions in the scalar-function language; `map` with block-valued results (several outputs); multi-dimensional and batched `gather`; wrap-around
   boundaries for `translate`; reshapes of symbolic shapes; a general `permute`; `if` and
   `case`.
 - **Loops:** an emit condition, emitting a snapshot when a predicate holds.

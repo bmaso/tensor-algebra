@@ -6,10 +6,12 @@ package bmaso.tensoralg
   * results; floating-point `min` and `max` are spelled out case by case. */
 object ScalarReference:
 
-  /** The value of `formula` when parameter `k` is `operand(k)`, a host value. */
-  def eval(formula: Scalar[?], operand: Int => Any): Any =
+  /** The value of `formula` when parameter `k` is `operand(k)`, a host value, at the element
+    * `at` (for positions). */
+  def eval(formula: Scalar[?], operand: Int => Any, at: Index = Index.origin): Any =
     def go(s: Scalar[?]): Any = s match
       case p: ScalarParam[?]    => operand(p.index)
+      case p: ScalarPosition    => at(p.dim).toInt
       case l: ScalarLiteral[?]  => l.value
       case u: ScalarUnary[?]    => unary(u.op, u.elemType.kind, go(u.a))
       case b: ScalarBinary[?]   => binary(b.op, b.elemType.kind, go(b.a), go(b.b))
@@ -21,7 +23,7 @@ object ScalarReference:
   /** The value of `formula`, as [[eval]], and the largest finite absolute value of any
     * floating-point value computed on the way, the operands included: the scale a formula's
     * rounding errors are relative to. */
-  def evalWithScale(formula: Scalar[?], operand: Int => Any): (Any, Double) =
+  def evalWithScale(formula: Scalar[?], operand: Int => Any, at: Index = Index.origin): (Any, Double) =
     var scale = 0.0
     def note(v: Any): Any =
       v match
@@ -31,6 +33,7 @@ object ScalarReference:
       v
     def go(s: Scalar[?]): Any = note(s match
       case p: ScalarParam[?]    => operand(p.index)
+      case p: ScalarPosition    => at(p.dim).toInt
       case l: ScalarLiteral[?]  => l.value
       case u: ScalarUnary[?]    => unary(u.op, u.elemType.kind, go(u.a))
       case b: ScalarBinary[?]   => binary(b.op, b.elemType.kind, go(b.a), go(b.b))

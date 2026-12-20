@@ -115,6 +115,10 @@ object Shape:
   /** The shape with every size 1: a single element. */
   val scalar: Shape = new Shape(DimMap(1L, Nil))
 
+  /** Every size 1, the same as [[scalar]]: the default step of a slice or a window, taking
+    * every element. */
+  val ones: Shape = scalar
+
   /** `Shape(_X := 3, _Y := 5)`. Sizes of 1 are the default and are not stored.
     * @throws IllegalArgumentException if a size is less than 1, or a dimension appears twice
     */

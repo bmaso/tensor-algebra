@@ -1,7 +1,32 @@
 # Design: windows, blocks in `map`, positions and composites
 
-**Status:** accepted, with the recommendations in [Open questions](#7-open-questions). To be
-implemented in mini-phase 3a's slices 3a.4 and 3a.5 ([roadmap](roadmap-phase-3a.md)).
+**Status:** accepted, with the recommendations in [Open questions](#7-open-questions), and
+implemented in mini-phase 3a's slices 3a.4 (windows, blocks and positions) and 3a.5
+(composites) ([roadmap](roadmap-phase-3a.md)).
+
+**Notes from 3a.4's implementation:**
+
+- The match type infers the lambda's parameter types as hoped, so no fallback was needed. A
+  function value written elsewhere is passed as a lambda, `map(x)(a => f(a))`, so that its
+  parameter types are known.
+- `into` is a plain Scala `Map[Dim, Dim]`, since `DimMap` is already the name of an internal
+  class.
+- `map` takes the part of a join a block element falls in itself, rather than relying on XLA to
+  fold a slice of a concatenation: blocks of windows over tensors with size variables need it,
+  since `slice` needs known sizes.
+- `MapTiming stencil` times the wave's step three ways, the grids copied to the device and the
+  result back in every run. On an M3 Max at 8192 × 8192, 20 runs each:
+
+  | | CPU executor | PJRT (CPU plugin) |
+  |---|---|---|
+  | One `map` with a block | 356 ms | 166 ms |
+  | Ten operands (a window sum, translations, coordinate grids) | 715 ms | 172 ms |
+  | Windows reduced, then a `map` | 1,169 ms | 222 ms |
+
+  On the CPU executor the block is twice as fast as the ten operands, and over three times as
+  fast as reducing the windows first. On PJRT the copies dominate, and XLA fuses the other two
+  versions well, so they are much closer. 3a.7 measures it on every platform, with the state
+  kept on the device.
 
 This design follows the [design principles](design-principles.md), above all the first: a
 small core that defines meaning, and named composites that executors may implement directly.
@@ -42,7 +67,7 @@ kernels (Lenia).
 With this design, the step is:
 
 ```scala
-val near = u.windows(Shape(_X := 3, _Y := 3), into = DimMap(_X -> _U, _Y -> _V))
+val near = u.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
 val next = map(near.over(_X, _Y), prev, step) { (near, prev, step) =>
   val x    = position(_X)
   val y    = position(_Y)
@@ -60,7 +85,7 @@ Three operands, one pass, and a formula that reads like the physics.
 extension [E](x: Expr[E])
   def windows(using et: ElemType[E])(
       size:   Shape,                          // _X := 3, _Y := 3
-      into:   DimMap,                         // _X -> _U, _Y -> _V
+      into:   Map[Dim, Dim],                  // _X -> _U, _Y -> _V
       step:   Shape          = Shape.ones,    // 1 along every windowed dimension
       offset: Option[Offset] = None,          // None: centred, −(size − 1) / 2
       fill:   et.Host        = et.zero
@@ -89,14 +114,14 @@ The four parts of a window, in words:
 
 ```scala
 // Each cell's 3 × 3 neighbourhood, centred, zero outside the grid
-u.windows(Shape(_X := 3, _Y := 3), into = DimMap(_X -> _U, _Y -> _V))
+u.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
 
 // Non-overlapping 2 × 2 tiles: step equal to size, starting at each position
-f.windows(Shape(_X := 2, _Y := 2), into = DimMap(_X -> _U, _Y -> _V),
+f.windows(Shape(_X := 2, _Y := 2), into = Map(_X -> _U, _Y -> _V),
           step = Shape(_X := 2, _Y := 2), offset = Some(Offset.zero))
 
 // The 5 elements to the right of each element, along _X only
-v.windows(Shape(_X := 5), into = DimMap(_X -> _W), offset = Some(Offset(_X := 1)))
+v.windows(Shape(_X := 5), into = Map(_X -> _W), offset = Some(Offset(_X := 1)))
 ```
 
 **Shape rules and errors,** when the node is built:
@@ -347,7 +372,7 @@ object Wave:
     val state = (Input[F32]("u", grid), Input[F32]("prev", grid), Input[I32]("step", Shape.scalar))
 
     Loop("wave")(state) { (u, prev, step) =>
-      val near = u.windows(Shape(_X := 3, _Y := 3), into = DimMap(_X -> _U, _Y -> _V))
+      val near = u.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
       val next = map(near.over(_X, _Y), prev, step) { (near, prev, step) =>
         val x    = position(_X)
         val y    = position(_Y)
@@ -390,7 +415,7 @@ It could also be written with a block, in one `map`:
 
 ```scala
 def rule(grid: Expr[U8]): Expr[U8] =
-  val near = grid.windows(Shape(_X := 3, _Y := 3), into = DimMap(_X -> _U, _Y -> _V))
+  val near = grid.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
   map(near.over(_X, _Y)) { near =>
     val s = near.sum
     (s === 3).select[U8](1, (s === 4).select(near(_U := 1, _V := 1), 0))
@@ -422,7 +447,7 @@ map(sums)(_ * 0.25)
 Or, with tiles as blocks, in one `map`:
 
 ```scala
-val tiles = field.windows(Shape(_X := 2, _Y := 2), into = DimMap(_X -> _U, _Y -> _V),
+val tiles = field.windows(Shape(_X := 2, _Y := 2), into = Map(_X -> _U, _Y -> _V),
                           step = Shape(_X := 2, _Y := 2), offset = Some(Offset.zero))
 map(tiles.over(_X, _Y))(t => t.sum * 0.25)
 ```

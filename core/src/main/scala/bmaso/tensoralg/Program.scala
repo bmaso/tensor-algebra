@@ -145,7 +145,8 @@ object Program:
       case _: Const[?]     => "const"
       case t: Translate[?] => s"translate ${ref(t.input)} by ${t.offset.render} fill ${t.fillAny}"
       case sl: Slice[?] =>
-        s"slice ${ref(sl.input)} from ${sl.from.render} size ${sl.size.toExpr.render}"
+        val step = if sl.contiguous then "" else s" step ${sl.step.toExpr.render}"
+        s"slice ${ref(sl.input)} from ${sl.from.render} size ${sl.size.toExpr.render}$step"
       case b: Broadcast[?] => s"broadcast ${ref(b.input)} to ${b.renderTargets}"
       case r: Reshape[?]   => s"reshape ${ref(r.input)} to ${r.to.toExpr.render}"
       case p: Pivot[?]     => s"pivot ${ref(p.input)} ${p.d1.name} <-> ${p.d2.name}"
@@ -159,7 +160,12 @@ object Program:
         s"reduceWindow ${ref(w.input)} window ${w.window.toExpr.render} anchor ${w.anchor.render} fill ${w.fillAny} with ${w.op.name}"
       case c: Compare[?] => s"compare ${ref(c.a)} ${c.op.name} ${ref(c.b)}"
       case s: Select[?]  => s"select ${ref(s.p)}, ${ref(s.onTrue)}, ${ref(s.onFalse)}"
-      case m: Mapped[?]  => s"map ${m.operands.map(ref).mkString(", ")} { ${ScalarPrinter.render(m.formula)} }"
+      case m: Mapped[?] =>
+        val operands = m.written.map {
+          case b: Blocked[?] => s"${ref(b.expr)} over(${b.over.toList.sortBy(_.ordinal).map(_.name).mkString(", ")})"
+          case e: Expr[?]    => ref(e)
+        }
+        s"map ${operands.mkString(", ")} { ${ScalarPrinter.render(m.formula, m.paramName)} }"
 
   /** At most this many values of a constant are printed in full. */
   private val MaxPrintedValues = 16

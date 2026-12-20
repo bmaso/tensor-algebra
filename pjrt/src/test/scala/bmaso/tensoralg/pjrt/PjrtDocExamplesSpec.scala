@@ -85,4 +85,9 @@ class PjrtDocExamplesSpec extends CatsEffectSuite with NeedsPlugin:
       assertEquals(a, List(0f, 0.25f, 1f))
       assertEquals(b, List(10f, 0f, 30f, 0f))
 
+  BlockDocExamples.all.foreach { (name, e, expected) =>
+    test(s"$name, on the PJRT executor"):
+      valuesOf(e.asInstanceOf[Expr[Any]]).map(vs => assert(BlockDocExamples.agrees(vs, expected), s"got $vs, expected $expected"))
+  }
+
 end PjrtDocExamplesSpec

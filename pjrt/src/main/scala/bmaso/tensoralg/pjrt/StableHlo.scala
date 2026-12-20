@@ -392,6 +392,11 @@ private[pjrt] object StableHlo:
         val value = s match
           case p: ScalarParam[?]   => operands(p.index)
           case l: ScalarLiteral[?] => constant(n, l.elemType.kind, l.value)
+          case p: ScalarPosition   =>
+            // the index along the dimension's axis, or 0 along a dimension outside the support
+            axes(out).indexOf(p.dim) match
+              case -1   => constant(n, ElemKind.I32, 0)
+              case axis => op(n, "iota", Nil, s"iota_dimension = $axis : i64", t(ElemKind.I32))
           case u: ScalarUnary[?]   => unary(n, u)
           case b: ScalarBinary[?]  => binary(n, b)
           case c: ScalarCompare[?] =>
@@ -482,8 +487,8 @@ private[pjrt] object StableHlo:
             "slice",
             List((values(s.input), typeOf(s.input))),
             s"start_indices = ${i64s(inAxes.map(s.from(_)))}, " +
-              s"limit_indices = ${i64s(inAxes.map(d => s.from(d) + s.size(d)))}, " +
-              s"strides = ${i64s(inAxes.map(_ => 1L))}",
+              s"limit_indices = ${i64s(inAxes.map(d => s.from(d) + (s.size(d) - 1) * s.step(d) + 1))}, " +
+              s"strides = ${i64s(inAxes.map(s.step(_)))}",
             sliced
           )
           reshaped(name, v, sliced, typeOf(s))

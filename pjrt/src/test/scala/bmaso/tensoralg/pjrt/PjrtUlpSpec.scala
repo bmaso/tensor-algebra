@@ -55,7 +55,7 @@ class PjrtUlpSpec extends CatsEffectSuite with NeedsPlugin:
       val columns = sweep(fn, f32).map(_.map(x => if f32 then x.toFloat: Any else x: Any).filterNot(FloatRules.isSubnormal))
       val n       = columns.map(_.size).min
       val cols    = columns.map(_.take(n))
-      val m       = Mapped.build[Any](cols.map(c => MapSuite.constOf(kind, c)), ps => formula(fn, ps)).asInstanceOf[Mapped[Any]]
+      val m       = Mapped.build[Any](cols.map(c => MapSuite.constOf(kind, c)), ps => formula(fn, ps.asInstanceOf[List[Scalar[?]]])).asInstanceOf[Mapped[Any]]
       PjrtTesting.executor.use(_.compile(Program("ulps")(EmptyTuple)(_ => m), Sizing.empty).flatMap { c =>
         c.run(EmptyTuple).use { out =>
           val t = out.asInstanceOf[HostTensor[Any]]

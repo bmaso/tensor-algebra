@@ -19,27 +19,33 @@ private[tensoralg] object ScalarPrinter:
   private val PrefixLevel = 8 // -x, !x
   private val AtomLevel   = 9 // names, literals, method calls
 
-  def render(formula: Scalar[?]): String =
+  /** The usual name of the `k`-th parameter: `a`, `b`, `c`, … */
+  def letter(k: Int): String = ('a' + k).toChar.toString
+
+  /** @param paramName the name each parameter index is written as */
+  def render(formula: Scalar[?], paramName: Int => String = letter): String =
     val nodes = ScalarNodes.inOrder(formula)
     val uses  = new java.util.IdentityHashMap[Scalar[?], Integer]()
     nodes.foreach(_.kids.foreach(k => uses.put(k, Integer.valueOf(Option(uses.get(k)).fold(0)(_.intValue) + 1))))
     def shared(s: Scalar[?]): Boolean =
       (s ne formula) && Option(uses.get(s)).exists(_.intValue > 1) && !s.isInstanceOf[ScalarParam[?]] &&
-        !s.isInstanceOf[ScalarLiteral[?]]
+        !s.isInstanceOf[ScalarLiteral[?]] && !s.isInstanceOf[ScalarPosition]
     val names = new java.util.IdentityHashMap[Scalar[?], String]()
     val lets  = scala.collection.mutable.ArrayBuffer.empty[String]
     nodes.foreach { s =>
       if shared(s) then
         val name = s"s${lets.size + 1}"
-        lets += s"let $name = ${expression(s, names)._1}"
+        lets += s"let $name = ${expression(s, names, paramName)._1}"
         names.put(s, name)
     }
-    (lets :+ expression(formula, names)._1).mkString("; ")
+    (lets :+ expression(formula, names, paramName)._1).mkString("; ")
 
   /** `s` written out, with its precedence level, using the names of shared nodes. */
-  private def expression(s: Scalar[?], names: java.util.IdentityHashMap[Scalar[?], String]): (String, Int) =
+  private def expression(
+      s: Scalar[?], names: java.util.IdentityHashMap[Scalar[?], String], paramName: Int => String
+  ): (String, Int) =
     def sub(t: Scalar[?]): (String, Int) =
-      Option(names.get(t)).fold(expression(t, names))(n => (n, AtomLevel))
+      Option(names.get(t)).fold(expression(t, names, paramName))(n => (n, AtomLevel))
     def atLeast(t: Scalar[?], level: Int): String =
       val (text, l) = sub(t)
       if l >= level then text else s"($text)"
@@ -49,7 +55,8 @@ private[tensoralg] object ScalarPrinter:
       (s"${atLeast(a, level)} $op ${atLeast(b, level + 1)}", level)
 
     s match
-      case p: ScalarParam[?]   => (('a' + p.index).toChar.toString, AtomLevel)
+      case p: ScalarParam[?]    => (paramName(p.index), AtomLevel)
+      case p: ScalarPosition    => (s"position(${p.dim.name})", AtomLevel)
       case l: ScalarLiteral[?] => literal(l.value)
       case u: ScalarUnary[?] =>
         u.op match

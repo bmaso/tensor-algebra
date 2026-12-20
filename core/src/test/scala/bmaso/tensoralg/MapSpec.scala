@@ -31,7 +31,7 @@ abstract class MapSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean 
     * may be zero. */
   def checkFormula(kinds: List[ElemKind], columns: List[List[Any]], op: String)(formula: List[Scalar[?]] => Scalar[?]): IO[Unit] =
     val operands = kinds.zip(columns).map((k, vs) => constOf(k, vs))
-    val m        = Mapped.build[Any](operands, ps => formula(ps).asInstanceOf[Scalar[Any]]).asInstanceOf[Mapped[Any]]
+    val m        = Mapped.build[Any](operands, ps => formula(ps.asInstanceOf[List[Scalar[?]]]).asInstanceOf[Scalar[Any]]).asInstanceOf[Mapped[Any]]
     val kind     = m.elemType.kind
     val ulps     = rules.bound(op, kinds.head)
     values(m).map { actual =>
@@ -264,7 +264,7 @@ abstract class MapSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean 
         """compiled step on cpu
           |  %0 = input "u" : f32{_X: 4}                          caller's tensor, 16 B
           |  %1 = translate %0 by {_X: 1} fill 0.0 : f32{_X: 4}   view of %0, no memory
-          |  %2 = map %0, %1 { a + b } : f32{_X: 4}               new tensor per run, 16 B
+          |  %2 = map %0, %1 { a + b } : f32{_X: 4}               new tensor per run, 16 B (one pass, reading 2 operands)
           |  out "out0" = %2                                      copied into the output tensor, 16 B
           |  memory per run: 0 B for constants, 16 B for intermediates, 16 B for outputs (run only)""".stripMargin
       )
