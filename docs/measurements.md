@@ -1,5 +1,10 @@
 # Measurements
 
+Two examples, each measured on every machine with the [harness](harness.md):
+
+- **Life**, phase 2's comparison, from here to [Running the harness](#running-the-harness);
+- **the wave example**, from 3a.7, in [The wave example](#the-wave-example).
+
 Game of Life on a random 10,000 × 10,000 grid (100 million cells, seed 1, density 0.3), in
 both versions, on both executors:
 
@@ -349,3 +354,73 @@ sbt stage
 # on the instance, after copying the bundle across:
 tensor-algebra-harness-<commit>/env/linux-cpu.sh --name c7i.4xlarge --out ~/results
 ```
+
+## The wave example
+
+The wave example's leapfrog step (see `WaveModel`), timed by the harness's wave entry with
+`WaveBench`, which keeps the state on the device and copies it to the host once, at the end:
+
+- **the double slit's whole step:** damping, walls, the absorbing border and the plane-wave
+  source, all from positions, in one `map` of a 3 × 3 block; 8192 × 8192 (67 million
+  cells), 50 steps of warm-up and 1,000 timed on PJRT, 5 and 50 on the CPU executor;
+- **the stencil, three ways:** the step without damping or sources, written as one `map`
+  with a 3 × 3 block, as ten operands (a window sum, four translations and coordinate
+  grids), and as windows multiplied by the weights and reduced before a `map`; 8192 × 8192
+  on PJRT, 4096 × 4096 on the CPU executor;
+- **the check:** every scenario at 1024 × 1024, 500 steps from rest, on both executors.
+
+**Cells a second** is the grid's cells divided by the time per step. **Nominal bandwidth**
+counts 12 bytes a cell a step, for reading the heights and the previous heights and writing
+the next ones: a rough guide to how close a run comes to the memory's speed, since what it
+really reads depends on how well the window's reads hit the caches.
+
+Every run ends with statistics of the final state: the energy, the sum of the heights and the
+largest height. Within each machine, the two executors' checks agree, and the stencils agree
+with each other; every machine's runs agree with the macOS runs below, within 1e-3 for the
+energy and the peak and 1e-2 for the sum (see [harness](harness.md#the-entries)).
+
+### macOS, Apple M3 Max
+
+Recorded 2026-12-21 with the harness, from commit `b7e7422`: 16 cores, 48 GiB, macOS 26.3.1,
+Oracle JDK 27.0.1, XLA's CPU plugin. All 1,343 tests of the suite passed.
+
+| Executor | Run | Size | Compile | Warm-up, per step | Steady, per step | Cells a second | Nominal bandwidth |
+|---|---|---|---|---|---|---|---|
+| PJRT (CPU plugin) | double-slit | 8192 × 8192 | 607.3 ms | 19.5 ms (50 steps) | 17.3 ms (1000 steps) | 3,870 M | 46.44 GB/s |
+| PJRT (CPU plugin) | stencil: one map with a block | 8192 × 8192 | 31.8 ms | 18.0 ms (50 steps) | 15.8 ms (1000 steps) | 4,238 M | 50.86 GB/s |
+| PJRT (CPU plugin) | stencil: ten operands | 8192 × 8192 | 68.1 ms | 22.3 ms (50 steps) | 21.0 ms (1000 steps) | 3,190 M | 38.28 GB/s |
+| PJRT (CPU plugin) | stencil: windows reduced, then a map | 8192 × 8192 | 49.9 ms | 71.2 ms (50 steps) | 69.5 ms (1000 steps) | 966 M | 11.59 GB/s |
+| CPU executor | double-slit | 8192 × 8192 | 21.5 ms | 1,284 ms (5 steps) | 1,398 ms (50 steps) | 48.0 M | 0.58 GB/s |
+| CPU executor | stencil: one map with a block | 4096 × 4096 | 20.1 ms | 116.0 ms (2 steps) | 73.5 ms (20 steps) | 228 M | 2.74 GB/s |
+| CPU executor | stencil: ten operands | 4096 × 4096 | 21.9 ms | 247.1 ms (2 steps) | 168.8 ms (20 steps) | 99.4 M | 1.19 GB/s |
+| CPU executor | stencil: windows reduced, then a map | 4096 × 4096 | 18.2 ms | 408.7 ms (2 steps) | 284.6 ms (20 steps) | 58.9 M | 0.71 GB/s |
+
+| Check, 1024 × 1024, 500 steps | Executor | Energy | Sum | Peak |
+|---|---|---|---|---|
+| raindrops | PJRT (CPU plugin) | 2.927431e+01 | +1.222061e+03 | 0.593800 |
+| two-sources | PJRT (CPU plugin) | 1.112324e+02 | +8.610011e+02 | 0.768843 |
+| double-slit | PJRT (CPU plugin) | 5.718720e+02 | -2.115336e+03 | 0.619741 |
+| raindrops | CPU executor | 2.927430e+01 | +1.222305e+03 | 0.593800 |
+| two-sources | CPU executor | 1.112324e+02 | +8.610221e+02 | 0.768843 |
+| double-slit | CPU executor | 5.718718e+02 | -2.115108e+03 | 0.619740 |
+
+**The block is the fastest way to write the stencil.** On PJRT, ten operands take 1.3 times
+as long and reduced windows 4.4 times; on the CPU executor, 2.3 and 3.9 times. Timed as
+programs that copy the grids to the device and back each step (`MapTiming stencil`), the
+three took 166, 172 and 222 ms on this Mac: the copies hid most of the difference.
+
+**The rest of the step is nearly free.** The double slit's whole step, with damping, walls,
+the absorbing border and a source computed from positions, takes 17.3 ms on PJRT against the
+bare stencil's 15.8: about 10% more for everything the scenario adds, since it's all in the
+same pass over memory.
+
+**PJRT is about 80 times faster than the CPU executor** on the whole step: 17.3 ms against
+1,398 ms. The CPU executor is the reference, not the fast path.
+
+**The executors agree:** in the check, their energies and peaks are within 2e-6 of each
+other, and their sums within 3e-4. The same runs on Linux x86-64, in the development
+container, give the same statistics to every printed digit.
+
+**Floating point.** The ulp suite's worst cases are as the guide gives them: at most 1 ulp in
+`F32` (for `pow`) and 2 in `F64` (for `tanh`). The subnormal suite finds that every operation
+handles subnormal values except `pow`, which flushes some, as the CPU plugin's rules say.

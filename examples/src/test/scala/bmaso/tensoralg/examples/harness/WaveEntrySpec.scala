@@ -70,10 +70,18 @@ class WaveEntrySpec extends FunSuite:
       )
     )
 
+  test("macOS's statistics are recorded for every full run"):
+    assertEquals(WaveEntry.Expected.keySet, WaveEntry.runs(quick = false).map(_.label).toSet)
+
   test("quick mode compares only the check with macOS's"):
-    val runs = List(Run("pjrt", "double-slit", 2048, 5, 100), check("pjrt", "raindrops"))
-    val outcomes = runs.map(r => Outcome(r, 0, Some(Map("energy" -> Some("1.0"), "total" -> Some("1.0"), "peak" -> Some("1.0")))))
+    def outcome(r: Run, st: Statistics) =
+      Outcome(r, 0, Some(Map("energy" -> Some(st.energy.toString), "total" -> Some(st.total.toString), "peak" -> Some(st.peak.toString))))
+    val macos    = WaveEntry.Expected("pjrt-check-raindrops")
+    val outcomes = List(outcome(Run("pjrt", "double-slit", 2048, 5, 100), Statistics(1, 1, 1)), outcome(check("pjrt", "raindrops"), macos))
     assertEquals(WaveEntry.problems(outcomes, quick = true), Nil)
+    assertEquals(WaveEntry.problems(outcomes, quick = false).map(_.takeWhile(_ != ':')), List("pjrt-double-slit", "pjrt-double-slit", "pjrt-double-slit"))
+    val off = List(outcome(check("pjrt", "raindrops"), macos.copy(energy = macos.energy * 1.01)))
+    assertEquals(WaveEntry.problems(off, quick = true).size, 1)
 
   test("the tables: the timed runs, then the check"):
     val timed = Outcome(

@@ -88,7 +88,8 @@ the largest height. The check:
 
 - the check's statistics agree between the executors, scenario by scenario;
 - on each executor, the other two stencils' statistics agree with the block's;
-- every run's statistics agree with the same run's on macOS, once those are recorded.
+- every run's statistics agree with the same run's on macOS, recorded in `WaveEntry` from
+  the runs in [Measurements](measurements.md#macos-apple-m3-max-1).
 
 They agree within 1e-3 of the larger for the energy and the peak, and 1e-2 for the sum,
 which is a small remainder of large waves up and down. The scheme is linear and stable, so

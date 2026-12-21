@@ -74,9 +74,24 @@ object WaveEntry extends Entry:
       else Some(String.format(Locale.ROOT, "%s %.9g against %.9g", what, x, y))
     }
 
-  /** The statistics of the full runs and the check on macOS (docs/measurements.md), by label:
-    * every machine must agree with them. */
-  val Expected: Map[String, Statistics] = Map.empty
+  /** The statistics of the full runs and the check on macOS, an Apple M3 Max, from commit
+    * `b7e7422` (docs/measurements.md), by label: every machine must agree with them. */
+  val Expected: Map[String, Statistics] = Map(
+    "pjrt-double-slit"          -> Statistics(174.23938986334164, -27100.872821226403, 0.39926961064338684),
+    "pjrt-stencil-block"        -> Statistics(0.7854738757206853, 102907.90459273555, 0.17063729465007782),
+    "pjrt-stencil-ten-operands" -> Statistics(0.7853903560785455, 102943.5551400154, 0.17065393924713135),
+    "pjrt-stencil-reduced"      -> Statistics(0.7853918147789644, 102943.73116172885, 0.17065377533435822),
+    "cpu-double-slit"           -> Statistics(16.585756546301766, 115733.8717976318, 0.1909710019826889),
+    "cpu-stencil-block"         -> Statistics(0.7853638957865052, 25735.926874862693, 0.9694335460662842),
+    "cpu-stencil-ten-operands"  -> Statistics(0.785367136499579, 25735.92679873296, 0.969433069229126),
+    "cpu-stencil-reduced"       -> Statistics(0.7853638957865052, 25735.926874862693, 0.9694335460662842),
+    "pjrt-check-raindrops"      -> Statistics(29.274314836055026, 1222.060564348772, 0.5938002467155457),
+    "pjrt-check-two-sources"    -> Statistics(111.2324230882731, 861.001072903023, 0.7688432335853577),
+    "pjrt-check-double-slit"    -> Statistics(571.8720004131211, -2115.336005949811, 0.6197406649589539),
+    "cpu-check-raindrops"       -> Statistics(29.274303624279252, 1222.3045177046668, 0.59380042552948),
+    "cpu-check-two-sources"     -> Statistics(111.23242735754808, 861.0220658423307, 0.7688432931900024),
+    "cpu-check-double-slit"     -> Statistics(571.8718070239768, -2115.107599887377, 0.6197397708892822)
+  )
 
   def problems(outcomes: List[Outcome], quick: Boolean): List[String] =
     statisticsProblems(outcomes.map(o => (o.run, statistics(o))), if quick then Expected.filter((l, _) => l.contains("-check-")) else Expected)
