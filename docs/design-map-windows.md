@@ -4,6 +4,14 @@
 implemented in mini-phase 3a's slices 3a.4 (windows, blocks and positions) and 3a.5
 (composites) ([roadmap](roadmap-phase-3a.md)).
 
+**Notes from 3a.5's implementation:** composites are one generic node, holding the
+composite's parameters, its operands and its decomposition, built (and so checked) with the
+composite. Executors list the composites they implement directly, and a program's
+`prepared` form expands the rest, placing each decomposition's nodes before the composite, which
+then stands for their value. The expand switch is `program.expandingComposites` (and
+`loop.expandingComposites`), so it works the same on every executor. `reduceWindow` took
+`offset` and `step`, and `crossCorrelate` `offset`.
+
 **Notes from 3a.4's implementation:**
 
 - The match type infers the lambda's parameter types as hoped, so no fallback was needed. A

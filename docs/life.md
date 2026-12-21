@@ -184,6 +184,11 @@ neighbours; cells beyond the edge read 0, dead, as before:
 val s = grid.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)
 ```
 
+`reduceWindow` is a *composite*: it means a window of translations of the grid, summed,
+exactly as phase 1 wrote by hand, but each executor implements it directly, the CPU executor by
+folding views of the grid and PJRT by code XLA fuses into one loop (see
+[composites](operations.md#composites)).
+
 In the glider grid:
 
 - the live cell at `(2, 2)` has 2 live neighbours, so its sum is 3;

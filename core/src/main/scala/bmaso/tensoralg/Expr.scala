@@ -203,47 +203,61 @@ sealed abstract class Expr[E]:
       }
       new Reduce[E](this, dims.toList, op)
 
-  /** Each element combined with its neighbours in a window around it: `grid.reduceWindow(Shape(_X
-    * := 3, _Y := 3))(Sum)` gives each cell the sum of the 3×3 block centred on it.
+  /** Each element combined with its neighbours in a window: `grid.reduceWindow(Shape(_X := 3,
+    * _Y := 3))(Sum)` gives each cell the sum of the 3×3 block centred on it.
     *
-    * The result's element at `i` combines, with `op`, this tensor's elements at `i + j − anchor`
-    * for every index `j` of `window`, in `window`'s layout order; positions outside this tensor
-    * read `fill`. The result has this tensor's shape.
+    * The result's element at `i` combines, with `op`, this tensor's elements at
+    * `i·step + offset + j` for every index `j` of the window, in the window's layout order;
+    * positions outside this tensor read `fill`. With the default step, 1, the result has this
+    * tensor's shape; a step greater than 1 gives one result per window, `⌈n / step⌉` along
+    * each stepped dimension, so a 2 × 2 block sum is one operation.
     *
-    * @param window the window's size along each dimension: any dimensions, in this tensor's
+    * A [[Composite]]: its meaning is its decomposition, `windows(size, into, step, offset,
+    * fill)` along scratch dimensions, then `reduce` over them. The CPU executor and the PJRT
+    * executor implement it directly.
+    *
+    * @param size   the window's size along each dimension: any dimensions, in this tensor's
     *   support or not
-    * @param anchor the window position that lines up with each element; by default the
-    *   window's centre, which needs an odd size along every dimension
+    * @param step   how far apart successive windows start; 1 along every dimension by default
+    * @param offset where each window starts relative to its position; by default centred,
+    *   `-(size - 1) / 2`, which needs an odd size along every dimension
     * @param fill   what positions outside this tensor read; by default the identity of `op` (0
     *   for `Sum`, 1 for `Product`, the lowest value for `Max`, the highest for `Min`), so that
     *   they count for nothing
     * @param op     how elements are combined, with `reduce`'s semantics
     * @throws IllegalArgumentException if the window has an even size along a dimension and no
-    *   anchor is given, the anchor lies outside the window, `fill` isn't a valid element value,
-    *   or `op` is `Sum` or `Product` for `Bool`
+    *   offset is given, `fill` isn't a valid element value, `op` is `Sum` or `Product` for
+    *   `Bool`, or a step is greater than 1 and this tensor has a size variable
     */
   final def reduceWindow(using et: ElemType[E])(
-      window: Shape,
-      anchor: Option[Index] = None,
+      size: Shape,
+      step: Shape = Shape.ones,
+      offset: Option[Offset] = None,
       fill: Option[et.Host] = None
   )(op: Reduction): Expr[E] =
     checkArg(
       elemType.kind != ElemKind.Bool || op == Reduction.Max || op == Reduction.Min,
       s"`reduceWindow` with ${op.toString} isn't defined for bool: use Max for any, Min for all, or cast to an integer type to count"
     )
-    val at = anchor.getOrElse {
-      window.support.find(d => window(d) % 2 == 0).foreach { d =>
-        checkArg(false, s"reduceWindow needs an anchor for a window of even size ${window(d)} along ${d.name}")
+    val dims = (size.support.toList ++ step.support.toList ++ offset.toList.flatMap(_.support.toList)).distinct.sortBy(_.ordinal)
+    if dims.isEmpty then this
+    else
+      val at = offset.getOrElse {
+        dims.find(d => size(d) % 2 == 0).foreach { d =>
+          checkArg(false, s"reduceWindow needs an offset for a window of even size ${size(d)} along ${d.name}")
+        }
+        Offset(dims.map(d => d := -(size(d) - 1) / 2)*)
       }
-      Index(window.support.toList.map(d => d := window(d) / 2)*)
-    }
-    checkArg(
-      at.support.forall(d => at(d) < window(d)),
-      s"reduceWindow's anchor ${at.render} lies outside the window ${window.toExpr.render}"
-    )
-    val f = fill.map(et.check).getOrElse(Reduction.identity(op, elemType.kind))
-    if window.elementCount == 1 then this
-    else new ReduceWindow[E](this, window, at, op, f)
+      val f      = fill.map(et.check).getOrElse(Reduction.identity(op, elemType.kind)).asInstanceOf[et.Host]
+      val params = ReduceWindowParams(size, step, at, dims, f, op)
+      // the window's elements along the lowest dimensions this tensor and the window don't use
+      val taken   = shape.entries.map(_._1).toSet ++ dims
+      val scratch = Iterator.iterate(0L)(_ + 1).map(Dim(_)).filterNot(taken).take(dims.size).toList
+      val into    = dims.zip(scratch).toMap
+      val decomposition =
+        try this.windows(size, into, step, Some(at), f).reduce(scratch*)(op)
+        catch case e: IllegalArgumentException => throw new IllegalArgumentException(e.getMessage.replace("windows", "reduceWindow"))
+      new Composite[E](params, List(this), decomposition)
 
   /** This tensor's elements converted to element type `T`: `counts.cast[I32]`.
     *
@@ -703,37 +717,69 @@ private[tensoralg] object Join:
 
 end Join
 
-/** Each element combined with its neighbours in a window; see [[Expr.reduceWindow]].
+/** The parameters of a [[Composite]], one kind per composite, which executors read to
+  * implement it directly. */
+private[tensoralg] sealed trait CompositeParams:
+  /** The composite's name, such as `reduceWindow`. */
+  def name: String
+
+  /** The parameters as `show` prints them. */
+  def describe: String
+
+/** [[Expr.reduceWindow]]'s parameters.
   *
-  * @param input  the tensor reduced
-  * @param window the window's size along each dimension
-  * @param anchor the window position lined up with each element
-  * @param op     how elements are combined
+  * @param dims the windowed dimensions: those of the size, step or offset
+  * @param fill a valid host value of the element type
   */
-final class ReduceWindow[E] private[tensoralg] (
-    val input: Expr[E],
-    val window: Shape,
-    val anchor: Index,
-    val op: Reduction,
-    private val fillValue: Any // a valid host value of the element type
+private[tensoralg] final case class ReduceWindowParams(
+    size: Shape,
+    step: Shape,
+    offset: Offset,
+    dims: List[Dim],
+    fill: Any,
+    op: Reduction
+) extends CompositeParams:
+  val name = "reduceWindow"
+
+  def describe: String =
+    val stepped = if step.support.isEmpty then "" else s" step ${step.toExpr.render}"
+    s"size ${size.toExpr.render}$stepped offset ${offset.render} fill $fill with ${op.name}"
+
+  /** For each window element `j`, in the window's layout order, the offset translating the
+    * input so that its element at `i + offset + j` lands at `i`: `-(offset + j)`. The step
+    * then takes every `step`-th result. */
+  def shifts: List[Offset] =
+    val window = Shape(dims.map(d => d := size(d))*)
+    window.indices.toList.map(j => Offset(dims.map(d => d := -(offset(d) + j(d)))*))
+
+  /** Whether any step is greater than 1. */
+  def stepped: Boolean = step.support.nonEmpty
+
+/** A named composition of core operations: see the design principles. Its meaning is its
+  * `decomposition`, an expression of core operations over its `operands`; an executor either
+  * implements it directly, reading its `params`, or compiles the decomposition instead. Its
+  * children are its operands only, so a program's nodes include the decomposition only where
+  * an executor expands it.
+  *
+  * Built by the composite's own function, such as [[Expr.reduceWindow]], which builds and so
+  * checks the decomposition: the composite's shape and errors are its decomposition's.
+  */
+final class Composite[E] private[tensoralg] (
+    private[tensoralg] val params: CompositeParams,
+    val operands: List[Expr[?]],
+    val decomposition: Expr[E]
 ) extends Expr[E]:
 
-  def elemType: ElemType[E]   = input.elemType
-  def shape: ShapeExpr        = input.shape
-  def children: List[Expr[?]] = List(input)
+  /** The composite's name, such as `reduceWindow`. */
+  def name: String = params.name
 
-  /** What positions outside the input read, untyped, for printing and executors. */
-  private[tensoralg] def fillAny: Any = fillValue
+  def elemType: ElemType[E]   = decomposition.elemType
+  def shape: ShapeExpr        = decomposition.shape
+  def children: List[Expr[?]] = operands
 
-  /** For each window position `j`, in the window's layout order, the offset translating the
-    * input so that its element at `i + j − anchor` lands at `i`: `anchor − j`. */
-  private[tensoralg] def offsets: List[Offset] =
-    val dims = window.support.toList
-    window.indices.toList.map(j => Offset(dims.map(d => d := anchor(d) - j(d))*))
+  override def toString: String = s"Composite($name ${elemType.name}${shape.render})"
 
-  override def toString: String = s"ReduceWindow(${elemType.name}${shape.render} ${window.toExpr.render} ${op.name})"
-
-end ReduceWindow
+end Composite
 
 /** Two tensors compared element by element; see [[Expr.compare]].
   *

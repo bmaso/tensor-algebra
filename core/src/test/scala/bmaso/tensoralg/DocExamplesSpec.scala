@@ -274,13 +274,9 @@ class DocExamplesSpec extends CatsEffectSuite:
       message(grid.crossCorrelate(Input[I32]("k", ShapeExpr(_X := Size("n"))))),
       "crossCorrelate needs a kernel of known size, but its shape is {_X: n}"
     )
-    assertEquals(message(grid.crossCorrelate(i32(v(2))(1, 1))), "crossCorrelate needs an anchor for a kernel of even size 2 along _X")
-    assertEquals(
-      message(grid.crossCorrelate(i32(v(2))(1, 1), anchor = Some(Index(_X := 2)))),
-      "crossCorrelate's anchor {_X: 2} lies outside the kernel {_X: 2}"
-    )
+    assertEquals(message(grid.crossCorrelate(i32(v(2))(1, 1))), "crossCorrelate needs an offset for a kernel of even size 2 along _X")
     check(v4.crossCorrelate(k), List(210, 321, 432, 43)) *>
-      check(v4.crossCorrelate(k, anchor = Some(Index.origin)), List(321, 432, 43, 4)) *>
+      check(v4.crossCorrelate(k, offset = Some(Offset.zero)), List(321, 432, 43, 4)) *>
       check(i32(m(3, 3))((0 until 9)*).crossCorrelate(i32(m(3, 3))(0, 1, 2, 2, 1, 0, 0, 0, 1)), List(4, 6, 4, 12, 23, 15, 17, 33, 27))
 
   test("operations.md › Element-wise arithmetic from join and reduce"):
@@ -331,7 +327,8 @@ class DocExamplesSpec extends CatsEffectSuite:
     check(v.reduceWindow(Shape(_X := 3))(Sum), List(3, 6, 9, 7)) *>
       check(v.reduceWindow(Shape(_X := 3))(Max), List(2, 3, 4, 4)) *>
       check(v.reduceWindow(Shape(_X := 3), fill = Some(100))(Sum), List(103, 6, 9, 107)) *>
-      check(v.reduceWindow(Shape(_X := 2), anchor = Some(Index.origin))(Sum), List(3, 5, 7, 4))
+      check(v.reduceWindow(Shape(_X := 2), offset = Some(Offset.zero))(Sum), List(3, 5, 7, 4)) *>
+      check(v.reduceWindow(Shape(_X := 2), step = Shape(_X := 2), offset = Some(Offset.zero))(Sum), List(3, 7))
 
   test("operations.md › map"):
     val u    = f32(Shape(_X := 4))(1f, 2f, 3f, 4f)

@@ -32,8 +32,36 @@ final class Program[I, O] private (
     val outputs: List[(String, Expr[?])],
     val nodes: IArray[Expr[?]],
     private[tensoralg] val inputPorts: InputPorts[I],
-    private[tensoralg] val outputPorts: OutputPorts[O]
+    private[tensoralg] val outputPorts: OutputPorts[O],
+    private[tensoralg] val expandAll: Boolean = false,
+    private[tensoralg] val expanded: Set[Composite[?]] = Set.empty
 ):
+
+  /** This program, to be compiled with every composite expanded into its decomposition, even
+    * those an executor implements directly: the same results, by the core operations alone.
+    * For testing a direct implementation against its decomposition, and for measuring
+    * whether it's faster on a platform. */
+  def expandingComposites: Program[I, O] =
+    new Program[I, O](name, inputs, outputs, nodes, inputPorts, outputPorts, expandAll = true)
+
+  /** This program as an executor compiles it: each composite it doesn't implement directly
+    * (all of them, after [[expandingComposites]]) expanded, its decomposition's nodes placed
+    * before it, so that it stands for its decomposition's value. */
+  private[tensoralg] def prepared(direct: Composite[?] => Boolean): Program[I, O] =
+    val expand = (c: Composite[?]) => expandAll || !direct(c)
+    val seen   = mutable.LinkedHashSet.empty[Expr[?]]
+    inputs.foreach(seen += _)
+    def visit(e: Expr[?]): Unit =
+      if !seen.contains(e) then
+        e.children.foreach(visit)
+        e match
+          case c: Composite[?] if expand(c) => visit(c.decomposition)
+          case _                            => ()
+        seen += e
+    outputs.foreach((_, e) => visit(e))
+    val all = IArray.from(seen)
+    new Program[I, O](name, inputs, outputs, all, inputPorts, outputPorts, expandAll,
+      all.iterator.collect { case c: Composite[?] if expand(c) => c }.toSet)
 
   /** The size variables used anywhere in the program. */
   lazy val sizes: Set[Size] = nodes.iterator.flatMap(_.shape.sizes).toSet
@@ -156,8 +184,7 @@ object Program:
       case c: Cast[?] => s"cast ${ref(c.input)} to ${c.elemType.name}"
       case g: Gather[?] =>
         s"gather ${ref(g.indices)} from ${ref(g.table)}, out of bounds ${g.outOfBounds.render}"
-      case w: ReduceWindow[?] =>
-        s"reduceWindow ${ref(w.input)} window ${w.window.toExpr.render} anchor ${w.anchor.render} fill ${w.fillAny} with ${w.op.name}"
+      case c: Composite[?] => s"${c.name} ${c.operands.map(ref).mkString(", ")} ${c.params.describe}"
       case c: Compare[?] => s"compare ${ref(c.a)} ${c.op.name} ${ref(c.b)}"
       case s: Select[?]  => s"select ${ref(s.p)}, ${ref(s.onTrue)}, ${ref(s.onFalse)}"
       case m: Mapped[?] =>

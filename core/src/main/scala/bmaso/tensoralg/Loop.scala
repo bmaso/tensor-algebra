@@ -47,6 +47,15 @@ final class Loop[S] private (
       throw new IllegalArgumentException(s"until needs a scalar condition, but it has shape ${shape.render}")
     new Loop[S](name, state, stateValue, body, Some(program), statePorts)
 
+  /** This loop, to be compiled with every composite expanded into its decomposition: see
+    * [[Program.expandingComposites]]. */
+  def expandingComposites: Loop[S] =
+    new Loop[S](name, state, stateValue, body.expandingComposites, condition.map(_.expandingComposites), statePorts)
+
+  /** This loop as an executor compiles it: see [[Program.prepared]]. */
+  private[tensoralg] def prepared(direct: Composite[?] => Boolean): Loop[S] =
+    new Loop[S](name, state, stateValue, body.prepared(direct), condition.map(_.prepared(direct)), statePorts)
+
   /** A readable listing of the loop: its body's program, then its condition's, if it has one. */
   def show: String =
     def indent(text: String) = text.linesIterator.map("  " + _).mkString("\n")

@@ -8,19 +8,21 @@ Shapes are checked when a node is built, so a mistake is reported where it is wr
 `IllegalArgumentException`. Checks that depend on the value of a size variable happen when the
 program is compiled, and raise a `CompileException` with the same kind of message.
 
-There are two kinds of operation:
+Operations are of three kinds, as the [design principles](design-principles.md) describe:
 
-- **Primitives** are the nodes of a program: `translate`, `slice`, `broadcast`, `reshape`,
-  `pivot`, `join`, `reduce`, `reduceWindow`, `cast`, `gather`, `compare`, `select` and `map`.
-  Each is described below in the same way: what it computes, its shape rules, its errors, how the CPU
-  executor stores it, what the PJRT executor translates it into, and an example with its
-  result.
-- **Helpers**, `windows`, `matmul` and `crossCorrelate`, are library functions built from the
-  primitives. They add no kind of node: a program's `show` and an executor's `explain` print
-  their expansion. (The [design principles](design-principles.md) call the primitives the
-  *core*; a later slice sorts the operations into core operations, composites and helpers.)
+- **Core operations** define what every program means, and every executor implements them:
+  `translate`, `slice`, `broadcast`, `reshape`, `pivot`, `join`, `reduce`, `cast`, `gather`,
+  `compare`, `select` and `map`. Each is described below in the same way: what it computes,
+  its shape rules, its errors, how the CPU executor stores it, what the PJRT executor translates
+  it into, and an example with its result.
+- **Composites** are named compositions of core operations, which an executor may implement
+  directly: `reduceWindow`. Each is described with its *decomposition*, which is its meaning,
+  and how each executor implements it.
+- **Helpers**, `windows`, `matmul` and `crossCorrelate`, are library functions built from core
+  operations. They add no kind of node: a program's `show` and an executor's `explain` print
+  their expansion.
 
-**On PJRT** says which StableHLO operations the PJRT executor writes for each primitive, and
+**On PJRT** says which StableHLO operations the PJRT executor writes for each core operation, and
 how it keeps this page's semantics where StableHLO's own operation doesn't promise them. A
 tensor becomes a StableHLO tensor with one axis per dimension of its support, the highest
 dimension first, so that `_X` varies fastest, as in layout order; dimensions of size 1 have
@@ -33,14 +35,14 @@ In the examples, a vector is written as a list of its elements, and a matrix as 
 along `_Y`, with `1, 2, 3` as its first row. Elements are stored in the same order, `_X`
 varying fastest.
 
-Contents: [`translate`](#translate) · [`slice`](#slice) · [`broadcast`](#broadcast) ·
+Contents: [Core operations](#core-operations): [`translate`](#translate) · [`slice`](#slice) · [`broadcast`](#broadcast) ·
 [`reshape`](#reshape) · [`pivot`](#pivot) · [`join`](#join) · [`reduce`](#reduce) ·
-[`reduceWindow`](#reducewindow) ·
 [`cast`](#cast) · [`gather`](#gather) · [`compare`](#compare) · [`select`](#select) ·
 [`map`](#map) ([blocks](#blocks), [positions](#positions), [the scalar-function language](#the-scalar-function-language)) ·
-[`windows`](#windows) · [`matmul`](#matmul) · [`crossCorrelate`](#crosscorrelate) · [Patterns](#patterns)
+[Composites](#composites): [`reduceWindow`](#reducewindow) ·
+[Helpers](#helpers): [`windows`](#windows) · [`matmul`](#matmul) · [`crossCorrelate`](#crosscorrelate) · [Patterns](#patterns)
 
-## Primitives
+## Core operations
 
 ### `translate`
 
@@ -327,76 +329,6 @@ The reductions are a closed set. Custom reductions need a combining function tha
 executor can translate, including the PJRT executor's; that comes with the scalar-function
 language, in a later phase.
 
-### `reduceWindow`
-
-```scala
-def reduceWindow(window: Shape, anchor: Option[Index] = None, fill: Option[Host] = None)(op: Reduction): Expr[E]
-```
-
-**Computes:** each element combined with its neighbours in a window around it: the result's
-element at `i` combines, with `op`, the input's elements at `i + j − anchor` for every index
-`j` of `window`, in `window`'s layout order. Positions outside the input read `fill`.
-
-- **The window** gives a size along each dimension: any dimensions, in the input's support or
-  not.
-- **The anchor** is the window position that lines up with each element. By default it is the
-  window's centre, which needs an odd size along every windowed dimension; an even-sized
-  window needs one given, as for [`crossCorrelate`](#crosscorrelate).
-- **The fill** is by default the identity of `op`, so that positions outside the input count
-  for nothing:
-
-  | `op` | default fill |
-  |---|---|
-  | `Sum` | 0 |
-  | `Product` | 1 |
-  | `Max` | the lowest value: −∞ for floating point, `false` for `Bool` |
-  | `Min` | the highest value: +∞ for floating point, `true` for `Bool` |
-
-The reductions behave as in [`reduce`](#reduce): integers wrap, floating-point `Max` and `Min`
-let NaN win and count −0.0 as smaller than 0.0, and `Bool` has `Max` and `Min` only.
-
-**Shape:** the input's shape, size variables included. A window of size 1 everywhere gives the
-input itself.
-
-**Errors**, when the node is built:
-
-- an even size with no anchor: `reduceWindow needs an anchor for a window of even size 2 along _X`;
-- an anchor outside the window: `reduceWindow's anchor {_X: 3} lies outside the window {_X: 3}`;
-- a fill that isn't valid for the element type: `256 is not a valid u8`;
-- `Sum` or `Product` on `Bool`.
-
-**On the CPU:** a new tensor. The window is the input's translation by each window offset,
-joined along a dimension the input doesn't use and reduced along it: the translations and the
-join are views of the input, costing no memory, and `explain` says how many.
-
-**On PJRT:** for a window of up to 32 elements, one `pad` of the input per window position,
-shifted by that position's offset and padded with `fill`, stacked with `concatenate` and
-combined with a `reduce` over the stack, as the `reduce` above: XLA fuses this into one loop,
-where it compiles `reduce_window` much more slowly for a CPU. A larger window is one
-`reduce_window`, padded with `fill` by a `pad` first when `fill` isn't the reduction's
-identity.
-
-**Example:**
-
-```scala
-// v = [1, 2, 3, 4]
-v.reduceWindow(Shape(_X := 3))(Sum)                       // [3, 6, 9, 7]
-v.reduceWindow(Shape(_X := 3))(Max)                       // [2, 3, 4, 4]
-v.reduceWindow(Shape(_X := 3), fill = Some(100))(Sum)     // [103, 6, 9, 107]
-v.reduceWindow(Shape(_X := 2), anchor = Some(Index.origin))(Sum)   // [3, 5, 7, 4]
-```
-
-Game of Life with a window: `s`, the 3×3 sum, counts each cell together with its neighbours,
-and the rule is `(s === 3).select(1, (s === 4).select(grid, 0))`:
-
-| Cell | Neighbours | `s` | Next |
-|---|---|---|---|
-| alive | 2 | 3 | alive: survives |
-| dead | 3 | 3 | alive: a birth |
-| alive | 3 | 4 | alive: survives (the cell as it is) |
-| dead | 4 | 4 | dead (the cell as it is) |
-| either | any other | anything else | dead |
-
 ### `cast`
 
 ```scala
@@ -630,7 +562,7 @@ selects:
 - signed `abs` is a `select` of the value and its negation; `U8`'s is the value, and its
   negation `0 - x`;
 - floating-point `min` and `max` are written as `reduce`'s `Max` and `Min` are;
-- casts are written as the `cast` primitive's;
+- casts are written as the `cast` operation's;
 - `pow` is `power`, with ±1 to an infinite or NaN power selected to NaN, as `StrictMath.pow`
   gives it.
 
@@ -774,10 +706,108 @@ results on every machine and JVM. The PJRT executor's are XLA's, which may diffe
 the last bits: the guide's [Differences between platforms](guide.md#differences-between-platforms)
 gives the bounds measured on each platform.
 
+## Composites
+
+A composite is a named composition of core operations ([design principles](design-principles.md#1-a-small-core-and-named-composites)).
+Its meaning is its *decomposition*, shown with each composite below, so its shape rules,
+edges and errors are its decomposition's. A program keeps a composite as one node, by its name,
+and each executor either implements it directly, where it has something faster, or compiles the
+decomposition instead: no executor has to recognize a pattern of core operations. Each direct
+implementation is tested against the decomposition, so a composite is never slower than writing
+its decomposition yourself.
+
+`show` prints a composite by name, with its parameters. `explain` says whether the executor
+implements it directly, or expanded it; then the decomposition's nodes are listed before it.
+`program.expandingComposites` (and `loop.expandingComposites`) gives the same program, compiled
+with every composite expanded even where the executor implements it directly: the same results,
+by the core operations alone. It's for testing, and for measuring whether a direct
+implementation is faster on a platform.
+
+### `reduceWindow`
+
+```scala
+def reduceWindow(size: Shape, step: Shape = Shape.ones, offset: Option[Offset] = None,
+                 fill: Option[Host] = None)(op: Reduction): Expr[E]
+```
+
+**Computes:** each element combined with its neighbours in a window: the result's element at
+`i` combines, with `op`, the input's elements at `i·step + offset + j` for every index `j` of
+the window, in the window's layout order. Positions outside the input read `fill`.
+
+- **The size** gives the window's size along each dimension: any dimensions, in the input's
+  support or not.
+- **The step** is how far apart successive windows start: 1 by default, a window at every
+  element. A step greater than 1 gives one result per window, so a 2 × 2 block sum, with step
+  2 and offset 0, is one operation.
+- **The offset** is where each window starts relative to its position. By default the window
+  is centred, `−(size − 1)/2`, which needs an odd size along every windowed dimension; an
+  even-sized window needs one given, as for [`crossCorrelate`](#crosscorrelate). It may lie
+  outside the window.
+- **The fill** is by default the identity of `op`, so that positions outside the input count
+  for nothing:
+
+  | `op` | default fill |
+  |---|---|
+  | `Sum` | 0 |
+  | `Product` | 1 |
+  | `Max` | the lowest value: −∞ for floating point, `false` for `Bool` |
+  | `Min` | the highest value: +∞ for floating point, `true` for `Bool` |
+
+The reductions behave as in [`reduce`](#reduce): integers wrap, floating-point `Max` and `Min`
+let NaN win and count −0.0 as smaller than 0.0, and `Bool` has `Max` and `Min` only.
+
+**Decomposition:** [`windows`](#windows) with the same size, step, offset and fill, along
+scratch dimensions, then [`reduce`](#reduce) over them with `op`.
+
+**Shape:** the input's shape, size variables included, with each stepped dimension's size
+`⌈n / step⌉`. A window of size 1 everywhere, with no step, gives the input itself.
+
+**Errors**, when the node is built:
+
+- an even size with no offset: `reduceWindow needs an offset for a window of even size 2 along _X`;
+- a fill that isn't valid for the element type: `256 is not a valid u8`;
+- `Sum` or `Product` on `Bool`;
+- a step with size variables: `reduceWindow with a step needs known sizes, but the tensor has size n along _X`.
+
+**Implemented directly on the CPU:** a new tensor. The window is the input's translation by
+each window element's shift, strided by the step, joined along a dimension the input doesn't
+use and reduced along it: the translations, strides and join are views of the input, costing no
+memory, and `explain` says how many.
+
+**Implemented directly on PJRT:** for a window of up to 32 elements, one `pad` of the input
+per window element, shifted by its offset and padded with `fill`, stacked with `concatenate`
+and combined with a `reduce` over the stack, then strided by the step with a `slice`: XLA fuses
+this into one loop, where it compiles `reduce_window` much more slowly for a CPU. A larger
+window is one `reduce_window`, with the step as its strides, padded with `fill` by a `pad` first
+when `fill` isn't the reduction's identity or the offset lies outside the window.
+
+**Example:**
+
+```scala
+// v = [1, 2, 3, 4]
+v.reduceWindow(Shape(_X := 3))(Sum)                                     // [3, 6, 9, 7]
+v.reduceWindow(Shape(_X := 3))(Max)                                     // [2, 3, 4, 4]
+v.reduceWindow(Shape(_X := 3), fill = Some(100))(Sum)                   // [103, 6, 9, 107]
+v.reduceWindow(Shape(_X := 2), offset = Some(Offset.zero))(Sum)         // [3, 5, 7, 4]
+v.reduceWindow(Shape(_X := 2), step = Shape(_X := 2), offset = Some(Offset.zero))(Sum)   // [3, 7]
+```
+
+Game of Life with a window: `s`, the 3×3 sum, counts each cell together with its neighbours,
+and the rule is `(s === 3).select(1, (s === 4).select(grid, 0))`:
+
+| Cell | Neighbours | `s` | Next |
+|---|---|---|---|
+| alive | 2 | 3 | alive: survives |
+| dead | 3 | 3 | alive: a birth |
+| alive | 3 | 4 | alive: survives (the cell as it is) |
+| dead | 4 | 4 | dead (the cell as it is) |
+| either | any other | anything else | dead |
+
 ## Helpers
 
-A helper builds several nodes, and the executors run those nodes as above: there is no
-`dot_general` or `convolution` in the PJRT executor's modules. Where its expansion needs
+A helper builds several nodes of core operations, and the executors run those nodes as above:
+there is no `dot_general` or `convolution` in the PJRT executor's modules. (`matmul` and
+`crossCorrelate` become composites when examples need those native operations.) Where its expansion needs
 extra dimensions, it uses *scratch dimensions*: the lowest dimensions that none of its operands use (`_Z` and
 `_W` for operands along `_X` and `_Y`).
 
@@ -868,12 +898,12 @@ a.matmul(b)   // [[10, 13], [28, 40]]
 ### `crossCorrelate`
 
 ```scala
-def crossCorrelate(kernel: Expr[E], anchor: Option[Index] = None, fill: Host = zero): Expr[E]
+def crossCorrelate(kernel: Expr[E], offset: Option[Offset] = None, fill: Host = zero): Expr[E]
 ```
 
 **Computes:** at every index `i` of the input `m`,
 
-    c(i) = Σ over kernel indices j:  m(i + j − anchor) · kernel(j)
+    c(i) = Σ over kernel indices j:  m(i + offset + j) · kernel(j)
 
 with `m` taken as `fill` outside its bounds. The kernel is not flipped (that would be
 convolution). Products and sums are in the element type, and the sum is a left fold over the
@@ -882,20 +912,19 @@ kernel's indices in layout order.
 **Shape:** the input's shape. The kernel's support decides which dimensions are correlated,
 so 1-D, 2-D and 3-D kernels work alike; along any other dimension each slice of the input is
 correlated separately. The kernel's shape must be concrete, but its values may be an
-`Input`'s; the input may have size variables. `anchor` is the kernel index lined up with
-each result index: by default the kernel's centre, which needs an odd size along every
-dimension.
+`Input`'s; the input may have size variables. `offset` is where the kernel starts relative to
+each result index: by default centred, `−(size − 1)/2`, which needs an odd size along every
+dimension. It may lie outside the kernel.
 
 **Errors**, when the node is built:
 
 - a kernel whose shape involves size variables:
   `crossCorrelate needs a kernel of known size, but its shape is {_X: n}`;
-- an even-sized kernel with no anchor:
-  `crossCorrelate needs an anchor for a kernel of even size 2 along _X`;
-- an anchor outside the kernel: `crossCorrelate's anchor {_X: 2} lies outside the kernel {_X: 2}`.
+- an even-sized kernel with no offset:
+  `crossCorrelate needs an offset for a kernel of even size 2 along _X`.
 
-**Expansion:** one translation of the input per kernel element (the anchor's term is the
-input itself), joined along a scratch dimension; the kernel reshaped along that dimension and
+**Expansion:** one translation of the input per kernel element (the term at offset 0, if any, is
+the input itself), joined along a scratch dimension; the kernel reshaped along that dimension and
 broadcast to the input's shape; the two joined along a second scratch dimension, multiplied by
 reducing it with `Product`, and summed. On the CPU the translations, joins, reshape and
 broadcast are views; the products and the result are new tensors.
@@ -910,7 +939,7 @@ window give the same result.
 ```scala
 // [1, 2, 3, 4] with kernel [1, 10, 100]
 v.crossCorrelate(k)                              // [210, 321, 432, 43]
-v.crossCorrelate(k, anchor = Some(Index.origin)) // [321, 432, 43, 4]
+v.crossCorrelate(k, offset = Some(Offset.zero))  // [321, 432, 43, 4]
 
 // [[0, 1, 2], [3, 4, 5], [6, 7, 8]] with kernel [[0, 1, 2], [2, 1, 0], [0, 0, 1]]
 m.crossCorrelate(k)   // [[4, 6, 4], [12, 23, 15], [17, 33, 27]]
@@ -934,7 +963,7 @@ false.
 ### Element-wise arithmetic from `join` and `reduce`
 
 Element-wise arithmetic is a [`map`](#map), but sums, products and extremes of tensors of one
-type can also be written with the primitives that existed before it: join the tensors along a
+type can also be written with the core operations that existed before it: join the tensors along a
 new dimension, then reduce that dimension. A `map` computes a whole formula in one pass; each
 `join` and `reduce` is a pass of its own.
 

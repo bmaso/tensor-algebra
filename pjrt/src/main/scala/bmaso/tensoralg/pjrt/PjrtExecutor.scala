@@ -92,7 +92,8 @@ private[pjrt] final class PjrtExecutor[F[_]](val client: Client, val device: Dev
 
   // --- compiling ----------------------------------------------------------------------------
 
-  def compileLoop[S](loop: Loop[S], sizing: Sizing): F[CompiledLoop[F, S]] =
+  def compileLoop[S](source: Loop[S], sizing: Sizing): F[CompiledLoop[F, S]] =
+    val loop = source.prepared(StableHlo.implementsDirectly)
     F.delay {
       checkAlive(new CompileException(_))
       val bodyShapes      = Checks.bindShapes(loop.body, sizing)
@@ -110,7 +111,8 @@ private[pjrt] final class PjrtExecutor[F[_]](val client: Client, val device: Dev
       }
     }
 
-  def compile[I, O](program: Program[I, O], sizing: Sizing): F[Compiled[F, I, O]] =
+  def compile[I, O](source: Program[I, O], sizing: Sizing): F[Compiled[F, I, O]] =
+    val program = source.prepared(StableHlo.implementsDirectly)
     F.delay {
       checkAlive(new CompileException(_))
       val shapes = Checks.bindShapes(program, sizing)

@@ -68,8 +68,8 @@ object Chains:
     /** Where the tensor compares by `op` with the plain value `threshold` (an `I64`, cast to
       * the element type), itself; elsewhere a translation of itself. */
     case CompareSelectS(op: Comparison, threshold: Long, offset: Offset)
-    /** A windowed reduction with an odd-sized window, anchored at its centre. */
-    case WindowS(window: Shape, op: Reduction)
+    /** A windowed reduction, with a step and an offset; `dims` are the windowed dimensions. */
+    case WindowS(window: Shape, step: Shape, offset: Offset, dims: List[Dim], op: Reduction)
     /** A `map` of the tensor and a translation of it, combined by `op`: a stencil's shape. */
     case MapS(op: BinaryOp, offset: Offset)
 
@@ -110,7 +110,7 @@ object Chains:
       val et = summon[ElemType[E]]
       val t  = ReferenceModel.cast(ElemKind.I64, et.kind, threshold).asInstanceOf[HostOf[E]]
       e.compare(op, t).select(e, e.translate(offset))
-    case Step.WindowS(window, op) => e.reduceWindow(window)(op)
+    case Step.WindowS(window, step, offset, _, op) => e.reduceWindow(window, step, Some(offset))(op)
     case Step.MapS(op, offset) =>
       Mapped.build[E](List(e, e.translate(offset)), ps => new ScalarBinary[E](op, ps(0).asInstanceOf[Scalar[E]], ps(1).asInstanceOf[Scalar[E]]))
 
@@ -150,7 +150,8 @@ object Chains:
     case Step.StackS(d, _)      => withSize(s, d, s(d) * 2)
     case Step.ReduceS(dims, _)  => Shape(s.support.toList.filterNot(dims.contains).map(d => d := s(d))*)
     case Step.CompareSelectS(_, _, _) => s
-    case Step.WindowS(_, _)           => s
+    case Step.WindowS(_, st, _, dims, _) =>
+      Shape((s.support.toList ++ dims).distinct.map(d => d := (s(d) + st(d) - 1) / st(d))*)
     case Step.MapS(_, _)              => s
 
   /** The element type's arithmetic for `op`, on host values. */
@@ -194,10 +195,15 @@ object Chains:
           f,
           ReferenceModel.translate(s, f, offset, zero)
         )
-      case Step.WindowS(window, op) =>
-        val centre = Index(window.support.toList.map(d => d := window(d) / 2)*)
-        val fill   = Reduction.identity(op, et.kind).asInstanceOf[et.Host]
-        ReferenceModel.reduceWindow(s, f, window, centre, fill, combiner[E](op))
+      case Step.WindowS(window, st, offset, dims, op) =>
+        // at i: the fold, in the window's layout order, of f(i·step + offset + j)
+        val fill = Reduction.identity(op, et.kind).asInstanceOf[et.Host]
+        val win  = Shape(dims.map(d => d := window(d))*)
+        i =>
+          win.indices.toList.map { j =>
+            val coords = (s.support.toList ++ dims).distinct.map(d => d -> (i(d) * st(d) + offset(d) + j(d)))
+            if coords.forall((d, c) => c >= 0 && c < s(d)) then f(Index(coords.map((d, c) => d := c)*)) else fill
+          }.reduceLeft(combiner[E](op))
       case Step.MapS(op, offset) =>
         val shifted = ReferenceModel.translate(s, f, offset, zero)
         i => ScalarReference.binary(op, et.kind, f(i), shifted(i)).asInstanceOf[et.Host]
@@ -258,9 +264,18 @@ object Chains:
     val window =
       for
         dims  <- Gen.choose(1, 2).flatMap(n => Gen.pick(n, (s.support.toList ++ smallDims).distinct))
-        sizes <- Gen.listOfN(dims.size, Gen.oneOf(1L, 3L))
-        op    <- Gen.oneOf(Reduction.values.toList)
-      yield Step.WindowS(Shape(dims.toList.zip(sizes).map((d, n) => d := n)*), op)
+        ds       = dims.toList.sortBy(_.ordinal)
+        sizes   <- Gen.listOfN(ds.size, Gen.choose(1L, 3L))
+        steps   <- Gen.listOfN(ds.size, Gen.frequency(3 -> Gen.const(1L), 1 -> Gen.const(2L)))
+        offsets <- Gen.listOfN(ds.size, Gen.choose(-3L, 1L))
+        op      <- Gen.oneOf(Reduction.values.toList)
+      yield Step.WindowS(
+        Shape(ds.zip(sizes).map((d, n) => d := n)*),
+        Shape(ds.zip(steps).map((d, n) => d := n)*),
+        Offset(ds.zip(offsets).map((d, o) => d := o)*),
+        ds,
+        op
+      )
     val mapped =
       for
         op      <- Gen.oneOf(BinaryOp.Add, BinaryOp.Mul, BinaryOp.Min, BinaryOp.Max)

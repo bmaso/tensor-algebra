@@ -37,13 +37,25 @@ abstract class WindowSuite(executor: Resource[IO, Executor[IO]], bothWays: Boole
       result[I32](v4)(Array(1, 2, 3, 4))(_.reduceWindow(Shape(_Y := 3), fill = Some(10))(Sum))
         .map(assertEquals(_, List(21, 22, 23, 24)))
 
-  // --- anchors and fills --------------------------------------------------------------------
+  // --- offsets, steps and fills --------------------------------------------------------------------
 
-  test("an even window with an anchor, and an off-centre anchor"):
+  test("an even window with an offset, an off-centre offset, and one outside the window"):
     val xs = Array(1, 2, 3, 4)
-    result[I32](v4)(xs)(_.reduceWindow(Shape(_X := 2), anchor = Some(Index.origin))(Sum)).map(assertEquals(_, List(3, 5, 7, 4))) *>
-      result[I32](v4)(xs)(_.reduceWindow(Shape(_X := 2), anchor = Some(Index(_X := 1)))(Sum)).map(assertEquals(_, List(1, 3, 5, 7))) *>
-      result[I32](v4)(xs)(_.reduceWindow(w3, anchor = Some(Index.origin))(Sum)).map(assertEquals(_, List(6, 9, 7, 4)))
+    result[I32](v4)(xs)(_.reduceWindow(Shape(_X := 2), offset = Some(Offset.zero))(Sum)).map(assertEquals(_, List(3, 5, 7, 4))) *>
+      result[I32](v4)(xs)(_.reduceWindow(Shape(_X := 2), offset = Some(Offset(_X := -1)))(Sum)).map(assertEquals(_, List(1, 3, 5, 7))) *>
+      result[I32](v4)(xs)(_.reduceWindow(w3, offset = Some(Offset.zero))(Sum)).map(assertEquals(_, List(6, 9, 7, 4))) *>
+      result[I32](v4)(xs)(_.reduceWindow(Shape(_X := 2), offset = Some(Offset(_X := 2)))(Sum)).map(assertEquals(_, List(7, 4, 0, 0)))
+
+  test("a step: one result per window"):
+    val xs = Array(1, 2, 3, 4)
+    result[I32](v4)(xs)(_.reduceWindow(Shape(_X := 2), step = Shape(_X := 2), offset = Some(Offset.zero))(Sum))
+      .map(assertEquals(_, List(3, 7))) *>
+      result[I32](v4)(xs)(_.reduceWindow(w3, step = Shape(_X := 3))(Max)).map(assertEquals(_, List(2, 4))) *>
+      result[I32](Shape(_X := 4, _Y := 2))((1 to 8).toArray)(
+        _.reduceWindow(Shape(_X := 2, _Y := 2), step = Shape(_X := 2, _Y := 2), offset = Some(Offset.zero))(Sum)
+      ).map(assertEquals(_, List(1 + 2 + 5 + 6, 3 + 4 + 7 + 8))) *>
+      // a step alone, with a window of size 1: every other element
+      result[I32](v4)(xs)(_.reduceWindow(Shape.scalar, step = Shape(_X := 2))(Sum)).map(assertEquals(_, List(1, 3)))
 
   test("a fill other than the identity"):
     val xs = Array(1, 2, 3, 4)
@@ -58,7 +70,7 @@ abstract class WindowSuite(executor: Resource[IO, Executor[IO]], bothWays: Boole
   test("floating point: NaN wins for Max and Min, and -0.0 is smaller than 0.0"):
     result[F64](Shape(_X := 3))(Array(1.0, Double.NaN, 2.0))(_.reduceWindow(Shape(_X := 3))(Max))
       .map(r => assertEquals(bits(r), bits(List(Double.NaN, Double.NaN, Double.NaN)))) *>
-      result[F32](Shape(_X := 2))(Array(0f, -0f))(_.reduceWindow(Shape(_X := 2), anchor = Some(Index.origin))(Min))
+      result[F32](Shape(_X := 2))(Array(0f, -0f))(_.reduceWindow(Shape(_X := 2), offset = Some(Offset.zero))(Min))
         .map(r => assertEquals(bits(r), bits(List(-0f, -0f))))
 
   test("f32 and f64 sums of small integers are exact"):
@@ -94,11 +106,13 @@ abstract class WindowSuite(executor: Resource[IO, Executor[IO]], bothWays: Boole
     val x = Input[I32]("x", v4)
     assertEquals(
       intercept[IllegalArgumentException](x.reduceWindow(Shape(_X := 2))(Sum)).getMessage,
-      "reduceWindow needs an anchor for a window of even size 2 along _X"
+      "reduceWindow needs an offset for a window of even size 2 along _X"
     )
     assertEquals(
-      intercept[IllegalArgumentException](x.reduceWindow(w3, anchor = Some(Index(_X := 3)))(Sum)).getMessage,
-      "reduceWindow's anchor {_X: 3} lies outside the window {_X: 3}"
+      intercept[IllegalArgumentException](
+        Input[I32]("x", ShapeExpr(_X := Size("n"))).reduceWindow(w3, step = Shape(_X := 2))(Sum)
+      ).getMessage,
+      "reduceWindow with a step needs known sizes, but the tensor has size n along _X"
     )
     assertEquals(
       intercept[IllegalArgumentException](Input[U8]("u", v4).reduceWindow(w3, fill = Some(256))(Sum)).getMessage,
@@ -118,7 +132,7 @@ class WindowSpec extends WindowSuite(CpuExecutor.resource[IO], bothWays = true):
     val p = Program("count")(Input[U8]("g", Shape(_X := 4, _Y := 4)))(_.reduceWindow(Shape(_X := 3, _Y := 3))(Sum))
     CpuExecutor.resource[IO].use(_.compile(p, Sizing.empty)).map { c =>
       val line = c.explain.linesIterator.find(_.contains(" = reduceWindow ")).getOrElse("")
-      assert(line.endsWith("new tensor per run, 16 B (a window of 9 views of %0)"), c.explain)
+      assert(line.endsWith("new tensor per run, 16 B (implemented directly: a window of 9 views of %0)"), c.explain)
     }
 
 end WindowSpec

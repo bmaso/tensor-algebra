@@ -78,3 +78,4 @@ class PjrtWindowSpec         extends WindowSuite(PjrtTesting.executor) with Need
 class PjrtLoopSpec           extends LoopSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtMapSpec            extends MapSuite(PjrtTesting.executor, rules = PjrtTesting.rules) with NeedsPlugin
 class PjrtBlocksSpec         extends BlocksSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtCompositesSpec      extends CompositesSuite(PjrtTesting.executor) with NeedsPlugin

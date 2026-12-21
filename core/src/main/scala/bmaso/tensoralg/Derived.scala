@@ -13,7 +13,7 @@ extension [E](m: Expr[E])
   /** The cross-correlation of this tensor with `kernel`: at every index `i`,
     *
     * {{{
-    * c(i) = Σ over kernel indices j:  this(i + j - anchor) · kernel(j)
+    * c(i) = Σ over kernel indices j:  this(i + offset + j) · kernel(j)
     * }}}
     *
     * with this tensor taken as `fill` outside its bounds. The kernel is not flipped (that would
@@ -24,21 +24,21 @@ extension [E](m: Expr[E])
     * Elements are multiplied and summed in the element type, so integer results wrap around.
     *
     * Built from `translate` (one translation of this tensor per kernel element, except the
-    * anchor's, which is this tensor itself), `join` along a scratch dimension, the kernel
+    * one at offset 0, which is this tensor itself), `join` along a scratch dimension, the kernel
     * reshaped along that dimension and broadcast, a second `join`, and `reduce` with `Product`
     * and then `Sum`.
     *
     * @param kernel its shape must be concrete; its values may be an [[Input]]'s, supplied
     *   when the program runs
-    * @param anchor the kernel index lined up with each result index; by default the kernel's
-    *   centre, which needs an odd size along every dimension
+    * @param offset where the kernel starts relative to each result index; by default centred,
+    *   `-(size - 1) / 2`, which needs an odd size along every dimension
     * @param fill this tensor's value outside its bounds; the element type's zero by default
     * @throws IllegalArgumentException if the kernel's shape involves size variables, an even
-    *   size leaves no centre and no anchor is given, or the anchor lies outside the kernel
+    *   size leaves no centre and no offset is given
     */
   def crossCorrelate(using et: ElemType[E])(
       kernel: Expr[E],
-      anchor: Option[Index] = None,
+      offset: Option[Offset] = None,
       fill: et.Host = et.zero
   ): Expr[E] =
     checkArg(
@@ -46,22 +46,18 @@ extension [E](m: Expr[E])
       s"crossCorrelate needs a kernel of known size, but its shape is ${kernel.shape.render}"
     )
     val ks = kernel.shape.bind(Map.empty).toOption.get
-    val at = anchor.getOrElse {
+    val at = offset.getOrElse {
       ks.support.find(d => ks(d) % 2 == 0).foreach { d =>
-        checkArg(false, s"crossCorrelate needs an anchor for a kernel of even size ${ks(d)} along ${d.name}")
+        checkArg(false, s"crossCorrelate needs an offset for a kernel of even size ${ks(d)} along ${d.name}")
       }
-      Index(ks.support.toList.map(d => d := ks(d) / 2)*)
+      Offset(ks.support.toList.map(d => d := -(ks(d) - 1) / 2)*)
     }
-    checkArg(
-      at.support.forall(d => at(d) < ks(d)),
-      s"crossCorrelate's anchor ${at.render} lies outside the kernel ${ks.toExpr.render}"
-    )
     val List(stackDim, pairDim) = Derived.scratchDims(2, m, kernel): @unchecked
 
     val dims  = ks.support.toList
     val terms = ks.indices.toList.map { j =>
-      val offset = Offset(dims.map(d => d := at(d) - j(d))*)
-      if offset == Offset.zero then m else m.translate(offset, fill)
+      val shift = Offset((dims ++ at.support.toList).distinct.map(d => d := -(at(d) + j(d)))*)
+      if shift == Offset.zero then m else m.translate(shift, fill)
     }
     val stack  = terms.head.join(stackDim, terms.tail*)
     val flat   = kernel.reshape(Shape(stackDim := terms.size.toLong))

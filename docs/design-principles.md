@@ -38,6 +38,12 @@ The OpenXLA ecosystem settled on the same design for StableHLO: a `stablehlo.com
 operation carries a name, attributes and a decomposition into StableHLO's own operations,
 which compilers use as a fallback when they have no better implementation.
 
+`reduceWindow` is the first composite. Its decomposition is `windows` along scratch
+dimensions, then `reduce` over them. The CPU executor implements it directly by folding views of
+its input's translations, and PJRT by shifted copies XLA fuses for small windows and a
+`reduce_window` for large ones; `program.expandingComposites` compiles the decomposition
+instead, which is how the direct implementations are tested.
+
 **What earns composite status.** A derived operation becomes a composite when at least one of
 these holds:
 

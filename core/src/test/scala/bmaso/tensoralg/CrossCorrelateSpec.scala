@@ -44,14 +44,14 @@ abstract class CrossCorrelateSuite(executor: Resource[IO, Executor[IO]], bothWay
     val k = Const.fromArray[I32](Shape(_X := 3))(Array(1, 10, 100))
     result[I32](v4)(Array(1, 2, 3, 4))(_.crossCorrelate(k)).map(assertEquals(_, List(210, 321, 432, 43)))
 
-  test("an off-centre anchor"):
+  test("an off-centre offset"):
     val k = Const.fromArray[I32](Shape(_X := 3))(Array(1, 10, 100))
-    result[I32](v4)(Array(1, 2, 3, 4))(_.crossCorrelate(k, anchor = Some(Index.origin)))
+    result[I32](v4)(Array(1, 2, 3, 4))(_.crossCorrelate(k, offset = Some(Offset.zero)))
       .map(assertEquals(_, List(321, 432, 43, 4)))
 
-  test("an even-sized kernel with an anchor"):
+  test("an even-sized kernel with an offset"):
     val k = Const.fromArray[I32](Shape(_X := 2))(Array(1, 10))
-    result[I32](v4)(Array(1, 2, 3, 4))(_.crossCorrelate(k, anchor = Some(Index.origin)))
+    result[I32](v4)(Array(1, 2, 3, 4))(_.crossCorrelate(k, offset = Some(Offset.zero)))
       .map(assertEquals(_, List(21, 32, 43, 4)))
 
   test("a fill value"):
@@ -77,14 +77,13 @@ abstract class CrossCorrelateSuite(executor: Resource[IO, Executor[IO]], bothWay
 
   private val grid = Input[I32]("grid", sq3)
 
-  test("an even-sized kernel needs an anchor"):
+  test("an even-sized kernel needs an offset"):
     val e = intercept[IllegalArgumentException](grid.crossCorrelate(Const.fromArray[I32](Shape(_X := 2))(Array(1, 1))))
-    assertEquals(e.getMessage, "crossCorrelate needs an anchor for a kernel of even size 2 along _X")
+    assertEquals(e.getMessage, "crossCorrelate needs an offset for a kernel of even size 2 along _X")
 
-  test("the anchor must lie inside the kernel"):
-    val k = Const.fromArray[I32](Shape(_X := 2))(Array(1, 1))
-    val e = intercept[IllegalArgumentException](grid.crossCorrelate(k, anchor = Some(Index(_X := 2))))
-    assertEquals(e.getMessage, "crossCorrelate's anchor {_X: 2} lies outside the kernel {_X: 2}")
+  test("an offset outside the kernel: the kernel two to the right"):
+    val k = Const.fromArray[I32](Shape(_X := 2))(Array(1, 10))
+    result[I32](v4)(Array(1, 2, 3, 4))(_.crossCorrelate(k, offset = Some(Offset(_X := 2)))).map(assertEquals(_, List(43, 4, 0, 0)))
 
   test("the kernel's size must be known"):
     val k = Input[I32]("k", ShapeExpr(_X := Size("n")))

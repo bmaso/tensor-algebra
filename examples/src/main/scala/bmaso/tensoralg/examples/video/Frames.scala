@@ -56,9 +56,9 @@ object Frames:
       s"downscale by $k needs sizes divisible by $k, but the field is ${if w % k != 0 then s"$w along _X" else s"$h along _Y"}")
     if k == 1 then field
     else
-      // each block's cells along _X and _Z, the blocks along _Y and _W: the same layout order
-      val blocks = field.reshape(Shape(_X := k, _Y := w / k, _Z := k, _W := h / k)).reduce(_X, _Z)(Sum)
-      map(blocks)(s => s * (1.0 / (k.toDouble * k))).reshape(Shape(_X := w / k, _Y := h / k))
+      // each k × k block's sum, one per block: a window starting at each k-th cell
+      val sums = field.reduceWindow(Shape(_X := k, _Y := k), step = Shape(_X := k, _Y := k), offset = Some(Offset.zero))(Sum)
+      map(sums)(s => s * (1.0 / (k.toDouble * k)))
 
   /** `field` scaled up by `k`: each cell becomes a block of `k × k` cells of its value.
     *

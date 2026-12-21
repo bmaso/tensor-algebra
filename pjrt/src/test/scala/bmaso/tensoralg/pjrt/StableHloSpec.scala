@@ -7,8 +7,10 @@ import bmaso.tensoralg.*
 /** The StableHLO the translator writes. These tests need no plugin. */
 class StableHloSpec extends FunSuite:
 
+  // as the executor prepares it: composites expanded or not
   private def moduleOf(program: Program[?, ?]): String =
-    StableHlo.module(program, Checks.bindShapes(program, Sizing.empty))
+    val prepared = program.prepared(StableHlo.implementsDirectly)
+    StableHlo.module(prepared, Checks.bindShapes(prepared, Sizing.empty))
 
   private def expect(program: Program[?, ?], body: String): Unit =
     assertEquals(moduleOf(program), body.stripMargin + "\n")
@@ -258,10 +260,23 @@ class StableHloSpec extends FunSuite:
     val m = moduleOf(Program("w")(Input[F64]("v", Shape(_X := 4)))(_.reduceWindow(Shape(_X := 3))(Max)))
     assert(!m.contains("reduce_window") && m.contains("comparison_direction NE") && !m.contains("stablehlo.maximum"), m)
 
-  test("a large reduceWindow: a reduce_window, padded by the anchor with the identity"):
+  test("a large reduceWindow: a reduce_window, padded by the offset with the identity"):
     val m = moduleOf(Program("w")(Input[U8]("g", Shape(_X := 40)))(_.reduceWindow(Shape(_X := 33))(Sum)))
     assert(m.contains("""%v1 = "stablehlo.reduce_window"(%arg0, %v1_init) ({"""), m)
-    assert(m.contains("window_dimensions = array<i64: 33>, padding = dense<[[16, 16]]> : tensor<1x2xi64>} : (tensor<40xui8>, tensor<ui8>) -> tensor<40xui8>"), m)
+    assert(m.contains("window_dimensions = array<i64: 33>, window_strides = array<i64: 1>, padding = dense<[[16, 16]]> : tensor<1x2xi64>} : (tensor<40xui8>, tensor<ui8>) -> tensor<40xui8>"), m)
+
+  test("a large reduceWindow with a step: the step as its strides"):
+    val m = moduleOf(Program("w")(Input[U8]("g", Shape(_X := 40)))(_.reduceWindow(Shape(_X := 33), step = Shape(_X := 4))(Sum)))
+    assert(m.contains("window_dimensions = array<i64: 33>, window_strides = array<i64: 4>, padding = dense<[[16, 16]]> : tensor<1x2xi64>} : (tensor<40xui8>, tensor<ui8>) -> tensor<10xui8>"), m)
+
+  test("a small reduceWindow with a step: the shifted copies reduced, then strided"):
+    val m = moduleOf(Program("w")(Input[I32]("v", Shape(_X := 8)))(_.reduceWindow(Shape(_X := 3), step = Shape(_X := 2))(Sum)))
+    assert(m.contains("strides = array<i64: 2>") && m.contains("-> tensor<4xi32>") && !m.contains("reduce_window"), m)
+
+  test("an expanded composite is its decomposition: no reduce_window, the windows' concatenation reduced"):
+    val p = Program("w")(Input[U8]("g", Shape(_X := 40)))(_.reduceWindow(Shape(_X := 33))(Sum)).expandingComposites
+    val m = moduleOf(p)
+    assert(!m.contains("reduce_window") && m.contains("stablehlo.concatenate"), m)
 
   test("a large reduceWindow with another fill: a pad of the fill, then an unpadded reduce_window"):
     val m = moduleOf(Program("w")(Input[I32]("v", Shape(_X := 40)))(_.reduceWindow(Shape(_X := 33), fill = Some(7))(Sum)))

@@ -1,14 +1,14 @@
 # Tensor Algebra
 
 A Scala 3 library for describing tensor computations as programs, then compiling and running
-them on different hardware. A program is an inspectable graph of a few primitive operations,
+them on different hardware. A program is an inspectable graph of a small core of operations,
 written once for any problem size; an executor binds the sizes, plans the work and runs it,
 inside cats-effect.
 
 **Status:** phase 2 is complete, and phase 3, a series of worked examples, is under way.
 There are two executors: a single-threaded CPU executor, the reference every other result is
 checked against, and a PJRT executor, which translates programs to StableHLO and runs them
-through XLA on CPUs, NVIDIA GPUs and Google TPUs. Thirteen primitive operations, among them
+through XLA on CPUs, NVIDIA GPUs and Google TPUs. Twelve core operations and a composite, among them
 `map` for element-wise formulas, loops that keep their state on the device, and Conway's Game of Life, written two ways, as a worked example.
 
 | Platform | PJRT plugin | Tested | Life, loop version, 10,000 × 10,000 |
@@ -99,9 +99,10 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
 - **Typed elements.** `U8`, `I32`, `I64`, `F32`, `F64` and `Bool`, with the arithmetic a GPU
   uses: integers wrap around, floating point is IEEE 754.
   [Element types](docs/guide.md#element-types)
-- **Programs are data.** Operations build nodes of a graph (`translate`, `slice`, `broadcast`,
-  `reshape`, `pivot`, `join`, `reduce`, `reduceWindow`, `cast`, `gather`, `compare`,
-  `select` and `map`, and the helpers `windows`, `matmul` and `crossCorrelate`), checked as they are
+- **Programs are data.** Operations build nodes of a graph (the core operations `translate`,
+  `slice`, `broadcast`, `reshape`, `pivot`, `join`, `reduce`, `cast`, `gather`, `compare`,
+  `select` and `map`; the composite `reduceWindow`, which executors implement directly; and the
+  helpers `windows`, `matmul` and `crossCorrelate`), checked as they are
   written. Building a program computes nothing.
 - **Formulas, once per element.** `map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)`
   writes element-wise arithmetic as a Scala lambda over symbolic scalars, which builds a

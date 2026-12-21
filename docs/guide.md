@@ -892,6 +892,8 @@ Each node is one of:
 | `fill only, no memory` | a view that reads nothing: a translate entirely past the edge |
 | `copy of %1 (not contiguous)` | a reshape of a view that isn't one run in layout order |
 | `materialized view, new tensor per run` | a view copied into its own tensor (not done by default) |
+| `new tensor per run (implemented directly: …)` | a [composite](#composites) the executor implements itself |
+| `expanded: the value of %13, no memory` | a composite expanded into its decomposition, whose last node is listed |
 
 Program outputs are always copied into their own tensors. The last line totals the memory a
 run allocates.
@@ -936,6 +938,39 @@ compiled neighbours for h = 3, w = 3, on cpu
 
 A view that isn't one contiguous run in layout order (a pivot, a join, a translate or a
 repeat) is copied when a later `reshape` needs its elements in that order.
+
+### Composites
+
+A composite such as [`reduceWindow`](operations.md#reducewindow) is one node of the program,
+which an executor implements directly where it has something faster than the core operations
+it's made of. `explain` says so:
+
+```
+compiled count on cpu
+  %0 = input "grid" : u8{_X: 4, _Y: 4}                                                                  caller's tensor, 16 B
+  %1 = reduceWindow %0 size {_X: 3, _Y: 3} offset {_X: -1, _Y: -1} fill 0 with sum : u8{_X: 4, _Y: 4}   new tensor per run, 16 B (implemented directly: a window of 9 views of %0)
+  out "out0" = %1                                                                                       copied into the output tensor, 16 B
+  memory per run: 0 B for constants, 16 B for intermediates, 16 B for outputs (run only)
+```
+
+`program.expandingComposites` compiles the same program with every composite expanded into its
+decomposition, here `windows` then `reduce`. The results are the same; `explain` lists the
+decomposition's nodes, and the composite becomes its value:
+
+```
+compiled count on cpu
+  %0 = input "grid" : u8{_X: 4, _Y: 4}                                                                   caller's tensor, 16 B
+  %1 = translate %0 by {_X: 1, _Y: 1} fill 0 : u8{_X: 4, _Y: 4}                                          view of %0, no memory
+  …
+  %12 = join %4, %7, %11 along _Z : u8{_X: 4, _Y: 4, _Z: 3, _W: 3}                                       view of %0, no memory
+  %13 = reduce %12 over _Z, _W with sum : u8{_X: 4, _Y: 4}                                               new tensor per run, 16 B
+  %14 = reduceWindow %0 size {_X: 3, _Y: 3} offset {_X: -1, _Y: -1} fill 0 with sum : u8{_X: 4, _Y: 4}   expanded: the value of %13, no memory
+  out "out0" = %14                                                                                       copied into the output tensor, 16 B
+  memory per run: 0 B for constants, 16 B for intermediates, 16 B for outputs (run only)
+```
+
+Expanding is a way to test a direct implementation, and to measure whether it's faster on your
+platform; the [design principles](design-principles.md) explain why composites work this way.
 
 ## Chunks and cancellation
 
