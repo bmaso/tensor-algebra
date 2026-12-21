@@ -60,6 +60,36 @@ object Colormap:
       1.0  -> Rgb(252, 250, 200)
     )
 
+  /** The header's navy: the color of calm water in [[dolphin]]. */
+  val Navy: Rgb = Rgb(14, 22, 43)
+
+  /** The header's muted teal, for walls and barriers drawn over [[dolphin]]. */
+  val Wall: Rgb = Rgb(25, 130, 151)
+
+  /** Dark diverging colors from the author's header image, for signed fields such as a wave's
+    * height: navy at the middle (entries 127 and 128 both exactly [[Navy]], so 0 in a symmetric
+    * range is the header's background), warm crests through plum, magenta, pink, orange and
+    * yellow above it, and cool troughs through indigo, blue and cyan below. Brightness rises
+    * from the middle out to both ends, so the bigger a wave, the brighter it glows. NaN is a
+    * bright green, which appears nowhere else in it. */
+  val dolphin: Colormap =
+    fromPoints(
+      "dolphin",
+      0.0         -> Rgb(150, 225, 240),
+      0.1         -> Rgb(28, 175, 212),
+      0.22        -> Rgb(27, 119, 208),
+      0.33        -> Rgb(67, 47, 178),
+      0.43        -> Rgb(30, 30, 80),
+      127.0 / 255 -> Navy,
+      128.0 / 255 -> Navy,
+      0.57        -> Rgb(70, 25, 85),
+      0.67        -> Rgb(171, 47, 197),
+      0.76        -> Rgb(217, 62, 141),
+      0.84        -> Rgb(222, 86, 56),
+      0.91        -> Rgb(243, 143, 47),
+      1.0         -> Rgb(250, 225, 90)
+    ).withNaN(Rgb(0, 255, 80))
+
   /** Black to white. */
   val grayscale: Colormap = fromPoints("grayscale", 0.0 -> Rgb(0, 0, 0), 1.0 -> Rgb(255, 255, 255))
 

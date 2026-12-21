@@ -28,13 +28,18 @@ a frame program is built, and compiled, for one video's size.
 ## Colormaps
 
 A `Colormap` is 256 colors for the values of a range, from its low end to its high end, and a
-color for NaN, magenta by default so that a NaN in a simulation shows. Four come ready:
+color for NaN, magenta by default so that a NaN in a simulation shows. Five come ready:
 
 - `Colormap.diverging`: deep blue through white to deep red, for signed fields such as a wave's
   height; with a range symmetric about 0, 0 is white;
 - `Colormap.sequential`: black through deep purple and orange to pale yellow, for magnitudes;
   its brightness rises steadily, so it reads correctly in gray too;
 - `Colormap.grayscale`: black to white;
+- `Colormap.dolphin`: dark diverging colors from the author's header image, for the wave
+  example: calm water (the middle of the range) exactly the header's navy, crests warming
+  through plum, magenta, pink and orange to yellow, troughs cooling through indigo and blue to
+  cyan, brighter the further from the middle; NaN is bright green, since magenta is a crest
+  color here;
 - `Colormap.twoColor(off, on)`: two colors, for cells that are 0 or 1, such as Life's.
 
 `Colormap.fromPoints(name, 0.0 -> Rgb(…), …, 1.0 -> Rgb(…))` makes another, interpolating in
@@ -46,6 +51,11 @@ clamping values outside the range to its ends; three `gather`s look the numbers 
 colormap's red, green and blue; and a `join` along `_X` makes the frame. The range is fixed,
 not taken from each frame's values: colors then mean the same thing in every frame, and a field
 that grows or fades is seen to.
+
+`Frames.colored(field, colormap, lo, hi, overlay = Some((mask, color)))` also draws a mask:
+every cell where the `Bool` field `mask` is true takes `color`, the wave example's walls in
+`Colormap.Wall`, the header's teal. The mask is one more operand of the same `map`, and its color
+one more entry in the tables.
 
 `Frames.discrete(cells, colors)` colors a `U8` field whose values are themselves indices into
 a few colors, as Life's are.

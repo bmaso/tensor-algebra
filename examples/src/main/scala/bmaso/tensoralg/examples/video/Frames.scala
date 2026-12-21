@@ -20,19 +20,25 @@ object Frames:
 
   /** `field` colored by `colormap`, as a frame: the range `lo` to `hi` is divided into the
     * colormap's 256 equal parts, a value below the range takes the first color and one above
-    * it the last, and NaN takes the colormap's NaN color.
+    * it the last, and NaN takes the colormap's NaN color. With an `overlay`, a mask of the
+    * field's shape and a color, every cell where the mask is true takes that color instead,
+    * as walls do in the wave example.
     *
     * @throws IllegalArgumentException if `lo` isn't less than `hi`, or `field` isn't a 2-D
     *   field with numeric sizes
     */
-  def colored(field: Expr[F32], colormap: Colormap, lo: Double, hi: Double): Expr[U8] =
+  def colored(field: Expr[F32], colormap: Colormap, lo: Double, hi: Double, overlay: Option[(Expr[Bool], Rgb)] = None): Expr[U8] =
     require(lo < hi, s"a colormap's range must run upwards, but it is $lo to $hi")
     val (w, h)  = sizes(field, "colored")
     val buckets = Colormap.Size.toDouble / (hi - lo)
-    val index = map(field) { v =>
+    def bucket(v: Scalar[F32]): Scalar[I32] =
       (v =!= v).select[I32](Colormap.Size, ((v - lo) * buckets).floor.max(0.0).min(Colormap.Size - 1.0).cast[I32])
-    }
-    channels(index, colormap.colors :+ colormap.nan, w, h)
+    overlay match
+      case None => channels(map(field)(bucket), colormap.colors :+ colormap.nan, w, h)
+      case Some((mask, color)) =>
+        // masked cells take the entry after NaN's
+        val index = map(field, mask)((v, m) => m.select[I32](Colormap.Size + 1, bucket(v)))
+        channels(index, colormap.colors :+ colormap.nan :+ color, w, h)
 
   /** `cells` colored by their values, as a frame: value `k` takes `colors(k)`, and a value past
     * the last color takes the last, as Life's 0s and 1s take [[Colormap.twoColor]]'s.

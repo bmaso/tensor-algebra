@@ -3,6 +3,7 @@ package bmaso.tensoralg.examples.video
 import bmaso.tensoralg.*
 import bmaso.tensoralg.pjrt.{NeedsPlugin, PjrtTesting}
 import cats.effect.{IO, Resource}
+import cats.syntax.all.*
 import munit.CatsEffectSuite
 
 /** Frame programs on an executor: coloring, scaling, and their errors. */
@@ -40,6 +41,22 @@ abstract class FramesSuite(executor: Resource[IO, Executor[IO]]) extends CatsEff
       val grays = List(0.0, 1.0, 2.0, 3.0, 4.0, 5.0).map(v => ((v + 0.4) * 256 / 6).toInt)
       assertEquals(b, grays.flatMap(g => List(g, g, g)))
     }
+
+  test("colored with an overlay: masked cells take its color, NaN stays green, the rest unchanged"):
+    val m    = Colormap.dolphin
+    val vs   = List(-1f, 0f, 1f, Float.NaN, 0.5f, -0.5f)
+    val mask = Const.fromArray[Bool](Shape(_X := 3, _Y := 2))(Array(false, true, false, false, true, false))
+    (bytes(Frames.colored(field(3, 2)(vs*), m, -1.0, 1.0, Some((mask, Colormap.Wall)))), bytes(Frames.colored(field(3, 2)(vs*), m, -1.0, 1.0)))
+      .flatMapN { (masked, plain) =>
+        IO {
+          val pixels = masked.grouped(3).toList
+          val before = plain.grouped(3).toList
+          assertEquals(pixels(1), rgb(Colormap.Wall))
+          assertEquals(pixels(4), rgb(Colormap.Wall))
+          assertEquals(pixels(3), rgb(m.nan))
+          List(0, 2, 3, 5).foreach(k => assertEquals(pixels(k), before(k)))
+        }
+      }
 
   test("discrete: cells as indices into a few colors, past the end the last"):
     val cells = Const.fromArray[U8](Shape(_X := 3, _Y := 2))(Array(0, 1, 1, 0, 2, 0))

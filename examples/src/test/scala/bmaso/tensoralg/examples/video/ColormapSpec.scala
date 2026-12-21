@@ -24,6 +24,18 @@ class ColormapSpec extends munit.FunSuite:
     assertEquals(Colormap.twoColor().toList, List(Rgb(18, 18, 28), Rgb(240, 225, 180)))
     assertEquals(Colormap.grayscale.withNaN(Rgb(1, 2, 3)).nan, Rgb(1, 2, 3))
 
+  test("dolphin: calm water exactly navy, brighter out to both ends, NaN green"):
+    val m = Colormap.dolphin
+    assertEquals(m.colors(127), Colormap.Navy)
+    assertEquals(m.colors(128), Colormap.Navy)
+    assertEquals(m.colors.head, Rgb(150, 225, 240))
+    assertEquals(m.colors.last, Rgb(250, 225, 90))
+    assertEquals(m.nan, Rgb(0, 255, 80))
+    val brightness = m.colors.map(c => 0.299 * c.r + 0.587 * c.g + 0.114 * c.b)
+    assert((128 until 255).forall(k => brightness(k) <= brightness(k + 1) + 0.5), "crests brighten towards the top")
+    assert((0 until 127).forall(k => brightness(k) + 0.5 >= brightness(k + 1)), "troughs brighten towards the bottom")
+    assert(!m.colors.contains(m.nan) && !m.colors.contains(Colormap.Wall), "NaN and walls stand out")
+
   test("bad control points and colors are rejected"):
     intercept[IllegalArgumentException](Colormap.fromPoints("x", 0.0 -> Rgb(0, 0, 0)))
     intercept[IllegalArgumentException](Colormap.fromPoints("x", 0.1 -> Rgb(0, 0, 0), 1.0 -> Rgb(0, 0, 0)))
