@@ -2,7 +2,7 @@
 # The harness on macOS on Apple silicon, with the PJRT CPU plugin (see docs/harness.md): finds
 # or installs a JDK, fetches and checks the plugin, then runs bin/harness.
 #
-#   env/macos.sh [--quick] [--name NAME] [--out DIR]
+#   env/macos.sh [--quick] [--entries life,wave] [--name NAME] [--out DIR]
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

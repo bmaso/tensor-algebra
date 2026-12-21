@@ -4,7 +4,8 @@ import munit.FunSuite
 
 import FlatJson.Obj
 
-/** The harness's JSON, its parsing of the machine's files, its hash checks and its table rows. */
+/** The harness's JSON, its parsing of the machine's files and its options, and Life's entry:
+  * its runs, hash checks and table rows. */
 class HarnessSpec extends FunSuite:
 
   test("FlatJson writes objects, arrays, strings with escapes, numbers, booleans and nulls"):
@@ -45,17 +46,17 @@ class HarnessSpec extends FunSuite:
 
   test("hash checks: matching pairs pass, a mismatched pair or an unexpected hash fails"):
     val good = List(("pjrt", "classic", Some("aa")), ("pjrt", "loop", Some("aa")), ("cpu", "classic", Some("bb")), ("cpu", "loop", Some("bb")))
-    assertEquals(Harness.hashProblems(good, Map.empty), Nil)
-    assertEquals(Harness.hashProblems(good, Map("pjrt" -> "aa", "cpu" -> "bb")), Nil)
-    assertEquals(Harness.hashProblems(good, Map("pjrt" -> "cc")), List("pjrt: the final grid is aa, but macOS's is cc"))
+    assertEquals(LifeEntry.hashProblems(good, Map.empty), Nil)
+    assertEquals(LifeEntry.hashProblems(good, Map("pjrt" -> "aa", "cpu" -> "bb")), Nil)
+    assertEquals(LifeEntry.hashProblems(good, Map("pjrt" -> "cc")), List("pjrt: the final grid is aa, but macOS's is cc"))
     val bad = good.updated(1, ("pjrt", "loop", Some("ab")))
-    assertEquals(Harness.hashProblems(bad, Map.empty), List("pjrt: the programs' final grids differ: classic aa, loop ab"))
-    assertEquals(Harness.hashProblems(good.updated(3, ("cpu", "loop", None)), Map.empty), List("cpu: a run has no final grid"))
+    assertEquals(LifeEntry.hashProblems(bad, Map.empty), List("pjrt: the programs' final grids differ: classic aa, loop ab"))
+    assertEquals(LifeEntry.hashProblems(good.updated(3, ("cpu", "loop", None)), Map.empty), List("cpu: a run has no final grid"))
 
-  test("the comparison's runs: both programs on each executor, PJRT first"):
-    assertEquals(Harness.runs(quick = false).map(_.label), List("pjrt-classic", "pjrt-loop", "cpu-classic", "cpu-loop"))
-    assertEquals(Harness.runs(quick = false).head, Harness.Run("pjrt", "classic", 10000, 10, 100))
-    assertEquals(Harness.runs(quick = true).last, Harness.Run("cpu", "loop", 1000, 1, 5))
+  test("Life's runs: both programs on each executor, PJRT first, as in phase 2"):
+    assertEquals(LifeEntry.runs(quick = false).map(_.label), List("pjrt-classic", "pjrt-loop", "cpu-classic", "cpu-loop"))
+    assertEquals(LifeEntry.runs(quick = false).head, Run("pjrt", "classic", 10000, 10, 100))
+    assertEquals(LifeEntry.runs(quick = true).last, Run("cpu", "loop", 1000, 1, 5))
 
   test("a table row in docs/measurements.md's format"):
     val fields = Map(
@@ -63,25 +64,25 @@ class HarnessSpec extends FunSuite:
       "steady_ms_per_generation" -> Some("13.6"), "hash" -> Some("b20e1765cadb8f4c")
     )
     assertEquals(
-      Harness.tableRow(Harness.Run("pjrt", "loop", 10000, 10, 100), fields),
+      LifeEntry.tableRow(Run("pjrt", "loop", 10000, 10, 100), fields),
       "| PJRT (CPU plugin) | loop | 47.0 ms | 16.4 ms (10 generations) | 13.6 ms (100 generations) | `b20e1765cadb8f4c` |"
     )
     assertEquals(
-      Harness.tableRow(Harness.Run("cpu", "classic", 10000, 2, 20), Map("steady_ms_per_generation" -> Some("1108.2"))),
+      LifeEntry.tableRow(Run("cpu", "classic", 10000, 2, 20), Map("steady_ms_per_generation" -> Some("1108.2"))),
       "| CPU executor | classic | – | – (2 generations) | 1,108 ms (20 generations) | – |"
     )
 
   test("a PJRT row names the plugin's platform, from the executor's description"):
-    assertEquals(Harness.executorName("pjrt", Some("PJRT executor (cuda)")), "PJRT (CUDA plugin)")
-    assertEquals(Harness.executorName("pjrt", Some("PJRT executor (cpu)")), "PJRT (CPU plugin)")
-    assertEquals(Harness.executorName("pjrt", None), "PJRT (CPU plugin)")
-    assertEquals(Harness.executorName("cpu", Some("CPU executor")), "CPU executor")
+    assertEquals(Entry.executorName("pjrt", Some("PJRT executor (cuda)")), "PJRT (CUDA plugin)")
+    assertEquals(Entry.executorName("pjrt", Some("PJRT executor (cpu)")), "PJRT (CPU plugin)")
+    assertEquals(Entry.executorName("pjrt", None), "PJRT (CPU plugin)")
+    assertEquals(Entry.executorName("cpu", Some("CPU executor")), "CPU executor")
     assert(
-      Harness.tableRow(Harness.Run("pjrt", "loop", 10, 1, 2), Map("executor_description" -> Some("PJRT executor (cuda)"))).startsWith("| PJRT (CUDA plugin) | loop |")
+      LifeEntry.tableRow(Run("pjrt", "loop", 10, 1, 2), Map("executor_description" -> Some("PJRT executor (cuda)"))).startsWith("| PJRT (CUDA plugin) | loop |")
     )
 
   test("a TPU row and the TPU in the machine's line"):
-    assertEquals(Harness.executorName("pjrt", Some("PJRT executor (tpu)")), "PJRT (TPU plugin)")
+    assertEquals(Entry.executorName("pjrt", Some("PJRT executor (tpu)")), "PJRT (TPU plugin)")
     val env = Environment(
       os = "Linux", osVersion = "6.8", arch = "amd64", kernel = Some("6.8"), distribution = Some("Ubuntu 22.04.5 LTS"),
       glibc = Some("2.35"), cpu = Some("AMD EPYC 7B13"), cores = 24, memoryBytes = Some(48L << 30), features = List("avx2"),
@@ -96,10 +97,10 @@ class HarnessSpec extends FunSuite:
     assertEquals(Environment.gpuDescription(""), None)
 
   test("one generation is singular"):
-    assertEquals(Harness.generations(1), "1 generation")
-    assertEquals(Harness.generations(5), "5 generations")
+    assertEquals(LifeEntry.generations(1), "1 generation")
+    assertEquals(LifeEntry.generations(5), "5 generations")
     assertEquals(
-      Harness.tableRow(Harness.Run("cpu", "loop", 1000, 1, 5), Map("warmup_ms_per_generation" -> Some("167.2"))),
+      LifeEntry.tableRow(Run("cpu", "loop", 1000, 1, 5), Map("warmup_ms_per_generation" -> Some("167.2"))),
       "| CPU executor | loop | – | 167.2 ms (1 generation) | – (5 generations) | – |"
     )
 
@@ -107,16 +108,32 @@ class HarnessSpec extends FunSuite:
     assertEquals(Harness.parse(List("--quick", "--name", "linux-cpu", "--out", "/tmp/r")).map(o => (o.quick, o.name, o.out.toString)), Right((true, "linux-cpu", "/tmp/r")))
     assert(Harness.parse(List("--name")).isLeft)
 
+  test("--entries chooses entries, in the harness's order; every entry by default"):
+    assertEquals(Harness.parse(Nil).map(_.entries.map(_.name)), Right(List("life", "wave")))
+    assertEquals(Harness.parse(List("--entries", "wave")).map(_.entries), Right(List(WaveEntry)))
+    assertEquals(Harness.parse(List("--entries", "wave,life")).map(_.entries.map(_.name)), Right(List("life", "wave")))
+    assertEquals(Harness.parse(List("--entries", "life,go")), Left("--entries: no entry go: choose from life, wave"))
+    assertEquals(Harness.parse(List("--entries", ",")), Left("--entries needs at least one entry"))
+
+  test("the floating-point lines are collected from the suites' output"):
+    val log = List(
+      "suite bmaso.tensoralg.pjrt.PjrtUlpSpec",
+      "ulps on cpu: exp  F32 worst 0 at (1.0): reference 2.7182817, got 2.7182817 (bound 2, 3801 values)",
+      "subnormals on cpu: pow   F32 flushes (3 of 40 differ)",
+      "noise"
+    )
+    assertEquals(Harness.floatingPoint(log), log.slice(1, 3))
+
   test("only failures, totals, timings and hashes are shown; everything is logged"):
     assert(Harness.suiteLineShown("FAILED bmaso.tensoralg.XSpec: boom"))
     assert(Harness.suiteLineShown("85 suites: 888 tests run, 0 failed, 0 ignored, in 27.8 s"))
     assert(!Harness.suiteLineShown("suite bmaso.tensoralg.BroadcastSpec"))
     assert(!Harness.suiteLineShown("WARNING: A terminally deprecated method in sun.misc.Unsafe has been called"))
-    assert(Harness.lifeLineShown("compiled in 47.0 ms"))
-    assert(Harness.lifeLineShown("warm-up: 10 generations, 16.4 ms per generation"))
-    assert(Harness.lifeLineShown("100 generations in 1361.8 ms, 13.6 ms per generation on average, on the pjrt executor, loop program"))
-    assert(Harness.lifeLineShown("final grid: b20e1765cadb8f4c"))
-    assert(!Harness.lifeLineShown("generation 7: 23.9 ms"))
-    assert(!Harness.lifeLineShown("    %v1 = \"stablehlo.reduce\"(%v1_stack, %v1_init) ({"))
+    assert(LifeEntry.lineShown("compiled in 47.0 ms"))
+    assert(LifeEntry.lineShown("warm-up: 10 generations, 16.4 ms per generation"))
+    assert(LifeEntry.lineShown("100 generations in 1361.8 ms, 13.6 ms per generation on average, on the pjrt executor, loop program"))
+    assert(LifeEntry.lineShown("final grid: b20e1765cadb8f4c"))
+    assert(!LifeEntry.lineShown("generation 7: 23.9 ms"))
+    assert(!LifeEntry.lineShown("    %v1 = \"stablehlo.reduce\"(%v1_stack, %v1_init) ({"))
 
 end HarnessSpec

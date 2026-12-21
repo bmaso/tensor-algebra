@@ -15,9 +15,9 @@ object BlockDocExamples:
 
   private val laplacian = Const.tabulate[F32](Shape(_U := 3, _V := 3)) { i =>
     (i(_U) == 1, i(_V) == 1) match
-      case (true, true)                  => -20f / 6
-      case (true, false) | (false, true) => 4f / 6
-      case _                             => 1f / 6
+      case (true, true)                  => -20f
+      case (true, false) | (false, true) => 4f
+      case _                             => 1f
   }
 
   // a 6 × 5 Life grid with a blinker, and a field of ones for the wave's step
@@ -37,7 +37,7 @@ object BlockDocExamples:
   private def waveStep: Expr[F32] =
     val near = ones.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
     map(near.over(_X, _Y), ones) { (near, prev) =>
-      near(_U := 1, _V := 1) * 2 - prev + near.dot(laplacian) * 0.25
+      near(_U := 1, _V := 1) * 2 - prev + near.dot(laplacian) * (0.25 / 6)
     }
 
   /** Each example, its expression and its stated result in layout order. */
@@ -58,7 +58,7 @@ object BlockDocExamples:
           val (a, b) = (x + u - 1, y + v - 1)
           if a < 0 || b < 0 || a > 2 || b > 2 then 0.0 else laplacian.value(Index(_U := u, _V := v)).toDouble
         ).sum
-      (for y <- 0 until 3; x <- 0 until 3 yield (1.0 + 0.25 * lap(x, y)).toFloat).toList
+      (for y <- 0 until 3; x <- 0 until 3 yield (1.0 + 0.25 / 6 * lap(x, y)).toFloat).toList
     })
   )
 

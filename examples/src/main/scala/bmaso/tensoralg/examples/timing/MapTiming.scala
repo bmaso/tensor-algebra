@@ -1,6 +1,7 @@
 package bmaso.tensoralg.examples.timing
 
 import bmaso.tensoralg.*
+import bmaso.tensoralg.examples.wave.Stencils
 import bmaso.tensoralg.pjrt.PjrtExecutor
 import cats.effect.{ExitCode, IO, IOApp}
 import cats.syntax.all.*
@@ -95,29 +96,15 @@ object MapTiming extends IOApp:
 
 end MapTiming
 
-/** The wave equation's step, `u·2 − prev + c²·∇²u` with the 9-point Laplacian and a wall
-  * where `x < 4`, timed three ways, which must agree:
-  *
-  *  - **one map with a block:** each cell's 3 × 3 window, from `windows`, as a block, weighted
-  *    by `dot`; positions for the wall. One pass over memory.
-  *  - **ten operands:** a separate window sum (`reduceWindow`), the four nearest neighbours as
-  *    translations, and coordinate grids for the wall, all as operands of one `map`.
-  *  - **windows reduced, then a map:** the windows multiplied by the weights and reduced over
-  *    the window's dimensions, then a `map` of the result.
+/** The wave equation's step timed as programs, each run copying the grids to the device and
+  * the result back: the three formulations of
+  * [[bmaso.tensoralg.examples.wave.Stencils]], which must agree. [[bmaso.tensoralg.examples.wave.WaveBench]]
+  * times them as loops, with the state kept on the device.
   *
   * The arguments are the size (8192), the timed runs of each (20, after two untimed ones),
   * and the executor (`cpu` or `pjrt`).
   */
 object Stencil:
-
-  private val C2 = 0.25
-
-  private val Laplacian: Const[F32] = Const.tabulate[F32](Shape(_U := 3, _V := 3)) { i =>
-    (i(_U) == 1, i(_V) == 1) match
-      case (true, true)                  => -20f / 6
-      case (true, false) | (false, true) => 4f / 6
-      case _                             => 1f / 6
-  }
 
   def run(args: List[String]): IO[ExitCode] =
     val size     = args.headOption.flatMap(_.toIntOption).getOrElse(8192)
@@ -127,29 +114,7 @@ object Stencil:
     val shape    = Shape(_X := size, _Y := size)
     val (u, prev) = (Input[F32]("u", shape), Input[F32]("prev", shape))
 
-    val block = Program("block")((u, prev)) { (u, prev) =>
-      val near = u.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
-      map(near.over(_X, _Y), prev) { (n, p) =>
-        val here = n(_U := 1, _V := 1)
-        (position(_X) < 4).select[F32](0f, here * 2 - p + n.dot(Laplacian) * C2)
-      }
-    }
-    val tenOperands = Program("ten")((u, prev)) { (u, prev) =>
-      val window = u.reduceWindow(Shape(_X := 3, _Y := 3))(Reduction.Sum)
-      val List(n, s, w, e) = List(Offset(_Y := 1), Offset(_Y := -1), Offset(_X := 1), Offset(_X := -1)).map(u.translate(_))
-      val xs = Const.tabulate[I32](Shape(_X := size))(i => i(_X).toInt).broadcast(_Y := size)
-      val ys = Const.tabulate[I32](Shape(_Y := size))(i => i(_Y).toInt).broadcast(_X := size)
-      map(u, prev, window, n, s, w, e, xs, ys, Const.scalar[F32](C2.toFloat)) { (u, p, win, n, s, w, e, x, y, c2) =>
-        val lap = ((n + s + w + e) * 3 + win - u * 21) / 6
-        (x < 4 || y < 0).select[F32](0f, u * 2 - p + lap * c2)
-      }
-    }
-    val reduced = Program("reduced")((u, prev)) { (u, prev) =>
-      val near    = u.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
-      val weights = Laplacian.broadcast(_X := size, _Y := size)
-      val lap     = near.join(_Z, weights).reduce(_Z)(Reduction.Product).reduce(_U, _V)(Reduction.Sum)
-      map(u, prev, lap)((u, p, l) => (position(_X) < 4).select[F32](0f, u * 2 - p + l * C2))
-    }
+    val programs = Stencils.names.map(name => Program(name)((u, prev))(Stencils.step(name, size)))
 
     type Ins = (HostTensor[F32], HostTensor[F32])
     type C   = Compiled[IO, (Input[F32], Input[F32]), Expr[F32]]
@@ -187,11 +152,11 @@ object Stencil:
       tensors.use { ts =>
         val ins = (ts(0), ts(1))
         for
-          cs    <- List(block, tenOperands, reduced).traverse(ex.compile(_, Sizing.empty))
+          cs    <- programs.traverse(ex.compile(_, Sizing.empty))
           times <- timeAll(cs, ins)
           agree <- agreeAll(cs, ins)
           _ <- IO.println(String.format(Locale.ROOT, "the wave step at %d × %d f32, %d runs each, on the %s", size, size, runs, ex.toString))
-          _ <- List("one map with a block", "ten operands", "windows reduced, then a map").zip(times).traverse_ { (name, t) =>
+          _ <- Stencils.names.map(Stencils.descriptions).zip(times).traverse_ { (name, t) =>
                  IO.println(String.format(Locale.ROOT, "  %-28s %8.1f ms per run", name + ":", t))
                }
           _ <- IO.println(s"  results ${if agree then "agree" else "DIFFER"}")

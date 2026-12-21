@@ -363,6 +363,10 @@ start; `cast`, `compare` and `select` in a cleanup before the first release.
 
 Today's operations are in [Why](#why). With this design:
 
+(As built in 3a.6, the weights are whole numbers and the 1/6 is applied after the sum, since
+the sixths, rounded to `F32`, add up to 1.8e-7 rather than 0; the harness's stencil comparison
+found it in 3a.7. The sketch keeps its first form.)
+
 ```scala
 object Wave:
 

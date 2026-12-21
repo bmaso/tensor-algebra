@@ -21,7 +21,7 @@ object ReferenceWave:
           var lap = 0.0
           for b <- 0 until 3; a <- 0 until 3 do lap += at(x + a - 1, y + b - 1) * WaveModel.weight(a)(b)
           val src = scenario.sources.map(_.heightAt(pond)(x, y, step)).sum
-          u(i) + (u(i) - prev(i)) * (1 - pond.dampingAt(x, y)) + lap * pond.c2 + src
+          u(i) + (u(i) - prev(i)) * (1 - pond.dampingAt(x, y)) + lap / 6 * pond.c2 + src
       }
       prev = u
       u = next
@@ -37,7 +37,7 @@ object ReferenceWave:
       kinetic += (u(i) - prev(i)) * (u(i) - prev(i))
       var lap = 0.0
       for b <- 0 until 3; a <- 0 until 3 do lap += at(x + a - 1, y + b - 1) * WaveModel.weight(a)(b)
-      potential += u(i) * lap
+      potential += u(i) * lap / 6
     kinetic - pond.c2 * potential
 
 end ReferenceWave

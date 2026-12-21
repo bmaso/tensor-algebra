@@ -476,19 +476,21 @@ every few elements, also as a view.
 An operand `x.over(_X, _Y)` is *blocked*: the `map` runs once for each position along `_X` and
 `_Y`, and at each position the formula receives everything else of `x` there, as a `Block`. For
 windows, that is each cell's neighbourhood. The wave equation's step takes it, weights it with
-the 9-point Laplacian by `dot`, and adds the rest:
+the 9-point Laplacian by `dot`, and adds the rest. The weights are whole numbers, six times
+the Laplacian's, with the 1/6 applied after the sum: as sixths, rounded to `F32`, they wouldn't
+add up to exactly 0.
 
 ```scala
 val laplacian = Const.tabulate[F32](Shape(_U := 3, _V := 3)) { i =>
   (i(_U) == 1, i(_V) == 1) match
-    case (true, true)                  => -20f / 6
-    case (true, false) | (false, true) => 4f / 6
-    case _                             => 1f / 6
+    case (true, true)                  => -20f
+    case (true, false) | (false, true) => 4f
+    case _                             => 1f
 }
 
 val near = u.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
 val next = map(near.over(_X, _Y), prev) { (near, prev) =>
-  near(_U := 1, _V := 1) * 2 - prev + near.dot(laplacian) * 0.25
+  near(_U := 1, _V := 1) * 2 - prev + near.dot(laplacian) * (0.25 / 6)
 }
 ```
 

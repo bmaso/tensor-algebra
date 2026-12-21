@@ -33,8 +33,8 @@ val testDependencies = Seq(
   "org.scalameta" %% "munit-scalacheck"  % "1.3.1" % Test
 )
 
-// Builds the harness bundle (see docs/harness.md): everything the test suites and the Life
-// comparison need, for a machine with just a JDK.
+// Builds the harness bundle (see docs/harness.md): everything the test suites and the examples'
+// entries need, for a machine with just a JDK.
 lazy val stage = taskKey[File]("builds target/harness/tensor-algebra-harness-<commit>.tar.gz")
 
 // The root project only aggregates the others, so `sbt test` and `sbt compile` cover them all.
