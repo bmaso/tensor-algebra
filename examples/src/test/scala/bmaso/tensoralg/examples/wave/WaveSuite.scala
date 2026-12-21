@@ -38,6 +38,28 @@ abstract class WaveSuite(executor: Resource[IO, Executor[IO]], compareWithCpu: B
       assertEquals(inside.distinct.toList, List(0f))
     }
 
+  /** The water's average height and largest height after `steps` steps from rest. */
+  def heights(scenario: Scenario, steps: Int): IO[(Double, Double)] =
+    val n = scenario.pond.width * scenario.pond.height
+    simulate(executor, WaveModel(scenario), Array.fill(n)(0f), Array.fill(n)(0f), steps).map { (u, _) =>
+      (u.map(_.toDouble).sum / n, u.map(f => math.abs(f.toDouble)).max)
+    }
+
+  test("a steady source moves the water by about its amplitude, whatever its period"):
+    // the radius a quarter of the wavelength, as in the scenarios, so only the scale changes
+    val pond = Pond(193, 193, absorbing = Edge.values.toSet, border = 24, borderDamping = 0.15)
+    List(16, 32).traverse(p => heights(Scenario("point", pond, List(Source.Point(96, 96, p / 8.0, 0.1, p)), Picture(1, 1)), 6 * p)).map { hs =>
+      val List((_, short), (_, long)) = hs
+      assert(short > 0.03 && short < 0.3 && long > 0.03 && long < 0.3, s"peaks $short and $long, for an amplitude of 0.1")
+      assert(math.max(short, long) / math.min(short, long) < 1.5, s"peaks $short and $long")
+    }
+
+  test("a steady source adds no water: in a closed pond, the average height stays near 0"):
+    val pond = Pond(128, 128)
+    List(50, 100).traverse(k => heights(Scenario("point", pond, List(Source.Point(64, 64, 4.0, 0.1, 16)), Picture(1, 1)), 16 * k)).map { hs =>
+      hs.foreach((mean, peak) => assert(math.abs(mean) < 0.03 * peak, s"average height $mean, peak $peak"))
+    }
+
   test("every scenario at 64 × 64, 50 steps from rest, matches the plain model"):
     Scenarios.names.traverse_ { name =>
       val scenario = Scenarios.named(name, 64)

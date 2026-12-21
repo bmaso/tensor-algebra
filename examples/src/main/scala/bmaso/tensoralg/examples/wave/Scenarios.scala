@@ -12,8 +12,8 @@ final case class Scenario(name: String, pond: Pond, sources: List[Source], pictu
   sources.foreach(_.checkIn(pond))
 
 /** The three scenarios of the wave example, each for a square pond of any size `n` from 64
-  * cells up. Sizes, wavelengths and amplitudes scale with `n`, so a scenario looks the same at
-  * any resolution, only finer.
+  * cells up. Sizes and wavelengths scale with `n`, and the sources move the water by the same
+  * height at any size, so a scenario looks the same at any resolution, only finer.
   */
 object Scenarios:
 
@@ -53,7 +53,7 @@ object Scenarios:
       "two-sources",
       Pond(n, n, absorbing = Edge.values.toSet, border = border, borderDamping = 0.15),
       List(n / 2 - n / 16, n / 2 + n / 16).map(cx =>
-        Source.Point(cx, n / 2, radius = wavelength(n) / 4, amplitude = 0.08, period = period(n))
+        Source.Point(cx, n / 2, radius = wavelength(n) / 4, amplitude = 0.8, period = period(n))
       ),
       Picture(range = 0.25, stepsPerFrame = 8)
     )
@@ -75,7 +75,7 @@ object Scenarios:
     Scenario(
       "double-slit",
       Pond(n, n, walls = walls, absorbing = Edge.values.toSet, border = border, borderDamping = 0.15),
-      List(Source.PlaneWave(x0 = border + 2, width = lambda / 4, amplitude = 0.04, period = period(n))),
+      List(Source.PlaneWave(x0 = border + 2, width = lambda / 4, amplitude = 0.4, period = period(n))),
       Picture(range = 0.3, stepsPerFrame = 8)
     )
 

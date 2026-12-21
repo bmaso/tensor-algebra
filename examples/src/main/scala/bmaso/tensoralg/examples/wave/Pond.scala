@@ -130,41 +130,56 @@ sealed trait Source:
 
 object Source:
 
+  /** The size of a steady source's push each step, for water moving by `amplitude` with a
+    * period of `period` steps: `amplitude · ω²`, with `ω = 2π/period`. */
+  def strength(amplitude: Double, period: Int): Double =
+    val w = 2 * math.Pi / period
+    amplitude * w * w
+
   private def bump(dx: Scalar[F32], dy: Scalar[F32], radius: Double): Scalar[F32] =
     (-(dx * dx + dy * dy) / (radius * radius)).exp
 
-  /** A point moving up and down: `amplitude · sin(2π·step/period)` at its centre, falling
-    * off over `radius` cells. The phase is computed from `step % period`, in integers, so it
-    * stays exact however long the run. A whole number of steps per cycle makes the wavelength
-    * `courant × period` cells. */
+  /** A point moving up and down by about `amplitude` at its centre, falling off over `radius`
+    * cells: it adds `amplitude · ω² · cos(ω·step)` each step, with `ω = 2π/period`. The phase
+    * is computed from `step % period`, in integers, so it stays exact however long the run. A
+    * whole number of steps per cycle makes the wavelength `courant × period` cells.
+    *
+    * What a source adds each step is a push, and the pushes add up to the water's speed:
+    *
+    *  - **a cosine:** they add up to a sine, which averages zero, so the source adds no water.
+    *    From a sine they would add up to `1 − cos`, which never goes below zero, and the
+    *    water would drift one way for as long as the source runs.
+    *  - **`ω²`:** pushes of size `a` at frequency `ω` move the water by about `a/ω²`, so the
+    *    `ω²` makes `amplitude` the height the water moves by, whatever the period. Without
+    *    it a scenario's waves would grow with the square of its period, and so of its size. */
   final case class Point(cx: Int, cy: Int, radius: Double, amplitude: Double, period: Int) extends Source:
     Pond.check(radius > 0 && period >= 2, s"a point source needs a positive radius and a period of at least 2 steps")
 
     def height(pond: Pond)(x: Scalar[I32], y: Scalar[I32], step: Scalar[I32]): Scalar[F32] =
       val phase = (step % period).cast[F32] * (2 * math.Pi / period)
-      phase.sin * amplitude * bump((x - cx).cast[F32], (y - cy).cast[F32], radius)
+      phase.cos * Source.strength(amplitude, period) * bump((x - cx).cast[F32], (y - cy).cast[F32], radius)
 
     def heightAt(pond: Pond)(x: Int, y: Int, step: Int): Double =
       val phase = (step % period) * (2 * math.Pi / period)
-      math.sin(phase) * amplitude * math.exp(-((x - cx).toDouble * (x - cx) + (y - cy).toDouble * (y - cy)) / (radius * radius))
+      math.cos(phase) * Source.strength(amplitude, period) * math.exp(-((x - cx).toDouble * (x - cx) + (y - cy).toDouble * (y - cy)) / (radius * radius))
 
     def checkIn(pond: Pond): Unit =
       Pond.check(cx >= 0 && cy >= 0 && cx < pond.width && cy < pond.height, s"a point source at ($cx, $cy) lies outside the pond")
       Pond.check(!pond.inWall(cx, cy), s"a point source at ($cx, $cy) lies in a wall")
 
   /** A straight wave front: a strip along `x0`, `width` cells wide, every row moving up and
-    * down together as a [[Point]] does. */
+    * down together as a [[Point]] does, by a cosine for the same reason. */
   final case class PlaneWave(x0: Int, width: Double, amplitude: Double, period: Int) extends Source:
     Pond.check(width > 0 && period >= 2, s"a plane wave needs a positive width and a period of at least 2 steps")
 
     def height(pond: Pond)(x: Scalar[I32], y: Scalar[I32], step: Scalar[I32]): Scalar[F32] =
       val phase = (step % period).cast[F32] * (2 * math.Pi / period)
       val dx    = (x - x0).cast[F32]
-      phase.sin * amplitude * (-(dx * dx) / (width * width)).exp
+      phase.cos * Source.strength(amplitude, period) * (-(dx * dx) / (width * width)).exp
 
     def heightAt(pond: Pond)(x: Int, y: Int, step: Int): Double =
       val phase = (step % period) * (2 * math.Pi / period)
-      math.sin(phase) * amplitude * math.exp(-((x - x0).toDouble * (x - x0)) / (width * width))
+      math.cos(phase) * Source.strength(amplitude, period) * math.exp(-((x - x0).toDouble * (x - x0)) / (width * width))
 
     def checkIn(pond: Pond): Unit =
       Pond.check(x0 >= 0 && x0 < pond.width, s"a plane wave at x = $x0 lies outside the pond")
