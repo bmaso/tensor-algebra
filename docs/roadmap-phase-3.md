@@ -9,6 +9,9 @@ between them, as in phase 2.
 Each example is also the subject of a post, with video, about how it is written in
 tensor-algebra. So each example's documentation is part of the work, not an afterthought.
 
+**Status:** 3a, the wave equation, is complete ([Waves on a pond](examples/wave.md));
+3b is next. The [examples](examples/README.md) page lists every finished example.
+
 ## How phase 3 is organized
 
 Phase 3 is a sequence of **mini-phases**, 3a, 3b, …, each developing one example. A
@@ -110,6 +113,7 @@ states, the current and previous heights, and a Laplacian stencil.
 *Needs:* `map` and the scalar-function language; windows, blocks in `map` and `position`;
 composites, with `reduceWindow` as the first; `Video` and colormaps; the harness for any
 example; the floating-point checking rules; the `docs/examples` pages.
+**Done:** see the [3a roadmap](roadmap-phase-3a.md) and [Waves on a pond](examples/wave.md).
 
 **3b. Reaction-diffusion: predators and prey.** Two species diffusing and reacting, forming
 spots, stripes and waves of pursuit.

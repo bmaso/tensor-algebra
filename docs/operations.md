@@ -992,5 +992,5 @@ rule30.gather(codes)                     // [0, 1, 1, 1, 0]
 
 The live cell is the right-hand neighbour of cell 1 (code 1), the centre of cell 2 (code 2)
 and the left-hand neighbour of cell 3 (code 4); rule 30's entries 1, 2 and 4 are all 1, so
-those three cells are alive in the next generation. [Life](life.md) works the same way in two
+those three cells are alive in the next generation. [Life](examples/life.md) works the same way in two
 dimensions.

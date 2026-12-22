@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Checks every relative link in README.md, docs/*.md and pjrt/native/README.md: that the file
-it names exists, and that its #anchor is a heading there, by GitHub's rules for heading
-anchors. Prints each broken link and exits with 1 if there are any. Run from the repository
+"""Checks every relative link and image in README.md, the Markdown files under docs/ and
+pjrt/native/README.md: that the file it names exists, and that its #anchor is a heading there,
+by GitHub's rules for heading anchors. Prints each broken link and exits with 1 if there are any. Run from the repository
 root: python3 docs/check-links.py"""
 
 import pathlib
 import re
 import sys
 
-FILES = ["README.md", "pjrt/native/README.md", *sorted(str(p) for p in pathlib.Path("docs").glob("*.md"))]
-LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)\)")
+FILES = ["README.md", "pjrt/native/README.md", *sorted(str(p) for p in pathlib.Path("docs").glob("**/*.md"))]
+# the target of every link and image, also an image inside a link: [![alt](still.png)](video)
+LINK = re.compile(r"\]\(([^)\s]+)\)")
 FENCE = re.compile(r"^\s*(```|~~~)")
 
 

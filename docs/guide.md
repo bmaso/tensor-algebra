@@ -2,7 +2,7 @@
 
 A tour of the library's API, in the order you meet it: shapes, element types, host tensors,
 programs, and running them. Every operation is described in the
-[operations reference](operations.md); [Life](life.md) builds a complete program from scratch.
+[operations reference](operations.md); [Life](examples/life.md) builds a complete program from scratch.
 
 `import bmaso.tensoralg.*` brings in everything below, except the PJRT executor, which is in
 the `pjrt` subproject: `import bmaso.tensoralg.pjrt.PjrtExecutor`.
@@ -510,7 +510,7 @@ block of the others, such as each row of a matrix:
 map(m.over(_Y))(row => row(_X := 2) * 100 + row(_X := 0))   // [200, 1210, 2220, 3230]
 ```
 
-Life's rule can be written either way. With a window sum, as in [Life, step by step](life.md):
+Life's rule can be written either way. With a window sum, as in [Life, step by step](examples/life.md):
 
 ```scala
 val s = grid.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)
@@ -596,7 +596,7 @@ HostTensor.tabulate[IO, U8](Shape(_X := 100, _Y := 100))(i => (i(_X) % 2).toInt)
 ```
 
 `runInto` writes the outputs into tensors you supply, which suits repeated runs that
-alternate between two buffers, as [Life](life.md) does:
+alternate between two buffers, as [Life](examples/life.md) does:
 
 ```scala
 compiled.runInto(current)(next)
@@ -987,7 +987,7 @@ never change results: each computes whole rows of its output, in the same order.
 
 The CPU executor is single-threaded and computes every intermediate tensor in full. It is the
 reference that other executors are checked against, not a fast implementation; see the
-measurements in [Life](life.md#the-big-run).
+measurements in [Life](examples/life.md#the-big-run).
 
 ## What's not here yet
 

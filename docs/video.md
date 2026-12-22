@@ -3,7 +3,7 @@
 The examples make videos of their simulations: each snapshot of a simulation's grid is colored
 and scaled by a small tensor program, on the same executor as the simulation, and the frames are
 piped into `ffmpeg`, which writes an MP4. The tools are in the `examples` subproject, in
-package `bmaso.tensoralg.examples.video`; [Life](life.md)'s video is the first to use them.
+package `bmaso.tensoralg.examples.video`; [Life](examples/life.md)'s video is the first to use them.
 
 ```
 sbt "examples/runMain bmaso.tensoralg.examples.life.LifeVideo --out life.mp4 --stills stills"
@@ -125,7 +125,7 @@ rather than skip if it's missing.
 
 ## The Life video
 
-`LifeVideo` runs [Life, written naturally](life.md#life-written-naturally), as a loop, colors
+`LifeVideo` runs [Life, written naturally](examples/life.md#life-written-naturally), as a loop, colors
 each generation with `Colormap.twoColor()`, scales it up, and writes the video:
 
 ```

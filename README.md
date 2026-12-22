@@ -5,18 +5,20 @@ them on different hardware. A program is an inspectable graph of a small core of
 written once for any problem size; an executor binds the sizes, plans the work and runs it,
 inside cats-effect.
 
-**Status:** phase 2 is complete, and phase 3, a series of worked examples, is under way.
-There are two executors: a single-threaded CPU executor, the reference every other result is
-checked against, and a PJRT executor, which translates programs to StableHLO and runs them
-through XLA on CPUs, NVIDIA GPUs and Google TPUs. Twelve core operations and a composite, among them
-`map` for element-wise formulas, loops that keep their state on the device, and Conway's Game of Life, written two ways, as a worked example.
+**Status:** phase 2 is complete, and phase 3, a series of worked examples, is under way; its
+first mini-phase, the wave example, is complete. There are two executors: a single-threaded
+CPU executor, the reference every other result is checked against, and a PJRT executor, which
+translates programs to StableHLO and runs them through XLA on CPUs, NVIDIA GPUs and Google
+TPUs. Twelve core operations, a composite and helpers, among them `map` for element-wise
+formulas, with windows and blocks for stencils; loops that keep their state on the device;
+and two [worked examples](docs/examples/README.md), Conway's Game of Life and waves on a pond.
 
-| Platform | PJRT plugin | Tested | Life, loop version, 10,000 × 10,000 |
-|---|---|---|---|
-| macOS on Apple silicon | XLA's CPU plugin | every slice, by hand | 13.6 ms per generation (M3 Max) |
-| Linux on x86-64 | XLA's CPU plugin | every push, in CI | 7.5 ms (EC2 c7i, Intel) |
-| NVIDIA GPUs on Linux | JAX's CUDA plugin | by hand | 1.1 ms (RTX 5070 Ti), 3.5 ms (L4) |
-| Google Cloud TPUs | Google's `libtpu` | by hand | 1.8 ms (TPU v5e) |
+| Platform | PJRT plugin | Tested | Life, loop version, 10,000 × 10,000 | Waves, double slit, 8192 × 8192 |
+|---|---|---|---|---|
+| macOS on Apple silicon | XLA's CPU plugin | every slice, by hand | 13.6 ms per generation (M3 Max) | 17.3 ms per step (M3 Max) |
+| Linux on x86-64 | XLA's CPU plugin | every push, in CI | 7.5 ms (EC2 c7i, Intel) | 29.0 ms (EC2 c7i, Intel) |
+| NVIDIA GPUs on Linux | JAX's CUDA plugin | by hand | 1.1 ms (RTX 5070 Ti), 3.5 ms (L4) | 3.01 ms (RTX 5070 Ti), 8.55 ms (L4) |
+| Google Cloud TPUs | Google's `libtpu` | by hand | 1.8 ms (TPU v5e) | 6.05 ms (TPU v5e) |
 
 Every platform passes the whole test suite and computes the same results, with the few
 exceptions in [Differences between platforms](docs/guide.md#differences-between-platforms).
@@ -131,14 +133,14 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
   either executor.
 - [Operations reference](docs/operations.md): every operation, with its rules, errors, an
   example, and what the PJRT executor translates it into.
-- [Life, step by step](docs/life.md): Conway's Game of Life built from scratch, both ways,
-  and its performance on a 10,000 × 10,000 grid.
+- [Examples](docs/examples/README.md): worked examples, each a complete program explained:
+  [Life, step by step](docs/examples/life.md), and [waves on a pond](docs/examples/wave.md).
 - [Platforms](docs/platforms.md): the PJRT plugin for each platform, where it comes from and
   what it needs.
 - [Making videos](docs/video.md): coloring a simulation's grids with tensor programs, and
   writing them as an MP4 with `ffmpeg`.
-- [Measurements](docs/measurements.md): Life's timings on each executor and machine, and
-  [the harness](docs/harness.md) that takes them on a new machine.
+- [Measurements](docs/measurements.md): Life's and the waves' timings on each executor and
+  machine, and [the harness](docs/harness.md) that takes them on a new machine.
 - [Design principles](docs/design-principles.md): how the API is designed, above all a small
   core that defines meaning, and named composites that executors may implement directly.
 - Roadmaps for [phase 1](docs/roadmap-phase-1.md), [phase 2](docs/roadmap-phase-2.md) and

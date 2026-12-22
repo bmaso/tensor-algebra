@@ -8,7 +8,7 @@ Two examples, each measured on every machine with the [harness](harness.md):
 Game of Life on a random 10,000 × 10,000 grid (100 million cells, seed 1, density 0.3), in
 both versions, on both executors:
 
-- **classic** is phase 1's `Life.program`, the walkthrough in [Life](life.md): eight
+- **classic** is phase 1's `Life.program`, the walkthrough in [Life](examples/life.md): eight
   translations and the grid joined and summed into a code per cell, then an 18-entry rule
   table looked up with `gather`. `LifeMain` runs it once per generation.
 - **loop** is `LifeLoop.loop`: a 3 × 3 `reduceWindow` sum, two comparisons and two
@@ -95,7 +95,7 @@ no fusion. The classic version makes two passes per generation, the 17-way sum a
 window sum, two comparisons and two selects, with 476.8 MiB of intermediates. Its window sum
 reads fewer views than the classic version's sum, but the three extra passes cost more than
 that saves. Fusing element-wise operations, which would make the two versions' work about
-equal, is a planner's job (see [Life](life.md#the-big-run)).
+equal, is a planner's job (see [Life](examples/life.md#the-big-run)).
 
 Before the CPU executor's `compare` and `select` kernels were given loops specialized by
 element type, they read every element through boxed values, and the loop version took

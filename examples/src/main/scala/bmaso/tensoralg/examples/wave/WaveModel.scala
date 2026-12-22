@@ -17,7 +17,8 @@ import bmaso.tensoralg.examples.video.{Colormap, Frames}
   * cell's 3 × 3 neighbourhood, whose weights (1 4 1 / 4 −20 4 / 1 4 1, over 6) make ripples
   * come out round. The weights are kept as whole numbers, and the 1/6 goes into `c²`, so that
   * they add up to exactly 0 in `F32`: as sixths, rounded, they would add up to 1.8e-7, a small
-  * extra term that makes the pond's average height grow. Cells in walls are held at 0, as is the water just outside the grid.
+  * extra term that makes the pond's average height grow. Cells in walls are held at 0, as is
+  * the water just outside the grid.
   *
   * The whole step is one `map`: each cell's neighbourhood from `windows`, as a block, weighted
   * by `dot`; the previous heights; and the step number, a scalar, for the sources. Walls,
