@@ -27,9 +27,10 @@ class PlatformRulesSpec extends FunSuite:
     assert(!tpu.agrees(F64, 2.6881171418161356e43, 2.6881171418161356e43, 0))
     assert(!PlatformRules.cpu.agrees(F64, 2.6881171418161356e43, Inf, 3))
 
-  test("on the TPU, a result below the range may be zero"):
-    assert(tpu.agrees(F64, 1e-300, 0.0, 0) && tpu.agrees(F64, -1e-300, -0.0, 0) && tpu.agrees(F64, 1e-300, 1e-300, 0))
-    assert(!tpu.agrees(F64, 1e-300, 1.0, 0))
+  test("on the TPU, a result below the range may be zero, or kept with less precision"):
+    assert(tpu.agrees(F64, 1e-300, 0.0, 0) && tpu.agrees(F64, -1e-300, -0.0, 0))
+    assert(tpu.agrees(F64, 1e-40, 9.99994610111476e-41, 0))                 // abs(1e-40), measured
+    assert(!tpu.agrees(F64, 1e-300, 1.0, 0) && !tpu.agrees(F64, 1e-40, -1e-40, 0))
 
   test("on the TPU, F64 results agree within 1e-12 of their size"):
     assert(tpu.agrees(F64, 2.511886431509582e7, 2.5118864315095812e7, 0))  // pow(100, 3.7)

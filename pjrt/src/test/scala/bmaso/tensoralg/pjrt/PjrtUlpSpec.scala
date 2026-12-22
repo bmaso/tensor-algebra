@@ -26,6 +26,10 @@ class PjrtUlpSpec extends CatsEffectSuite with NeedsPlugin:
   private def decades(lo: Int, hi: Int, signs: List[Double]): List[Double] =
     for e <- linear(lo, hi, 0.25); s <- signs yield s * math.pow(10, e)
 
+  /** On emulated `F64`, the smallest magnitude keeping its full precision: below 2⁻¹⁰⁰, the
+    * lower `F32` of the pair underflows. */
+  private val EmulatedPrecise: Double = math.pow(2, -100)
+
   /** Each function's sweep, for `F32` (`f32` true) or `F64`. */
   private def sweep(fn: String, f32: Boolean): List[List[Double]] = fn match
     case "exp"  => List(if f32 then linear(-100, 90, 0.05) else linear(-745, 709, 0.25) ++ linear(-10, 10, 0.003))
@@ -66,7 +70,10 @@ class PjrtUlpSpec extends CatsEffectSuite with NeedsPlugin:
           val expected = ScalarReference.eval(m.formula, k => cols(k)(i))
           val d = (expected, actual(i)) match
             case (e: Float, a: Float)   => FloatRules.ulps(e, a)
-            case (e: Double, a: Double) => if rules.outOfRange(e) then 0L else FloatRules.ulps(e, a)
+            // on emulated F64, results so small that the pair's lower half underflows keep
+            // only F32's precision: the ulps are measured above them
+            case (e: Double, a: Double) =>
+              if rules.outOfRange(e) || (!rules.exactF64 && math.abs(e) < EmulatedPrecise) then 0L else FloatRules.ulps(e, a)
             case _                      => 0L
           (d, i, expected, actual(i))
         }

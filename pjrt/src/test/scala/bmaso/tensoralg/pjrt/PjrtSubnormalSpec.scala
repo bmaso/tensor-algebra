@@ -82,10 +82,13 @@ class PjrtSubnormalSpec extends CatsEffectSuite with NeedsPlugin:
         val wrong = actual.indices.filterNot { i =>
           rules.agrees(kind, ScalarReference.eval(m.formula, k => cols(k)(i)), actual(i), bound)
         }
-        val verdict = if wrong.isEmpty then "handles" else s"flushes (${wrong.size} of ${actual.size} differ)"
-        println(String.format(Locale.ROOT, "subnormals on %s: %-5s %s %s", PjrtTesting.platform, label(o), kind.name, verdict))
         // F64 subnormal values are outside a narrower F64's limits, which the rules cover
         val covered = kind == ElemKind.F64 && rules.f64Limits.isDefined
+        val verdict =
+          if covered then "outside the platform's F64 range"
+          else if wrong.isEmpty then "handles"
+          else s"flushes (${wrong.size} of ${actual.size} differ)"
+        println(String.format(Locale.ROOT, "subnormals on %s: %-5s %s %s", PjrtTesting.platform, label(o), kind.name, verdict))
         if !rules.flushesSubnormals(name(o)) && !covered then
           assert(wrong.isEmpty, wrong.take(5).map(i => s"${cols.map(_(i)).mkString("(", ", ", ")")}: got ${actual(i)}").mkString("; "))
       }

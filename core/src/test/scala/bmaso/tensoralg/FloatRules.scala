@@ -26,7 +26,8 @@ package bmaso.tensoralg
   * @param f64Tolerance    the same for `F64`
   * @param f64Limits       on a platform whose `F64` has a narrower range than IEEE 754's, the
   *   smallest and largest magnitudes it keeps: a result beyond the largest must be an infinity
-  *   of its sign, one below the smallest may be a zero, and results with an argument outside
+  *   of its sign, one below the smallest may be a zero or any value of its sign below the
+  *   smallest (kept with less precision), and results with an argument outside
   *   the limits, or of a formula whose largest intermediate is beyond them, aren't checked
   */
 final case class FloatRules(
@@ -61,7 +62,7 @@ final case class FloatRules(
     (kind, expected, actual) match
       case (ElemKind.F64, e: Double, a: Double) if outOfRange(e) =>
         if math.abs(e) > f64Limits.get._2 then a == (if e > 0 then Double.PositiveInfinity else Double.NegativeInfinity)
-        else a == 0.0 || FloatRules.near(e, a, 1e-12, math.abs(e))
+        else a == 0.0 || (math.abs(a) < f64Limits.get._1 && math.signum(a) == math.signum(e))
       case (ElemKind.F64, e: Double, a: Double) if !exactF64 => FloatRules.near(e, a, 1e-12, math.abs(e))
       case (ElemKind.F32, e: Float, a: Float)                => FloatRules.ulps(e, a) <= ulps
       case (ElemKind.F64, e: Double, a: Double)              => FloatRules.ulps(e, a) <= ulps

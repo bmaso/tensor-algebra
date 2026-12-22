@@ -832,12 +832,12 @@ NVIDIA GPU and on a Google TPU. The exceptions, all of them about floating point
   everywhere: XLA's `pow` computes inaccurately with subnormal arguments, on CPUs, on the
   NVIDIA L4 and on the TPU v5e. Every other operation handles them.
 - **`F64` on a TPU is emulated.** TPUs have no 64-bit floating-point hardware, and XLA stands
-  in for each `F64` value with a pair of `F32`s. Such a value has `F32`'s range, up to about
-  3.4 × 10³⁸, so larger values become infinite (measured on a v5e: `exp(100.0)` is infinite)
-  and values below about 1.2 × 10⁻³⁸ may become zero; about 48 bits of precision, so results
-  can differ in their last few bits, even after a copy to the TPU and back; and it doesn't keep
-  IEEE 754's rules for NaN and -0.0 in every operation. Programs that need IEEE 754 doubles
-  shouldn't use `F64` on a TPU.
+  in for each `F64` value with a pair of `F32`s. Such a value has `F32`'s range: above about
+  3.4 × 10³⁸ it becomes infinite (`exp(100.0)` is), below about 1.2 × 10⁻³⁸ it keeps only
+  `F32`'s subnormal precision, and below about 1.4 × 10⁻⁴⁵ it becomes zero (all measured on a
+  v5e). It has about 48 bits of precision, so results can differ in their last few bits, even
+  after a copy to the TPU and back; and it doesn't keep IEEE 754's rules for NaN and -0.0 in
+  every operation. Programs that need IEEE 754 doubles shouldn't use `F64` on a TPU.
 
 Everything else in `F32` and `F64` is exact: a single `+`, `-`, `*`, `/`, `%`, `sqrt`, `floor`,
 `abs`, negation, `min` or `max`, all defined exactly by IEEE 754, comparisons, `select` and
@@ -860,18 +860,19 @@ with whole exponents, to exponents from −10 to 10.
 | Function | CPU executor | CPU plugin, Linux x86-64 | CPU plugin, macOS (M3 Max) | CUDA plugin, NVIDIA L4 | TPU plugin, v5e |
 |---|---|---|---|---|---|
 | `exp` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 | 0 / – |
-| `log` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 | 0 / – |
-| `sin` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 | 0 / – |
-| `cos` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 | 0 / – |
-| `tanh` | 0 / 0 | 0 / 0 | 0 / 2 | 0 / 0 | 0 / – |
-| `pow` | 0 / 0 | 0 / 1 | 1 / 1 | 0 / 1 | 0 / – |
+| `log` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 | 0 / 8 |
+| `sin` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 | 0 / 9 |
+| `cos` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 | 0 / 9 |
+| `tanh` | 0 / 0 | 0 / 0 | 0 / 2 | 0 / 0 | 0 / 8 |
+| `pow` | 0 / 0 | 0 / 1 | 1 / 1 | 0 / 1 | 0 / 8 |
 
 The CPU executor is the reference: its `F32` functions are correctly rounded, being `StrictMath`'s
 computed in `F64` and rounded once. XLA's `F32` functions are, over these sweeps, nearly as good
 on CPUs and as good on the GPU and the TPU; its `F64` ones are within a rounding or two. The
 tests allow one ulp more than the worst case measured on each platform. On the TPU, whose `F64`
-is emulated, `F64` results are checked within 1 × 10⁻¹² of their size rather than in ulps
-(the dashes). `pow` follows `StrictMath.pow` everywhere, including where C
+is emulated with about 48 bits of precision, `F64` results are checked within 1 × 10⁻¹² of their
+size rather than in ulps; `exp`'s worst case was at the bottom of its range, where precision
+drops to `F32`'s, and is to be measured above it. `pow` follows `StrictMath.pow` everywhere, including where C
 and XLA differ: ±1 to an infinite or NaN power is NaN, not 1.
 
 ## `explain` and memory

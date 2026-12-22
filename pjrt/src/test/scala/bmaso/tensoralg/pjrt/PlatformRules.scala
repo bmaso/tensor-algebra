@@ -46,9 +46,10 @@ object PlatformRules:
 
   /** Google's `libtpu` plugin. Worst cases measured on a TPU v5e: 0 ulps for every F32
     * function; `pow` is the only F32 operation that doesn't handle subnormal arguments. `F64`
-    * is emulated with pairs of `F32`s: its results agree within 1e-12 relative to their size,
-    * and it keeps `F32`'s range, so larger results become infinite, and values smaller than
-    * `F32`'s smallest normal one may become zero. */
+    * is emulated with pairs of `F32`s: its functions are within 8 or 9 ulps, so its results are
+    * checked within 1e-12 of their size, and it keeps `F32`'s range: larger values become
+    * infinite, and values below `F32`'s smallest normal one keep only `F32`'s subnormal
+    * precision, or become zero below about 1.4e-45. */
   val tpu: FloatRules = FloatRules(
     bounds = table(
       ("exp", F32) -> 1, ("log", F32) -> 1, ("sin", F32) -> 1, ("cos", F32) -> 1, ("tanh", F32) -> 1, ("pow", F32) -> 1
