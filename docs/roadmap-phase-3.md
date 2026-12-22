@@ -10,7 +10,7 @@ Each example is also the subject of a post, with video, about how it is written 
 tensor-algebra. So each example's documentation is part of the work, not an afterthought.
 
 **Status:** 3a, the wave equation, is complete ([Waves on a pond](examples/wave.md));
-3b is next. The [examples](examples/README.md) page lists every finished example.
+3b, reaction–diffusion, is under way ([its roadmap](roadmap-phase-3b.md)). The [examples](examples/README.md) page lists every finished example.
 
 ## How phase 3 is organized
 
@@ -77,6 +77,13 @@ not to build or test the library.
 `docs/examples/README.md` lists the examples, each with a still and a line, and the README links
 to it.
 
+**Every example comes with its post kit.** Each example becomes a LinkedIn post and a short
+Substack article, so its mini-phase produces what they need: videos as release assets and as
+web copies under 10 MB, a highlight clip of about 15 seconds, stills sized for the docs
+(1024 × 1024) and for the posts (1080 × 1080 and 1200 × 630), a caption and alt text for each,
+a page written to be borrowed from, and a handoff for the conversation writing the posts, with
+the story, the media and the numbers.
+
 **Every example is measured on every platform.** Covering many platforms is one of the
 library's strengths, so each mini-phase ends with numbers from macOS, Linux on Intel and AMD, an
 NVIDIA GPU and a Google TPU, taken with the harness, as phase 2's were.
@@ -118,6 +125,7 @@ example; the floating-point checking rules; the `docs/examples` pages.
 **3b. Reaction-diffusion: predators and prey.** Two species diffusing and reacting, forming
 spots, stripes and waves of pursuit.
 *Needs:* a state of several fields; diffusion as a stencil; parameters as plain values.
+**Under way:** see the [3b roadmap](roadmap-phase-3b.md).
 
 **3c. Lenia.** Life with smooth kernels and continuous states, whose creatures look alive.
 *Needs:* large kernels, so `crossCorrelate` as a composite that PJRT implements as
