@@ -84,8 +84,28 @@ class PjrtSubnormalSpec extends CatsEffectSuite with NeedsPlugin:
         }
         val verdict = if wrong.isEmpty then "handles" else s"flushes (${wrong.size} of ${actual.size} differ)"
         println(String.format(Locale.ROOT, "subnormals on %s: %-5s %s %s", PjrtTesting.platform, label(o), kind.name, verdict))
-        if !rules.flushesSubnormals(name(o)) then
+        // F64 subnormal values are outside a narrower F64's limits, which the rules cover
+        val covered = kind == ElemKind.F64 && rules.f64Limits.isDefined
+        if !rules.flushesSubnormals(name(o)) && !covered then
           assert(wrong.isEmpty, wrong.take(5).map(i => s"${cols.map(_(i)).mkString("(", ", ", ")")}: got ${actual(i)}").mkString("; "))
       }
+
+  test("F64 values of every size, kept or not"):
+    val sizes = List(1e-310, 1e-300, 1e-100, 1e-40, 1e-38, 1.0, 1e38, 1e39, 1e100, 1e300)
+    val cols  = List(sizes.flatMap(x => List(x, -x)))
+    val m     = mapped(ElemKind.F64, UnaryOp.Abs, cols)
+    PjrtTesting.executor.use(_.compile(Program("f64 range")(EmptyTuple)(_ => m), Sizing.empty).flatMap { c =>
+      c.run(EmptyTuple).use { out =>
+        val t = out.asInstanceOf[HostTensor[Any]]
+        IO(t.toArray(using t.elemType).toList)
+      }
+    }).map { actual =>
+      val kept = cols.head.zip(actual).collect { case (x: Double, a: Double) if x > 0 => s"$x → $a" }
+      println(s"f64 on ${PjrtTesting.platform}: abs keeps ${kept.mkString(", ")}")
+      cols.head.zip(actual).foreach { (x, a) =>
+        val expected = math.abs(x.asInstanceOf[Double])
+        assert(rules.outOfRange(expected) || rules.agrees(ElemKind.F64, expected, a, 0), s"abs($x): got $a")
+      }
+    }
 
 end PjrtSubnormalSpec

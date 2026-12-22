@@ -52,7 +52,7 @@ class PjrtUlpSpec extends CatsEffectSuite with NeedsPlugin:
   for kind <- List(ElemKind.F32, ElemKind.F64); fn <- List("exp", "log", "sin", "cos", "tanh", "pow") do
     test(s"$fn on ${kind.name} is within the platform's bound"):
       val f32     = kind == ElemKind.F32
-      val columns = sweep(fn, f32).map(_.map(x => if f32 then x.toFloat: Any else x: Any).filterNot(FloatRules.isSubnormal))
+      val columns = sweep(fn, f32).map(_.map(x => if f32 then x.toFloat: Any else x: Any).filterNot(FloatRules.isSubnormal).filterNot(rules.outOfRange))
       val n       = columns.map(_.size).min
       val cols    = columns.map(_.take(n))
       val m       = Mapped.build[Any](cols.map(c => MapSuite.constOf(kind, c)), ps => formula(fn, ps.asInstanceOf[List[Scalar[?]]])).asInstanceOf[Mapped[Any]]
@@ -66,7 +66,7 @@ class PjrtUlpSpec extends CatsEffectSuite with NeedsPlugin:
           val expected = ScalarReference.eval(m.formula, k => cols(k)(i))
           val d = (expected, actual(i)) match
             case (e: Float, a: Float)   => FloatRules.ulps(e, a)
-            case (e: Double, a: Double) => if rules.exactF64 then FloatRules.ulps(e, a) else 0L
+            case (e: Double, a: Double) => if rules.outOfRange(e) then 0L else FloatRules.ulps(e, a)
             case _                      => 0L
           (d, i, expected, actual(i))
         }
@@ -75,7 +75,10 @@ class PjrtUlpSpec extends CatsEffectSuite with NeedsPlugin:
         val args  = cols.map(_(at)).mkString(", ")
         println(String.format(Locale.ROOT, "ulps on %s: %-4s %s worst %d at (%s): reference %s, got %s (bound %d, %d values)",
           PjrtTesting.platform, fn, kind.name, java.lang.Long.valueOf(worst), args, expected, got, Integer.valueOf(bound), Integer.valueOf(n)))
-        assert(worst <= bound, s"$fn on ${kind.name}: $worst ulps at ($args), over the bound $bound")
+        if f32 || rules.exactF64 then assert(worst <= bound, s"$fn on ${kind.name}: $worst ulps at ($args), over the bound $bound")
+        else
+          val wrong = distances.filterNot((_, _, e, a) => rules.agrees(kind, e, a, bound))
+          assert(wrong.isEmpty, s"$fn on ${kind.name}: ${wrong.take(5).map((_, i, e, a) => s"(${cols.map(_(i)).mkString(", ")}): $e, got $a").mkString("; ")}")
       }
 
 end PjrtUlpSpec

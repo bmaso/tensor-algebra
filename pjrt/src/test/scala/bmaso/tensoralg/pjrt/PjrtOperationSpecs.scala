@@ -77,5 +77,8 @@ class PjrtSelectSpec         extends SelectSuite(PjrtTesting.executor) with Need
 class PjrtWindowSpec         extends WindowSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtLoopSpec           extends LoopSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtMapSpec            extends MapSuite(PjrtTesting.executor, rules = PjrtTesting.rules) with NeedsPlugin
-class PjrtBlocksSpec         extends BlocksSuite(PjrtTesting.executor) with NeedsPlugin
-class PjrtCompositesSpec      extends CompositesSuite(PjrtTesting.executor) with NeedsPlugin
+// These compile dozens of programs in one test, which takes minutes on a TPU.
+class PjrtBlocksSpec extends BlocksSuite(PjrtTesting.executor) with NeedsPlugin:
+  override val munitIOTimeout = scala.concurrent.duration.Duration(10, "min")
+class PjrtCompositesSpec extends CompositesSuite(PjrtTesting.executor) with NeedsPlugin:
+  override val munitIOTimeout = scala.concurrent.duration.Duration(10, "min")

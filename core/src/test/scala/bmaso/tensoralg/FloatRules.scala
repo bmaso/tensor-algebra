@@ -18,10 +18,16 @@ package bmaso.tensoralg
   * @param flushes         the operations, by name, that don't handle subnormal values: their
   *   results with a subnormal argument aren't checked, and a subnormal result may be zero;
   *   `"*"` for every operation
-  * @param exactF64        whether `F64` is IEEE 754 doubles (not on a TPU, which emulates it)
+  * @param exactF64        whether `F64` is IEEE 754 doubles (not on a TPU, which emulates it):
+  *   if not, `F64` results agree within 1e-12 relative to their size (at least 1) rather than
+  *   in ulps
   * @param f32Tolerance    a whole `F32` formula's tolerance, relative to its largest
   *   intermediate
   * @param f64Tolerance    the same for `F64`
+  * @param f64Limits       on a platform whose `F64` has a narrower range than IEEE 754's, the
+  *   smallest and largest magnitudes it keeps: a result beyond the largest must be an infinity
+  *   of its sign, one below the smallest may be a zero, and results with an argument outside
+  *   the limits, or of a formula whose largest intermediate is beyond them, aren't checked
   */
 final case class FloatRules(
     bounds: Map[(String, ElemKind), Int],
@@ -29,7 +35,8 @@ final case class FloatRules(
     flushes: Set[String],
     exactF64: Boolean,
     f32Tolerance: Double,
-    f64Tolerance: Double
+    f64Tolerance: Double,
+    f64Limits: Option[(Double, Double)] = None
 ):
 
   /** The ulp bound for one operation, by name, on `kind`: 0 for the exact ones. */
@@ -39,11 +46,23 @@ final case class FloatRules(
   /** Whether `op` may treat subnormal values as zero. */
   def flushesSubnormals(op: String): Boolean = flushes("*") || flushes(op)
 
+  /** Whether `x` is an `F64` value outside [[f64Limits]]: not zero, not infinite, and smaller
+    * or larger than the platform's `F64` keeps. */
+  def outOfRange(x: Any): Boolean = (x, f64Limits) match
+    case (d: Double, Some((smallest, largest))) =>
+      d != 0.0 && !d.isInfinite && !d.isNaN && (math.abs(d) < smallest || math.abs(d) > largest)
+    case _ => false
+
   /** Whether `actual` is within `ulps` of `expected`, both values of `kind`. Values of other
-    * kinds are compared exactly. On emulated `F64`, within a relative 1e-12 instead. */
+    * kinds are compared exactly. On emulated `F64`, within 1e-12 relative to the value's size
+    * (at least 1) instead, and
+    * outside [[f64Limits]] as they say. */
   def agrees(kind: ElemKind, expected: Any, actual: Any, ulps: Int): Boolean =
     (kind, expected, actual) match
-      case (ElemKind.F64, e: Double, a: Double) if !exactF64 => FloatRules.near(e, a, 1e-12, 1.0)
+      case (ElemKind.F64, e: Double, a: Double) if outOfRange(e) =>
+        if math.abs(e) > f64Limits.get._2 then a == (if e > 0 then Double.PositiveInfinity else Double.NegativeInfinity)
+        else a == 0.0 || FloatRules.near(e, a, 1e-12, math.abs(e))
+      case (ElemKind.F64, e: Double, a: Double) if !exactF64 => FloatRules.near(e, a, 1e-12, math.abs(e))
       case (ElemKind.F32, e: Float, a: Float)                => FloatRules.ulps(e, a) <= ulps
       case (ElemKind.F64, e: Double, a: Double)              => FloatRules.ulps(e, a) <= ulps
       case _                                                 => expected == actual
@@ -54,7 +73,8 @@ final case class FloatRules(
   def formulaAgrees(expected: Any, actual: Any, scale: Double): Boolean =
     (expected, actual) match
       case (e: Float, a: Float)   => FloatRules.near(e.toDouble, a.toDouble, f32Tolerance, scale)
-      case (e: Double, a: Double) => FloatRules.near(e, a, f64Tolerance, scale)
+      case (e: Double, a: Double) =>
+        f64Limits.exists((_, largest) => scale > largest) || FloatRules.near(e, a, f64Tolerance, scale)
       case _                      => expected == actual
 
 end FloatRules

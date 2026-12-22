@@ -52,10 +52,10 @@ object Harness:
       case flag :: _                  => Left(s"unknown option, or one missing its value: $flag")
     loop(args, Options())
 
-  /** The floating-point measurements in the suites' output: the ulp suite's worst cases and
-    * the subnormal suite's verdicts, one line each. */
+  /** The floating-point measurements in the suites' output: the ulp suite's worst cases, the
+    * subnormal suite's verdicts and which sizes of `F64` values survive, one line each. */
   def floatingPoint(log: List[String]): List[String] =
-    log.filter(l => l.startsWith("ulps on ") || l.startsWith("subnormals on "))
+    log.filter(l => l.startsWith("ulps on ") || l.startsWith("subnormals on ") || l.startsWith("f64 on "))
 
   // --- running ------------------------------------------------------------------------------
 

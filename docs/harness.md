@@ -112,6 +112,18 @@ In the `--out` directory:
 - `snapshots/`: the runs' first and last grids, as PBM images, about 12 MB each at full
   size. They needn't be copied back.
 
+## Every Linux machine
+
+Before the first run on a Linux machine, install three packages:
+
+```
+sudo apt update && sudo apt install -y python3-venv tmux ffmpeg
+```
+
+`python3-venv` is for the env scripts that install plugins from PyPI, `tmux` keeps a run going
+if the connection drops, and `ffmpeg` is for the suites' video tests, which are skipped
+without it (they show as ignored in the suites' counts).
+
 ## On EC2
 
 An x86-64 instance with enough memory for the 10,000 × 10,000 runs, a few GB, and a
@@ -128,6 +140,7 @@ vCPUs and 32 GB. Life's runs take about 15 to 20 minutes; the waves' add to that
 
    ```
    scp target/harness/tensor-algebra-harness-<commit>.tar.gz ubuntu@<host>:
+   ssh ubuntu@<host> 'sudo apt update && sudo apt install -y python3-venv tmux ffmpeg'
    ssh ubuntu@<host> 'tar xzf tensor-algebra-harness-*.tar.gz && tensor-algebra-harness-*/env/linux-cpu.sh --out ~/results'
    scp ubuntu@<host>:'results/*.json' ubuntu@<host>:'results/*.md' ./results-<type>/
    ```
@@ -187,7 +200,7 @@ On the VM, inside `tmux`:
 
 ```
 nvidia-smi                       # the L4, once the driver has finished installing
-sudo apt update && sudo apt install -y python3-venv
+sudo apt update && sudo apt install -y python3-venv tmux ffmpeg
 tar xzf tensor-algebra-harness-<commit>.tar.gz
 tensor-algebra-harness-<commit>/env/nvidia.sh --quick --out ~/results-quick
 tensor-algebra-harness-<commit>/env/nvidia.sh --out ~/results
@@ -209,7 +222,7 @@ A Windows PC with an NVIDIA GPU runs the harness inside WSL2, with Ubuntu 24.04:
    PowerShell lists the GPU.
 2. In PowerShell, `wsl --install -d Ubuntu-24.04` (or `wsl --update` if WSL is installed),
    then open Ubuntu from the Start menu. Never install a Linux NVIDIA driver inside it.
-3. In Ubuntu: `nvidia-smi`, then `sudo apt update && sudo apt install -y python3-venv tmux`.
+3. In Ubuntu: `nvidia-smi`, then `sudo apt update && sudo apt install -y python3-venv tmux ffmpeg`.
 4. Copy the bundle into Ubuntu's own disk, which is much faster than the Windows drive under
    `/mnt/c`, and run it as on any other machine:
 
@@ -275,6 +288,7 @@ gcloud compute tpus tpu-vm ssh tensor-algebra-tpu --zone=$ZONE
 On the TPU VM, inside `tmux`:
 
 ```
+sudo apt update && sudo apt install -y python3-venv tmux ffmpeg
 tar xzf tensor-algebra-harness-<commit>.tar.gz
 tensor-algebra-harness-<commit>/env/tpu.sh --quick --out ~/results-quick
 tensor-algebra-harness-<commit>/env/tpu.sh --out ~/results

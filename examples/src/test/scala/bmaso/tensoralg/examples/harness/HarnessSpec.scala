@@ -120,9 +120,10 @@ class HarnessSpec extends FunSuite:
       "suite bmaso.tensoralg.pjrt.PjrtUlpSpec",
       "ulps on cpu: exp  F32 worst 0 at (1.0): reference 2.7182817, got 2.7182817 (bound 2, 3801 values)",
       "subnormals on cpu: pow   F32 flushes (3 of 40 differ)",
+      "f64 on cpu: abs keeps 1.0E-310 → 1.0E-310",
       "noise"
     )
-    assertEquals(Harness.floatingPoint(log), log.slice(1, 3))
+    assertEquals(Harness.floatingPoint(log), log.slice(1, 4))
 
   test("only failures, totals, timings and hashes are shown; everything is logged"):
     assert(Harness.suiteLineShown("FAILED bmaso.tensoralg.XSpec: boom"))

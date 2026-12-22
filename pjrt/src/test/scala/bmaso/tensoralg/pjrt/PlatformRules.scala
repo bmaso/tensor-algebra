@@ -29,18 +29,36 @@ object PlatformRules:
   )
 
   /** JAX's CUDA plugin. Worst cases measured on an NVIDIA L4: 0 ulps for every F32 function,
-    * 1 for exp, log, sin, cos and pow in F64, 0 for tanh. Subnormal values haven't been checked
-    * on a GPU yet, so results with subnormal arguments aren't. */
+    * 1 for exp, log, sin, cos and pow in F64, 0 for tanh. As on the CPU plugin, `pow` is the
+    * only operation that doesn't handle subnormal arguments (measured on the L4 by
+    * [[PjrtSubnormalSpec]]). */
   val cuda: FloatRules = FloatRules(
     bounds = table(
       ("exp", F32) -> 1, ("log", F32) -> 1, ("sin", F32) -> 1, ("cos", F32) -> 1, ("tanh", F32) -> 1, ("pow", F32) -> 1,
       ("exp", F64) -> 2, ("log", F64) -> 2, ("sin", F64) -> 2, ("cos", F64) -> 2, ("tanh", F64) -> 2, ("pow", F64) -> 2
     ),
     defaultBound = 64,
-    flushes = Set("*"),
+    flushes = Set("pow"),
     exactF64 = true,
     f32Tolerance = 1e-5,
     f64Tolerance = 1e-12
+  )
+
+  /** Google's `libtpu` plugin. Worst cases measured on a TPU v5e: 0 ulps for every F32
+    * function; `pow` is the only F32 operation that doesn't handle subnormal arguments. `F64`
+    * is emulated with pairs of `F32`s: its results agree within 1e-12 relative to their size,
+    * and it keeps `F32`'s range, so larger results become infinite, and values smaller than
+    * `F32`'s smallest normal one may become zero. */
+  val tpu: FloatRules = FloatRules(
+    bounds = table(
+      ("exp", F32) -> 1, ("log", F32) -> 1, ("sin", F32) -> 1, ("cos", F32) -> 1, ("tanh", F32) -> 1, ("pow", F32) -> 1
+    ),
+    defaultBound = 64,
+    flushes = Set("pow"),
+    exactF64 = false,
+    f32Tolerance = 1e-5,
+    f64Tolerance = 1e-11,
+    f64Limits = Some((java.lang.Float.MIN_NORMAL.toDouble, Float.MaxValue.toDouble))
   )
 
   /** A platform whose bounds haven't been measured yet: generous, and the measurements print. */
@@ -50,7 +68,7 @@ object PlatformRules:
   def of(platform: String): FloatRules = platform match
     case "cpu"  => cpu
     case "cuda" => cuda
-    case "tpu" => unmeasured(exactF64 = false)
-    case _     => unmeasured(exactF64 = true)
+    case "tpu"  => tpu
+    case _      => unmeasured(exactF64 = true)
 
 end PlatformRules

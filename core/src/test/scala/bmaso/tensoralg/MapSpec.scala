@@ -28,7 +28,7 @@ abstract class MapSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean 
     * operand, all one length), against the reference model: bit for bit where the rules make
     * `op` exact, otherwise within its ulp bound. Where the rules say `op` doesn't handle
     * subnormal values, results with a subnormal argument aren't checked, and a subnormal result
-    * may be zero. */
+    * may be zero; nor are results with an argument outside the rules' `F64` limits. */
   def checkFormula(kinds: List[ElemKind], columns: List[List[Any]], op: String)(formula: List[Scalar[?]] => Scalar[?]): IO[Unit] =
     val operands = kinds.zip(columns).map((k, vs) => constOf(k, vs))
     val m        = Mapped.build[Any](operands, ps => formula(ps.asInstanceOf[List[Scalar[?]]]).asInstanceOf[Scalar[Any]]).asInstanceOf[Mapped[Any]]
@@ -40,7 +40,8 @@ abstract class MapSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean 
         def ok(e: Any) = rules.agrees(kind, e, actual(i), ulps)
         val flushedOk = rules.flushesSubnormals(op) &&
           (columns.exists(c => FloatRules.isSubnormal(c(i))) || ok(FloatRules.flushed(expected)))
-        if ok(expected) || flushedOk then None
+        val outside   = columns.exists(c => rules.outOfRange(c(i)))
+        if ok(expected) || flushedOk || outside then None
         else Some(s"${columns.map(_(i)).mkString("(", ", ", ")")}: expected $expected, got ${actual(i)}")
       }
       assert(wrong.isEmpty, s"$op on ${kinds.map(_.name).mkString(", ")}, within $ulps ulps:\n  " + wrong.take(20).mkString("\n  "))
