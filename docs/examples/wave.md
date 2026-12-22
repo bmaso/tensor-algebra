@@ -46,12 +46,13 @@ come out slightly square. The nine-point weights make them round.
 ## Three ponds
 
 Each scenario works for a square pond of any size, with its wavelengths and features scaled
-to it. The videos are 2048 × 2048 cells, drawn at 1024 × 1024 pixels, 20 seconds long. Click
-a still to download its video from the
-[release](https://github.com/bmaso/tensor-algebra/releases/tag/examples-wave); any browser or
-video player shows it.
+to it. The videos are 2048 × 2048 cells, 20 seconds long. Each plays under its still, at
+1024 × 1024; click a still to download the full-size video from the
+[release](https://github.com/bmaso/tensor-algebra/releases/tag/examples-wave).
 
 [![Raindrops](wave/wave-raindrops.png)](https://github.com/bmaso/tensor-algebra/releases/download/examples-wave/wave-raindrops.mp4)
+
+https://github.com/user-attachments/assets/d56fe3c2-8848-4986-80a0-e731f1407d18
 
 **Raindrops.** A drop lands every 40 steps somewhere on a walled, slightly damped pond. Its
 rings spread, cross each other's, and reflect off the banks, and the pond slowly fills with a
@@ -60,12 +61,16 @@ computed inside the formula, the same on every executor.
 
 [![Two sources](wave/wave-two-sources.png)](https://github.com/bmaso/tensor-algebra/releases/download/examples-wave/wave-two-sources.mp4)
 
+https://github.com/user-attachments/assets/072d77a5-e662-41fa-ab89-79f540662e3b
+
 **Two sources.** Two points bob in step. Where their waves meet crest to crest they add up;
 where a crest meets a trough they cancel, and calm lines fan out between bands of waves: the
 classic interference pattern. The pond's edges absorb waves instead of reflecting them, so
 the water looks open.
 
 [![Double slit](wave/wave-double-slit.png)](https://github.com/bmaso/tensor-algebra/releases/download/examples-wave/wave-double-slit.mp4)
+
+https://github.com/user-attachments/assets/045d21d7-3e36-40f9-9e5f-169ec19ec988
 
 **Double slit.** A straight wave front rolls in from the left and meets a wall with two gaps.
 Each gap sends out its own rings, and these interfere into fringes, the experiment that
