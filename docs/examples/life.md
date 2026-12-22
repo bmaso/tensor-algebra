@@ -82,7 +82,7 @@ nothing. In the glider grid:
 - the dead cell at `(1, 3)` has 3, so its code is 3;
 - the live cell at `(0, 2)` has 1, so its code is 10.
 
-The same codes come from [`crossCorrelate`](operations.md#crosscorrelate) with a kernel
+The same codes come from [`crossCorrelate`](../operations.md#crosscorrelate) with a kernel
 weighted 9 at the centre, `grid.crossCorrelate(k9)`. It reads more simply, but computes nine
 products per cell on the way; the join needs none.
 
@@ -90,7 +90,7 @@ products per cell on the way; the join needs none.
 
 Whether a cell is alive next depends only on its code, so the rules become an 18-entry
 table, 1 at codes 3 (a birth), 11 and 12 (survivals with 2 and 3 neighbours) and 0
-elsewhere. [`gather`](operations.md#gather) looks each cell's code up in it:
+elsewhere. [`gather`](../operations.md#gather) looks each cell's code up in it:
 
 ```scala
 val rule: Const[U8] =
@@ -176,13 +176,18 @@ comparisons with `select`, and loops. This version is `LifeLoop`.
 
 ### Neighbours as a window
 
-[`reduceWindow`](operations.md#reducewindow) combines each cell with the cells in a window
+[`reduceWindow`](../operations.md#reducewindow) combines each cell with the cells in a window
 around it. A 3 × 3 window centred on the cell, summed, counts the cell itself and its eight
 neighbours; cells beyond the edge read 0, dead, as before:
 
 ```scala
 val s = grid.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)
 ```
+
+`reduceWindow` is a *composite*: it means a window of translations of the grid, summed,
+exactly as phase 1 wrote by hand, but each executor implements it directly, the CPU executor by
+folding views of the grid and PJRT by code XLA fuses into one loop (see
+[composites](../operations.md#composites)).
 
 In the glider grid:
 
@@ -197,7 +202,7 @@ Because the sum counts the cell itself, the rules come down to two cases. A sum 
 either a dead cell with 3 neighbours, a birth, or a live cell with 2, a survival: alive
 either way. A sum of 4 is either a live cell with 3 neighbours, a survival, or a dead cell
 with 4, which stays dead: so the cell stays as it is. Every other sum is dead.
-[`compare`](operations.md#compare) and [`select`](operations.md#select) say exactly that:
+[`compare`](../operations.md#compare) and [`select`](../operations.md#select) say exactly that:
 
 ```scala
 def rule(grid: Expr[U8]): Expr[U8] =
@@ -210,7 +215,7 @@ So the cells at `(2, 2)` and `(1, 2)` survive, the cell at `(1, 3)` is born, and
 
 ### Generations as a loop
 
-A [`Loop`](guide.md#loops) runs the rule generation after generation inside the executor:
+A [`Loop`](../guide.md#loops) runs the rule generation after generation inside the executor:
 
 ```scala
 val grid = Input[U8]("grid", ShapeExpr(_X := Life.Width, _Y := Life.Height))
@@ -285,12 +290,13 @@ over the cores; the loop version's are the simpler, and it takes 44% less time. 
 executor, which computes every node in a pass of its own, the loop version's five passes
 cost more than the classic version's two. On a GPU or a TPU, where the loop version keeps the
 grid in the device's memory and the classic version copies it there and back every
-generation, the loop version is 10 to 17 times faster: 1.8 ms per generation on a TPU v5e.
-Every machine's numbers, and why, are in [Measurements](measurements.md).
+generation, the loop version is 10 to 17 times faster: 1.1 ms per generation on an NVIDIA
+RTX 5070 Ti, and 1.8 ms on a TPU v5e.
+Every machine's numbers, and why, are in [Measurements](../measurements.md).
 
 ## Other automata
 
 The same two steps, encode then look up, run any cellular automaton whose rule depends on a
 small neighbourhood. An elementary (one-dimensional) automaton encodes each cell as
 `4·left + 2·centre + right` with the kernel `[4, 2, 1]`, and looks the code up in its rule's
-8-entry table; see [Encode, then look up](operations.md#encode-then-look-up) for rule 30.
+8-entry table; see [Encode, then look up](../operations.md#encode-then-look-up) for rule 30.

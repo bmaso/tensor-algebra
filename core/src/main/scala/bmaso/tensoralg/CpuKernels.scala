@@ -219,7 +219,7 @@ private[tensoralg] object CpuKernels:
     */
   def compare(a: ViewTree, b: ViewTree, memory: Memory, et: ElemType[?], op: Comparison, dst: HostTensor[?]): Job =
     val kind = et.kind
-    elementwise(List(a, b), memory, dst) { (cs, x, n, dstPos, dstStride) =>
+    elementwise(List(a, b), memory, dst) { (cs, x, n, dstPos, dstStride, _) =>
       CompareLoops.run(
         kind, op,
         cs(0).segment, cs(0).pos(x), cs(0).stride,
@@ -234,7 +234,7 @@ private[tensoralg] object CpuKernels:
     */
   def select(p: ViewTree, onTrue: ViewTree, onFalse: ViewTree, memory: Memory, dst: HostTensor[?]): Job =
     val elem = dst.elemType.byteSize
-    elementwise(List(p, onTrue, onFalse), memory, dst) { (cs, x, n, dstPos, dstStride) =>
+    elementwise(List(p, onTrue, onFalse), memory, dst) { (cs, x, n, dstPos, dstStride, _) =>
       SelectLoops.run(
         elem,
         cs(0).segment, cs(0).pos(x), cs(0).stride,
@@ -244,12 +244,34 @@ private[tensoralg] object CpuKernels:
       )
     }
 
+  /** `dst` = `evaluator`'s formula of the elements at the same index of `sources`, the
+    * operands in order (a scalar operand as a broadcast view of the result's shape).
+    *
+    * Precondition: `dst` is newly allocated, with the result's shape and element type.
+    */
+  def map(sources: List[ViewTree], memory: Memory, evaluator: MapEvaluator, dst: HostTensor[?]): Job =
+    val instance  = evaluator.instance()
+    val segments  = new Array[MemorySegment](sources.size)
+    val positions = new Array[Long](sources.size)
+    val strides   = new Array[Long](sources.size)
+    val rows      = new Rows(dst.shape)
+    elementwise(sources, memory, dst) { (cs, x, n, dstPos, dstStride, coords) =>
+      var k = 0
+      while k < cs.length do
+        segments(k) = cs(k).segment
+        positions(k) = cs(k).pos(x)
+        strides(k) = cs(k).stride
+        k += 1
+      instance.run(segments, positions, strides, n, dst.segment, dstPos, dstStride, rows.rowDim, x, rows.others, coords)
+    }
+
   /** A job computing each element of `dst` from the elements at the same index of `sources`,
-    * a run at a time: `run(cursors, x, n, dstPos, dstStride)` computes elements `x` until
+    * a run at a time: `run(cursors, x, n, dstPos, dstStride, coords)` computes elements `x` until
     * `x + n` of the current row, which lie in one piece of every source (each cursor's
-    * `segment`, `pos(x)` and `stride`), writing them to `dst` from position `dstPos`. */
+    * `segment`, `pos(x)` and `stride`), writing them to `dst` from position `dstPos`;
+    * `coords` are the row's coordinates along the dimensions other than the row's. */
   private def elementwise(sources: List[ViewTree], memory: Memory, dst: HostTensor[?])(
-      run: (Array[RowCursor], Long, Long, Long, Long) => Unit
+      run: (Array[RowCursor], Long, Long, Long, Long, Array[Long]) => Unit
   ): Job =
     val rows     = new Rows(dst.shape)
     val rowStr   = if dst.shape.support.isEmpty then 0L else dst.layout.stride(rows.rowDim)
@@ -277,7 +299,7 @@ private[tensoralg] object CpuKernels:
             cursors(k).seek(x)
             n = math.min(n, cursors(k).remaining(x))
             k += 1
-          run(cursors, x, n, dstPos, rowStr)
+          run(cursors, x, n, dstPos, rowStr, c)
           dstPos += n * rowStr
           x += n
       }

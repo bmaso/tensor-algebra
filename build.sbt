@@ -33,8 +33,11 @@ val testDependencies = Seq(
   "org.scalameta" %% "munit-scalacheck"  % "1.3.1" % Test
 )
 
-// Builds the harness bundle (see docs/harness.md): everything the test suites and the Life
-// comparison need, for a machine with just a JDK.
+// Suites that read the repository's own files, which the harness bundle doesn't carry.
+val SourceSuites = Set("bmaso.tensoralg.examples.wave.WaveDocSpec")
+
+// Builds the harness bundle (see docs/harness.md): everything the test suites and the examples'
+// entries need, for a machine with just a JDK.
 lazy val stage = taskKey[File]("builds target/harness/tensor-algebra-harness-<commit>.tar.gz")
 
 // The root project only aggregates the others, so `sbt test` and `sbt compile` cover them all.
@@ -52,7 +55,7 @@ lazy val root = (project in file("."))
         (core / Test / definedTestNames).value ++
           (pjrt / Test / definedTestNames).value ++
           (examples / Test / definedTestNames).value
-      ).distinct.sorted
+      ).distinct.filterNot(SourceSuites).sorted
       val base   = (ThisBuild / baseDirectory).value
       val head   = Process(Seq("git", "rev-parse", "--short", "HEAD"), base).!!.trim
       val dirty  = Process(Seq("git", "status", "--porcelain", "--untracked-files=no"), base).!!.trim.nonEmpty

@@ -54,24 +54,27 @@ sealed abstract class Expr[E]:
   /** The part of this tensor starting at `from` with shape `size`, re-based so that its
     * coordinates start at 0.
     *
-    * The result's element at index `i` is this tensor's element at `from + i`. A dimension
-    * sliced to size 1 is not in the result's support, so slicing one row out of a matrix
-    * gives a tensor along `_X` only.
+    * The result's element at index `i` is this tensor's element at `from + i·step`: with the
+    * default step, 1 along every dimension, a contiguous part; with a step of 2 along `_X`,
+    * every other element along `_X`. `size` counts the result's elements. A dimension sliced
+    * to size 1 is not in the result's support, so slicing one row out of a matrix gives a
+    * tensor along `_X` only.
     *
-    * The slice must fit inside this tensor: `from(d) + size(d) <= size of this tensor along
-    * d` for every dimension `d`. Where this tensor's size is a number, that is checked here;
-    * where it is a size variable, it is checked when the program is compiled.
+    * The slice must fit inside this tensor: `from(d) + (size(d) - 1)·step(d) < size of this
+    * tensor along d` for every dimension `d`. Where this tensor's size is a number, that is
+    * checked here; where it is a size variable, it is checked when the program is compiled.
     *
-    * @throws IllegalArgumentException if the slice does not fit along a dimension of known size
+    * @throws IllegalArgumentException if a step isn't positive, or the slice does not fit
+    *   along a dimension of known size
     */
-  final def slice(from: Index, size: Shape): Expr[E] =
+  final def slice(from: Index, size: Shape, step: Shape = Shape.ones): Expr[E] =
     val knownSize: Dim => Option[Long] = d =>
       shape(d) match {
         case SizeTerm.Fixed(n)    => Some(n)
         case SizeTerm.Variable(_) => None
       }
-    Slice.misfitIn(from, size, knownSize).foreach(message => throw new IllegalArgumentException(message))
-    new Slice[E](this, from, size)
+    Slice.misfitIn(from, size, step, knownSize).foreach(message => throw new IllegalArgumentException(message))
+    new Slice[E](this, from, size, step)
 
   /** Repeats this tensor along the given dimensions, out to the given sizes.
     *
@@ -200,47 +203,61 @@ sealed abstract class Expr[E]:
       }
       new Reduce[E](this, dims.toList, op)
 
-  /** Each element combined with its neighbours in a window around it: `grid.reduceWindow(Shape(_X
-    * := 3, _Y := 3))(Sum)` gives each cell the sum of the 3×3 block centred on it.
+  /** Each element combined with its neighbours in a window: `grid.reduceWindow(Shape(_X := 3,
+    * _Y := 3))(Sum)` gives each cell the sum of the 3×3 block centred on it.
     *
-    * The result's element at `i` combines, with `op`, this tensor's elements at `i + j − anchor`
-    * for every index `j` of `window`, in `window`'s layout order; positions outside this tensor
-    * read `fill`. The result has this tensor's shape.
+    * The result's element at `i` combines, with `op`, this tensor's elements at
+    * `i·step + offset + j` for every index `j` of the window, in the window's layout order;
+    * positions outside this tensor read `fill`. With the default step, 1, the result has this
+    * tensor's shape; a step greater than 1 gives one result per window, `⌈n / step⌉` along
+    * each stepped dimension, so a 2 × 2 block sum is one operation.
     *
-    * @param window the window's size along each dimension: any dimensions, in this tensor's
+    * A [[Composite]]: its meaning is its decomposition, `windows(size, into, step, offset,
+    * fill)` along scratch dimensions, then `reduce` over them. The CPU executor and the PJRT
+    * executor implement it directly.
+    *
+    * @param size   the window's size along each dimension: any dimensions, in this tensor's
     *   support or not
-    * @param anchor the window position that lines up with each element; by default the
-    *   window's centre, which needs an odd size along every dimension
+    * @param step   how far apart successive windows start; 1 along every dimension by default
+    * @param offset where each window starts relative to its position; by default centred,
+    *   `-(size - 1) / 2`, which needs an odd size along every dimension
     * @param fill   what positions outside this tensor read; by default the identity of `op` (0
     *   for `Sum`, 1 for `Product`, the lowest value for `Max`, the highest for `Min`), so that
     *   they count for nothing
     * @param op     how elements are combined, with `reduce`'s semantics
     * @throws IllegalArgumentException if the window has an even size along a dimension and no
-    *   anchor is given, the anchor lies outside the window, `fill` isn't a valid element value,
-    *   or `op` is `Sum` or `Product` for `Bool`
+    *   offset is given, `fill` isn't a valid element value, `op` is `Sum` or `Product` for
+    *   `Bool`, or a step is greater than 1 and this tensor has a size variable
     */
   final def reduceWindow(using et: ElemType[E])(
-      window: Shape,
-      anchor: Option[Index] = None,
+      size: Shape,
+      step: Shape = Shape.ones,
+      offset: Option[Offset] = None,
       fill: Option[et.Host] = None
   )(op: Reduction): Expr[E] =
     checkArg(
       elemType.kind != ElemKind.Bool || op == Reduction.Max || op == Reduction.Min,
       s"`reduceWindow` with ${op.toString} isn't defined for bool: use Max for any, Min for all, or cast to an integer type to count"
     )
-    val at = anchor.getOrElse {
-      window.support.find(d => window(d) % 2 == 0).foreach { d =>
-        checkArg(false, s"reduceWindow needs an anchor for a window of even size ${window(d)} along ${d.name}")
+    val dims = (size.support.toList ++ step.support.toList ++ offset.toList.flatMap(_.support.toList)).distinct.sortBy(_.ordinal)
+    if dims.isEmpty then this
+    else
+      val at = offset.getOrElse {
+        dims.find(d => size(d) % 2 == 0).foreach { d =>
+          checkArg(false, s"reduceWindow needs an offset for a window of even size ${size(d)} along ${d.name}")
+        }
+        Offset(dims.map(d => d := -(size(d) - 1) / 2)*)
       }
-      Index(window.support.toList.map(d => d := window(d) / 2)*)
-    }
-    checkArg(
-      at.support.forall(d => at(d) < window(d)),
-      s"reduceWindow's anchor ${at.render} lies outside the window ${window.toExpr.render}"
-    )
-    val f = fill.map(et.check).getOrElse(Reduction.identity(op, elemType.kind))
-    if window.elementCount == 1 then this
-    else new ReduceWindow[E](this, window, at, op, f)
+      val f      = fill.map(et.check).getOrElse(Reduction.identity(op, elemType.kind)).asInstanceOf[et.Host]
+      val params = ReduceWindowParams(size, step, at, dims, f, op)
+      // the window's elements along the lowest dimensions this tensor and the window don't use
+      val taken   = shape.entries.map(_._1).toSet ++ dims
+      val scratch = Iterator.iterate(0L)(_ + 1).map(Dim(_)).filterNot(taken).take(dims.size).toList
+      val into    = dims.zip(scratch).toMap
+      val decomposition =
+        try this.windows(size, into, step, Some(at), f).reduce(scratch*)(op)
+        catch case e: IllegalArgumentException => throw new IllegalArgumentException(e.getMessage.replace("windows", "reduceWindow"))
+      new Composite[E](params, List(this), decomposition)
 
   /** This tensor's elements converted to element type `T`: `counts.cast[I32]`.
     *
@@ -528,11 +545,13 @@ end Translate
   * @param input the tensor sliced
   * @param from  where the part starts
   * @param size  the part's shape
+  * @param step  the distance between the input's elements taken, along each dimension
   */
 final class Slice[E] private[tensoralg] (
     val input: Expr[E],
     val from: Index,
-    val size: Shape
+    val size: Shape,
+    val step: Shape = Shape.ones
 ) extends Expr[E]:
 
   def elemType: ElemType[E]   = input.elemType
@@ -541,7 +560,10 @@ final class Slice[E] private[tensoralg] (
 
   override private[tensoralg] def checkSizes(bound: Expr[?] => Shape): Option[String] =
     val inputShape = bound(input)
-    Slice.misfitIn(from, size, d => Some(inputShape(d)))
+    Slice.misfitIn(from, size, step, d => Some(inputShape(d)))
+
+  /** Whether the step is 1 along every dimension. */
+  def contiguous: Boolean = step.support.isEmpty
 
   override def toString: String = s"Slice(${elemType.name}${shape.render} from ${from.render})"
 
@@ -553,12 +575,15 @@ private[tensoralg] object Slice:
     *
     * @param inputSize the input's size along a dimension, if known
     */
-  def misfitIn(from: Index, size: Shape, inputSize: Dim => Option[Long]): Option[String] =
-    val dims = (from.support.toList ++ size.support.toList).distinct.sortBy(_.ordinal)
+  def misfitIn(from: Index, size: Shape, step: Shape, inputSize: Dim => Option[Long]): Option[String] =
+    val dims = (from.support.toList ++ size.support.toList ++ step.support.toList).distinct.sortBy(_.ordinal)
+    val what =
+      if step.support.isEmpty then s"slice from ${from.render} size ${size.toExpr.render}"
+      else s"slice from ${from.render} size ${size.toExpr.render} step ${step.toExpr.render}"
     dims.iterator.flatMap { d =>
-      inputSize(d).filterNot(n => size(d) <= n && from(d) <= n - size(d)).map { n =>
-        s"slice from ${from.render} size ${size.toExpr.render} does not fit inside its input, " +
-          s"which has size $n along ${d.name}"
+      // the element after the last one taken: from + (size - 1)·step + 1, without overflow
+      inputSize(d).filterNot(n => from(d) < n && (size(d) - 1) <= (n - 1 - from(d)) / step(d)).map { n =>
+        s"$what does not fit inside its input, which has size $n along ${d.name}"
       }
     }.nextOption()
 
@@ -692,37 +717,69 @@ private[tensoralg] object Join:
 
 end Join
 
-/** Each element combined with its neighbours in a window; see [[Expr.reduceWindow]].
+/** The parameters of a [[Composite]], one kind per composite, which executors read to
+  * implement it directly. */
+private[tensoralg] sealed trait CompositeParams:
+  /** The composite's name, such as `reduceWindow`. */
+  def name: String
+
+  /** The parameters as `show` prints them. */
+  def describe: String
+
+/** [[Expr.reduceWindow]]'s parameters.
   *
-  * @param input  the tensor reduced
-  * @param window the window's size along each dimension
-  * @param anchor the window position lined up with each element
-  * @param op     how elements are combined
+  * @param dims the windowed dimensions: those of the size, step or offset
+  * @param fill a valid host value of the element type
   */
-final class ReduceWindow[E] private[tensoralg] (
-    val input: Expr[E],
-    val window: Shape,
-    val anchor: Index,
-    val op: Reduction,
-    private val fillValue: Any // a valid host value of the element type
+private[tensoralg] final case class ReduceWindowParams(
+    size: Shape,
+    step: Shape,
+    offset: Offset,
+    dims: List[Dim],
+    fill: Any,
+    op: Reduction
+) extends CompositeParams:
+  val name = "reduceWindow"
+
+  def describe: String =
+    val stepped = if step.support.isEmpty then "" else s" step ${step.toExpr.render}"
+    s"size ${size.toExpr.render}$stepped offset ${offset.render} fill $fill with ${op.name}"
+
+  /** For each window element `j`, in the window's layout order, the offset translating the
+    * input so that its element at `i + offset + j` lands at `i`: `-(offset + j)`. The step
+    * then takes every `step`-th result. */
+  def shifts: List[Offset] =
+    val window = Shape(dims.map(d => d := size(d))*)
+    window.indices.toList.map(j => Offset(dims.map(d => d := -(offset(d) + j(d)))*))
+
+  /** Whether any step is greater than 1. */
+  def stepped: Boolean = step.support.nonEmpty
+
+/** A named composition of core operations: see the design principles. Its meaning is its
+  * `decomposition`, an expression of core operations over its `operands`; an executor either
+  * implements it directly, reading its `params`, or compiles the decomposition instead. Its
+  * children are its operands only, so a program's nodes include the decomposition only where
+  * an executor expands it.
+  *
+  * Built by the composite's own function, such as [[Expr.reduceWindow]], which builds and so
+  * checks the decomposition: the composite's shape and errors are its decomposition's.
+  */
+final class Composite[E] private[tensoralg] (
+    private[tensoralg] val params: CompositeParams,
+    val operands: List[Expr[?]],
+    val decomposition: Expr[E]
 ) extends Expr[E]:
 
-  def elemType: ElemType[E]   = input.elemType
-  def shape: ShapeExpr        = input.shape
-  def children: List[Expr[?]] = List(input)
+  /** The composite's name, such as `reduceWindow`. */
+  def name: String = params.name
 
-  /** What positions outside the input read, untyped, for printing and executors. */
-  private[tensoralg] def fillAny: Any = fillValue
+  def elemType: ElemType[E]   = decomposition.elemType
+  def shape: ShapeExpr        = decomposition.shape
+  def children: List[Expr[?]] = operands
 
-  /** For each window position `j`, in the window's layout order, the offset translating the
-    * input so that its element at `i + j − anchor` lands at `i`: `anchor − j`. */
-  private[tensoralg] def offsets: List[Offset] =
-    val dims = window.support.toList
-    window.indices.toList.map(j => Offset(dims.map(d => d := anchor(d) - j(d))*))
+  override def toString: String = s"Composite($name ${elemType.name}${shape.render})"
 
-  override def toString: String = s"ReduceWindow(${elemType.name}${shape.render} ${window.toExpr.render} ${op.name})"
-
-end ReduceWindow
+end Composite
 
 /** Two tensors compared element by element; see [[Expr.compare]].
   *
@@ -773,30 +830,203 @@ private[tensoralg] object Elementwise:
 
   /** A message if two operands have different numeric sizes along some dimension. */
   def mismatch(op: String, operands: List[Expr[?]]): Option[String] =
-    val dims = operands.flatMap(_.shape.declaredSupport.toList).distinct.sortBy(_.ordinal)
+    labelledMismatch(op, operands.zipWithIndex.map((e, k) => (e, describe(op, k))))
+
+  /** As [[mismatch]], with each operand's description for the message. */
+  def labelledMismatch(op: String, operands: List[(Expr[?], String)]): Option[String] =
+    val dims = operands.flatMap(_._1.shape.declaredSupport.toList).distinct.sortBy(_.ordinal)
     dims.iterator.flatMap { d =>
-      val sizes = operands.map(e => e.shape(d))
+      val sizes = operands.map((e, _) => e.shape(d))
       sizes.zipWithIndex.tail.iterator.collect {
         case (SizeTerm.Fixed(n), k) if (sizes.head match { case SizeTerm.Fixed(m) => m != n; case _ => false }) =>
-          message(op, d, 0, sizes.head.toString, k, n.toString)
+          message(op, d, operands.head._2, sizes.head.toString, operands(k)._2, n.toString)
       }
     }.nextOption() // sizes involving size variables are checked when the program is compiled
 
   /** A message if two operands have different sizes once size variables are bound. */
   def boundMismatch(op: String, operands: List[Expr[?]], bound: Expr[?] => Shape): Option[String] =
-    val shapes = operands.map(bound)
+    labelledBoundMismatch(op, operands.zipWithIndex.map((e, k) => (e, describe(op, k))), bound)
+
+  /** As [[boundMismatch]], with each operand's description for the message. */
+  def labelledBoundMismatch(op: String, operands: List[(Expr[?], String)], bound: Expr[?] => Shape): Option[String] =
+    val shapes = operands.map((e, _) => bound(e))
     val dims   = shapes.flatMap(_.support.toList).distinct.sortBy(_.ordinal)
     dims.iterator.flatMap { d =>
       shapes.zipWithIndex.tail.iterator.collect {
-        case (s, k) if s(d) != shapes.head(d) => message(op, d, 0, shapes.head(d).toString, k, s(d).toString)
+        case (s, k) if s(d) != shapes.head(d) =>
+          message(op, d, operands.head._2, shapes.head(d).toString, operands(k)._2, s(d).toString)
       }
     }.nextOption()
 
-  private def message(op: String, d: Dim, a: Int, aSize: String, b: Int, bSize: String): String =
-    s"$op needs its operands to have the same shape, but ${describe(op, a)} has size $aSize along ${d.name} " +
-      s"and ${describe(op, b)} has $bSize"
+  private def message(op: String, d: Dim, a: String, aSize: String, b: String, bSize: String): String =
+    s"$op needs its operands to have the same shape, but $a has size $aSize along ${d.name} " +
+      s"and $b has $bSize"
 
 end Elementwise
+
+/** Each element computed from its operands' elements at the same index by a formula; see
+  * [[map]].
+  *
+  * @param operands the tensors whose elements are the formula's parameters, by parameter
+  *   index; those whose shape has no support (scalar operands) apply to every element. A
+  *   blocked operand as written stands for one operand per block element the formula uses,
+  *   each a slice of it at that element, so executors see only tensors
+  * @param formula  the formula, of the operands' [[ScalarParam]]s
+  * @param written  the operands as written in the `map`, for printing
+  * @param origins  for each parameter index, the written operand it comes from, and for a
+  *   block element, its index in the block
+  */
+final class Mapped[R] private[tensoralg] (
+    val operands: List[Expr[?]],
+    val formula: Scalar[R],
+    val written: List[Expr[?] | Blocked[?]],
+    val origins: IArray[(Int, Option[Index])]
+) extends Expr[R]:
+
+  def elemType: ElemType[R] = formula.elemType
+
+  /** The operands, then any blocked operand as written that the operands are slices of, so a
+    * program's nodes include what `show` prints. */
+  def children: List[Expr[?]] =
+    (operands ++ written.collect { case b: Blocked[?] => b.expr }).distinct
+
+  /** The operands that aren't scalar, with their descriptions for messages. */
+  private[tensoralg] def shaped: List[(Expr[?], String)] =
+    operands.zipWithIndex.collect { case (e, k) if !Mapped.isScalar(e) => (e, s"operand ${origins(k)._1 + 1}") }
+
+  val shape: ShapeExpr = shaped.headOption.fold(ShapeExpr.scalar)(_._1.shape)
+
+  /** The dimensions the formula reads positions along. */
+  private[tensoralg] lazy val positions: List[Dim] =
+    ScalarNodes.inOrder(formula).collect { case p: ScalarPosition => p.dim }.distinct
+
+  /** The name each parameter is printed as: the written operand's letter, and for a block
+    * element its index, `a(_U := 1, _V := 1)`. */
+  private[tensoralg] def paramName(k: Int): String =
+    val (w, at) = origins(k)
+    val letter  = ScalarPrinter.letter(w)
+    // every block dimension, coordinates of 0 included
+    val dims = written(w) match
+      case b: Blocked[?] => b.expr.shape.entries.map(_._1).filterNot(b.over)
+      case _             => Nil
+    at.fold(letter)(i => s"$letter(${dims.map(d => s"${d.name} := ${i(d)}").mkString(", ")})")
+
+  override private[tensoralg] def checkSizes(bound: Expr[?] => Shape): Option[String] =
+    Elementwise.labelledBoundMismatch("map", shaped, bound).orElse {
+      val out = bound(this)
+      positions.find(d => out(d) > Int.MaxValue).map { d =>
+        s"position along ${d.name} needs a size of at most ${Int.MaxValue}, but the result has ${out(d)}"
+      }
+    }
+
+  override def toString: String = s"Mapped(${elemType.name}${shape.render})"
+
+end Mapped
+
+private[tensoralg] object Mapped:
+
+  /** The most operands a `map` is written with. */
+  val MaxOperands = 10
+
+  /** Whether `e` is a scalar operand: its declared shape has no support. */
+  def isScalar(e: Expr[?]): Boolean = e.shape.entries.isEmpty
+
+  /** A `map` of plain operands, each the parameter of its index, with `formula` used as is:
+    * for building formulas directly, as the tests do. */
+  def plain[R](operands: List[Expr[?]], formula: Scalar[R]): Mapped[R] =
+    new Mapped[R](operands, formula, operands, IArray.from(operands.indices.map(k => (k, None))))
+
+  /** A `map` of `written` operands by the formula `f` builds from their arguments: a
+    * [[Scalar]] for a tensor, a [[Block]] for a blocked tensor.
+    * @throws IllegalArgumentException if a blocked operand's block has sizes that aren't
+    *   known or too many elements, the operands that aren't scalar have different sizes along
+    *   a dimension of known size, or the formula uses `position` with only scalar operands
+    */
+  def build[R](written: List[Expr[?] | Blocked[?]], f: List[Any] => Scalar[R]): Expr[R] =
+    checkArg(written.nonEmpty && written.size <= MaxOperands, s"map takes 1 to $MaxOperands operands")
+    val operands = scala.collection.mutable.ArrayBuffer.empty[Expr[?]]
+    val origins  = scala.collection.mutable.ArrayBuffer.empty[(Int, Option[Index])]
+    def param(e: Expr[?], origin: (Int, Option[Index])): Scalar[?] =
+      val p = new ScalarParam(operands.size, e.elemType)
+      operands += e
+      origins += origin
+      p
+    val args: List[Any] = written.zipWithIndex.map {
+      case (b: Blocked[?], k) => block(b, k, param)
+      case (e: Expr[?], k)    => param(e, (k, None))
+    }
+    val built = f(args)
+    // only the parameters the formula uses, renumbered in the order of the operands as
+    // written (block elements are made as the formula asks for them, after the tensors'
+    // parameters); a formula that uses none keeps the first operand, for its shape
+    val used = ScalarNodes.inOrder(built).collect { case p: ScalarParam[?] => p.index }.distinct
+      .sortBy(k => (origins(k)._1, k)) match
+      case Nil if operands.nonEmpty => List(0)
+      case us                       => us
+    val formula =
+      if used == operands.indices.toList then built
+      else
+        val renumber = used.zipWithIndex.toMap
+        ScalarNodes.substitute(built, {
+          case p: ScalarParam[?] => Some(new ScalarParam(renumber(p.index), p.elemType))
+          case _                 => None
+        }).asInstanceOf[Scalar[R]]
+    val m = new Mapped[R](used.map(operands), formula, written, IArray.from(used.map(origins)))
+    Elementwise.labelledMismatch("map", m.shaped).foreach(message => throw new IllegalArgumentException(message))
+    checkArg(
+      m.positions.isEmpty || m.shaped.nonEmpty,
+      "position needs a map whose result has a shape; this map's operands are all scalars"
+    )
+    m
+
+  /** The block a blocked operand gives the formula: its elements made on demand, each a new
+    * parameter for the operand at that element. */
+  private def block(b: Blocked[?], k: Int, param: (Expr[?], (Int, Option[Index])) => Scalar[?]): Block[Any] =
+    val x       = b.expr.asInstanceOf[Expr[Any]]
+    val entries = x.shape.entries.filterNot((d, _) => b.over(d))
+    val sizes = entries.map {
+      case (d, SizeTerm.Fixed(n)) => d := n
+      case (d, SizeTerm.Variable(sz)) =>
+        checkArg(false, s"a block's sizes must be known, but operand ${k + 1} has size ${sz.name} along ${d.name}")
+        d := 1L
+    }
+    val shape = Shape(sizes*)
+    checkArg(
+      shape.elementCount <= Block.MaxElements,
+      s"a block of ${shape.elementCount} elements is too large for a formula (at most ${Block.MaxElements}): " +
+        "iterate over more of its dimensions"
+    )
+    new Block[Any](shape, i => param(element(x, i, shape), (k, Some(i))).asInstanceOf[Scalar[Any]])
+
+  /** `x` at index `i` along the block's dimensions `blockShape`, as a tensor of the other
+    * dimensions. Where `x` is joined along a block dimension, the part `i` falls in is taken,
+    * so a block of [[windows]] reads each element's translation itself; a block dimension
+    * left is sliced, which needs `x`'s sizes to be known.
+    */
+  private def element(x: Expr[Any], i: Index, blockShape: Shape): Expr[Any] =
+    x match
+      case j: Join[?] if blockShape.support.contains(j.dim) =>
+        val parts  = j.parts.asInstanceOf[List[Expr[Any]]]
+        val sizes  = parts.map(p => p.shape(j.dim) match { case SizeTerm.Fixed(n) => n; case _ => 1L })
+        val starts = sizes.scanLeft(0L)(_ + _)
+        val k      = starts.lastIndexWhere(_ <= i(j.dim), sizes.size - 1)
+        val rest   = Index(i.support.toList.map(d => d := (if d == j.dim then i(d) - starts(k) else i(d)))*)
+        val inner  = Shape(blockShape.support.toList.map(d => d := (if d == j.dim then sizes(k) else blockShape(d)))*)
+        element(parts(k), rest, inner)
+      case _ =>
+        val left = blockShape.support.toList.filter(d => x.shape.entries.exists(_._1 == d))
+        if left.isEmpty then x
+        else
+          val size = Shape(x.shape.entries.map {
+            case (d, _) if left.contains(d) => d := 1L
+            case (d, SizeTerm.Fixed(n))     => d := n
+            case (d, SizeTerm.Variable(sz)) =>
+              checkArg(false, s"a block of this tensor needs its sizes known, but it has size ${sz.name} along ${d.name}")
+              d := 1L
+          }*)
+          x.slice(Index(left.map(d => d := i(d))*), size)
+
+end Mapped
 
 /** This tensor's elements combined along some dimensions; see [[Expr.reduce]].
   *

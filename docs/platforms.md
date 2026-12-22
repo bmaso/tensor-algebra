@@ -13,7 +13,7 @@ with its SHA-256, and checked against it when it is fetched.
 |---|---|---|---|---|
 | macOS on Apple silicon | XLA's CPU plugin | built from XLA `24504bf`, a release asset of this repository | 0.120 | by hand, every slice |
 | Linux on x86-64 | XLA's CPU plugin | the same, built on Ubuntu 24.04 | 0.120 | in CI, every push; EC2 (Intel and AMD) |
-| NVIDIA GPUs on Linux | JAX's CUDA plugin, `jax-cuda13-pjrt` or `jax-cuda12-pjrt` 0.12.1 | PyPI, with NVIDIA's libraries | 0.118 | by hand, an L4 on Google Cloud |
+| NVIDIA GPUs on Linux | JAX's CUDA plugin, `jax-cuda13-pjrt` or `jax-cuda12-pjrt` 0.12.1 | PyPI, with NVIDIA's libraries | 0.118 | by hand, an L4 on Google Cloud and an RTX 5070 Ti under WSL2 |
 | Google Cloud TPUs | Google's `libtpu` 0.0.55 | PyPI | 0.120 | by hand, a TPU v5e |
 
 Results are the same on all of them, with the exceptions in the guide's
@@ -98,8 +98,8 @@ or the test suite, creates more than one. The harness's `env/nvidia.sh` does all
 - **EC2:** a `g6.xlarge` (one L4) with the Deep Learning Base OSS Nvidia Driver GPU AMI
   (Ubuntu 24.04). Not yet tried: the account's GPU quota wasn't granted.
 - **Windows with an NVIDIA GPU:** through WSL2, with Ubuntu 24.04 inside it and the Windows
-  driver, which WSL2 shares with Linux; never install a Linux NVIDIA driver inside WSL2. This
-  route has been set up, but no measurements were taken through it.
+  driver, which WSL2 shares with Linux; never install a Linux NVIDIA driver inside WSL2. The
+  RTX 5070 Ti measurements were taken this way, and WSL2 cost nothing measurable.
 
 GPUs on both clouds need quota first, which a new account usually doesn't have; see
 [Troubleshooting](#troubleshooting).

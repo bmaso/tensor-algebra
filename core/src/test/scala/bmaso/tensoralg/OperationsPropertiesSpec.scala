@@ -198,6 +198,9 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
 
   // --- crossCorrelate -----------------------------------------------------------------------
 
+  /** The offset of a kernel lined up at `anchor`: `-anchor`. */
+  private def offsetOf(anchor: Index): Offset = Offset(anchor.support.toList.map(d => d := -anchor(d))*)
+
   /** A tensor shape, a kernel shape of 1 to 3 dimensions with sizes 1 to 3, an anchor in it,
     * and a fill value. */
   private val genCorrelation: Gen[(Shape, Shape, Index, Long)] =
@@ -228,12 +231,12 @@ class OperationsPropertiesSpec extends ScalaCheckSuite:
       val f64Kernel = Const.tabulate[F64](ks)(j => kernel(j) / 3.0)
       for (executor, how) <- List((CpuExecutor.resource[IO], "views"), (materializing, "materialized"), (chunked, "chunked")) do
         assertEquals(
-          resultSync[I64](s, executor)(values)(_.crossCorrelate(i64Kernel, Some(anchor), fill)),
+          resultSync[I64](s, executor)(values)(_.crossCorrelate(i64Kernel, Some(offsetOf(anchor)), fill)),
           i64Expected,
           how
         )
         assertEquals(
-          bits(resultSync[F64](s, executor)(i => values(i) / 7.0)(_.crossCorrelate(f64Kernel, Some(anchor), fill.toDouble))),
+          bits(resultSync[F64](s, executor)(i => values(i) / 7.0)(_.crossCorrelate(f64Kernel, Some(offsetOf(anchor)), fill.toDouble))),
           bits(f64Expected),
           how
         )

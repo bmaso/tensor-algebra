@@ -1,6 +1,9 @@
 # Shared by the env/ scripts: finding or installing a JDK, and checking the plugin.
 # Sourced, not run.
 
+# XLA's informational logs, which fill the suites' log, are left out; warnings and errors stay.
+export TF_CPP_MIN_LOG_LEVEL="${TF_CPP_MIN_LOG_LEVEL:-1}"
+
 # The major version of the java at $1: 25 for "25.0.1", 1 for "1.8.0".
 java_major() {
   "$1" -version 2>&1 | awk -F'"' '/version/ { split($2, v, "."); print v[1]; exit }'

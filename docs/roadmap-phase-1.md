@@ -219,7 +219,7 @@ and a planner (fusion, tiling, dividing the work) is where performance belongs.
 - The README became a short front page (status, a quick start, the core ideas), with three
   documents in `docs/`: a [guide](guide.md) to the API, an [operations reference](operations.md)
   with one entry per operation (signature, what it computes, shape rules, errors with their
-  messages, how the CPU executor stores it, an example), and a [Life walkthrough](life.md).
+  messages, how the CPU executor stores it, an example), and a [Life walkthrough](examples/life.md).
 - Every example with a stated result is computed by a test (`DocExamplesSpec` in `core`,
   `LifeDocSpec` in `examples`) and checked against the text.
 - A Scaladoc pass over the public API of both subprojects; `sbt doc` fails on warnings, and

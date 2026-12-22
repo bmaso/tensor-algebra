@@ -1,9 +1,10 @@
 # The environment harness
 
-The harness runs the whole test suite and the Life comparison on a machine, with nothing but
-a JDK there, and writes a results file. It is how the measurements in
-[Measurements](measurements.md) are taken on machines other than the one the code is written
-on: Linux on EC2, an NVIDIA GPU and a TPU on Google Cloud. What each platform's plugin needs,
+The harness runs the whole test suite and the examples' *entries* on a machine, with nothing
+but a JDK there, and writes a results file. Each entry is one example's runs, its check of
+what must agree, and its tables: Life's comparison, from phase 2, and the waves'. It is how
+the measurements in [Measurements](measurements.md) are taken on machines other than the one
+the code is written on: Linux on EC2, an NVIDIA GPU and a TPU on Google Cloud. What each platform's plugin needs,
 outside the harness, is in [Platforms](platforms.md).
 
 ## The bundle
@@ -15,7 +16,7 @@ tensor-algebra-harness-<commit>/
   lib/          every jar the library, its tests and the examples need
   suites.txt    the test suites, by class name
   commit.txt    the commit it was built from, with "-dirty" if the working tree had changes
-  bin/harness   runs the suites and the comparison
+  bin/harness   runs the suites and the entries
   env/          one script per kind of machine, which sets it up and runs bin/harness
   pjrt/         fetch-plugin.sh, plugins.txt and the CUDA lock files, to fetch and check the
                 PJRT plugins
@@ -50,29 +51,78 @@ Each `env/` script:
      JDK, and the plugin's checksum;
    - runs every test suite in a JVM of its own, with `TENSORALG_REQUIRE_PLUGIN=1`, so the
      PJRT suites fail rather than skip if the plugin doesn't load;
-   - runs the four Life runs of [Measurements](measurements.md), each in its own JVM: both
-     programs on the PJRT executor (10,000 × 10,000, 10 generations of warm-up and 100
-     timed), then on the CPU executor (2 and 20);
-   - checks that within each executor both programs end with the same grid, and that it is
-     the grid the macOS runs ended with.
+   - collects the suites' floating-point measurements: each function's worst case in ulps,
+     and which operations handle subnormal values;
+   - runs each entry's runs, each in its own JVM, and its check (below).
 
-Options, for every script: `--quick` runs the comparison on a 1,000 × 1,000 grid with few
-generations, to check the harness itself in a minute or two; `--name NAME` names the results;
-`--out DIR` is where they go (`./results` by default). The exit code is 1 if a suite or a
-run failed, or the grids didn't agree.
+Options, for every script: `--quick` makes every entry's runs short, to check the harness
+itself in a few minutes; `--entries life,wave` runs only the entries named, all of them by
+default, so that a session on a rented machine can skip what it doesn't need;
+`--name NAME` names the results; `--out DIR` is where they go (`./results` by default). The
+exit code is 1 if a suite or a run failed, or an entry's check found a problem.
+
+XLA's informational logs are turned off with `TF_CPP_MIN_LOG_LEVEL=1`, which the `env/`
+scripts set unless it is already set; warnings and errors still reach the logs.
+
+## The entries
+
+**Life** runs the four runs of [Measurements](measurements.md), with `LifeMain`: both
+programs on the PJRT executor (10,000 × 10,000, 10 generations of warm-up and 100 timed),
+then on the CPU executor (2 and 20). Its check: within each executor both programs end with
+the same grid, and it is the grid the macOS runs ended with. Quick mode uses a 1,000 × 1,000
+grid, with no comparison with macOS.
+
+**Waves** runs `WaveBench`, which compiles a loop, runs its warm-up, then times its steps
+with the state kept on the device, copying it to the host once, at the end:
+
+| Runs | PJRT | CPU executor |
+|---|---|---|
+| the double slit's whole step | 8192 × 8192, 50 steps of warm-up, 1,000 timed | 8192 × 8192, 5 and 50 |
+| the stencil, three ways | 8192 × 8192, 50 and 1,000 each | 4096 × 4096, 2 and 20 each |
+| the check: every scenario | 1024 × 1024, 100 and 400 each | the same |
+
+The stencil is the step without damping or sources, written the three ways of
+`Stencils`: one `map` with a 3 × 3 block, ten operands, and windows reduced before a `map`.
+Each run ends with the statistics of the final state: the energy, the sum of the heights and
+the largest height. The check:
+
+- the check's statistics agree between the executors, scenario by scenario;
+- on each executor, the other two stencils' statistics agree with the block's;
+- every run's statistics agree with the same run's on macOS, recorded in `WaveEntry` from
+  the runs in [Measurements](measurements.md#macos-apple-m3-max-1).
+
+They agree within 1e-3 of the larger for the energy and the peak, and 1e-2 for the sum,
+which is a small remainder of large waves up and down. The scheme is linear and stable, so
+small differences in rounding or in `sin` don't grow; a platform outside these bounds
+computes the physics differently. Quick mode uses 2048 × 2048 with a tenth of the steps (the
+CPU executor's stencils at 1024 × 1024), and the check is the same, compared with macOS's
+too.
 
 ## The results
 
 In the `--out` directory:
 
-- `results-<name>-<host>-<date>.json`: the machine, the suites' counts, each run's numbers
-  and any problems;
-- `results.md`: a line describing the machine, and the rows for the table in
-  [Measurements](measurements.md);
-- `suites.log` and `life-<executor>-<program>.log`: everything each JVM printed;
-- `runs/`: each run's `LifeMain --json` file;
+- `results-<name>-<host>-<date>.json`: the machine, the suites' counts, the floating-point
+  measurements, each entry's runs and their numbers, and any problems;
+- `results.md`: a line describing the machine, then each entry's tables in the format of
+  [Measurements](measurements.md), the floating-point lines and any problems;
+- `suites.log` and `<entry>-<executor>-<program>.log`, such as `life-pjrt-loop.log` and
+  `wave-cpu-double-slit.log`: everything each JVM printed;
+- `runs/`: each run's JSON file, named the same way;
 - `snapshots/`: the runs' first and last grids, as PBM images, about 12 MB each at full
   size. They needn't be copied back.
+
+## Every Linux machine
+
+Before the first run on a Linux machine, install three packages:
+
+```
+sudo apt update && sudo apt install -y python3-venv tmux ffmpeg
+```
+
+`python3-venv` is for the env scripts that install plugins from PyPI, `tmux` keeps a run going
+if the connection drops, and `ffmpeg` is for the suites' video tests, which are skipped
+without it (they show as ignored in the suites' counts).
 
 ## On EC2
 
@@ -81,7 +131,7 @@ recent glibc: the plugin is built on Ubuntu 24.04, so use the **Ubuntu Server 24
 (x86-64)** AMI. Amazon Linux 2023's glibc is older than the plugin needs.
 
 The Linux measurements use a `c7i.4xlarge` (Intel) and a `c7a.4xlarge` (AMD), each with 16
-vCPUs and 32 GB. A full run takes about 15 to 20 minutes.
+vCPUs and 32 GB. Life's runs take about 15 to 20 minutes; the waves' add to that.
 
 1. Build the bundle on your own machine, from a clean commit: `sbt stage`.
 2. Launch the instance in the EC2 console: the Ubuntu 24.04 AMI, the instance type, your SSH
@@ -90,6 +140,7 @@ vCPUs and 32 GB. A full run takes about 15 to 20 minutes.
 
    ```
    scp target/harness/tensor-algebra-harness-<commit>.tar.gz ubuntu@<host>:
+   ssh ubuntu@<host> 'sudo apt update && sudo apt install -y python3-venv tmux ffmpeg'
    ssh ubuntu@<host> 'tar xzf tensor-algebra-harness-*.tar.gz && tensor-algebra-harness-*/env/linux-cpu.sh --out ~/results'
    scp ubuntu@<host>:'results/*.json' ubuntu@<host>:'results/*.md' ./results-<type>/
    ```
@@ -102,7 +153,7 @@ whatever happens to the connection, start it with `nohup … > harness.out 2>&1 
 
 ## On a GPU machine
 
-`env/nvidia.sh` runs the harness with JAX's CUDA PJRT plugin, so the comparison's PJRT runs are
+`env/nvidia.sh` runs the harness with JAX's CUDA PJRT plugin, so the entries' PJRT runs are
 on the GPU; the CPU executor's runs are still on the host's CPU. It:
 
 1. checks that `nvidia-smi` can reach a GPU, and reads the newest CUDA version its driver
@@ -149,7 +200,7 @@ On the VM, inside `tmux`:
 
 ```
 nvidia-smi                       # the L4, once the driver has finished installing
-sudo apt update && sudo apt install -y python3-venv
+sudo apt update && sudo apt install -y python3-venv tmux ffmpeg
 tar xzf tensor-algebra-harness-<commit>.tar.gz
 tensor-algebra-harness-<commit>/env/nvidia.sh --quick --out ~/results-quick
 tensor-algebra-harness-<commit>/env/nvidia.sh --out ~/results
@@ -163,6 +214,27 @@ gcloud compute scp --recurse tensoralg-gpu:~/results ~/tensor-algebra-results/gp
 gcloud compute instances delete tensoralg-gpu --zone=$ZONE
 ```
 
+### On Windows, through WSL2
+
+A Windows PC with an NVIDIA GPU runs the harness inside WSL2, with Ubuntu 24.04:
+
+1. In Windows, update the NVIDIA driver (580 or newer, for CUDA 13); `nvidia-smi` in
+   PowerShell lists the GPU.
+2. In PowerShell, `wsl --install -d Ubuntu-24.04` (or `wsl --update` if WSL is installed),
+   then open Ubuntu from the Start menu. Never install a Linux NVIDIA driver inside it.
+3. In Ubuntu: `nvidia-smi`, then `sudo apt update && sudo apt install -y python3-venv tmux ffmpeg`.
+4. Copy the bundle into Ubuntu's own disk, which is much faster than the Windows drive under
+   `/mnt/c`, and run it as on any other machine:
+
+   ```
+   cp /mnt/c/Users/<user>/Downloads/tensor-algebra-harness-<commit>.tar.gz ~
+   tar xzf tensor-algebra-harness-<commit>.tar.gz
+   tensor-algebra-harness-<commit>/env/nvidia.sh --out ~/results
+   ```
+
+Keep Windows from sleeping during the run. Afterwards, `wsl --shutdown` in PowerShell frees
+WSL2's memory. The RTX 5070 Ti measurements were taken this way.
+
 ### On EC2
 
 A **`g6.xlarge`** (one L4, 4 vCPUs, 16 GB) with the **Deep Learning Base OSS Nvidia Driver
@@ -175,7 +247,7 @@ installed.
 
 ## On a Google Cloud TPU VM
 
-`env/tpu.sh` runs the harness with Google's `libtpu` PJRT plugin, so the comparison's PJRT
+`env/tpu.sh` runs the harness with Google's `libtpu` PJRT plugin, so the entries' PJRT
 runs are on the TPU; the CPU executor's runs are on the VM's CPU. It:
 
 1. checks for TPU devices (`/dev/vfio/*` on v5e and later, `/dev/accel*` on older TPUs), and
@@ -216,6 +288,7 @@ gcloud compute tpus tpu-vm ssh tensor-algebra-tpu --zone=$ZONE
 On the TPU VM, inside `tmux`:
 
 ```
+sudo apt update && sudo apt install -y python3-venv tmux ffmpeg
 tar xzf tensor-algebra-harness-<commit>.tar.gz
 tensor-algebra-harness-<commit>/env/tpu.sh --quick --out ~/results-quick
 tensor-algebra-harness-<commit>/env/tpu.sh --out ~/results

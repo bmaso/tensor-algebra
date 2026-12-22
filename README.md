@@ -1,22 +1,24 @@
 # Tensor Algebra
 
 A Scala 3 library for describing tensor computations as programs, then compiling and running
-them on different hardware. A program is an inspectable graph of a few primitive operations,
+them on different hardware. A program is an inspectable graph of a small core of operations,
 written once for any problem size; an executor binds the sizes, plans the work and runs it,
 inside cats-effect.
 
-**Status:** phase 2 is complete. There are two executors: a single-threaded CPU executor,
-the reference every other result is checked against, and a PJRT executor, which translates
-programs to StableHLO and runs them through XLA on CPUs, NVIDIA GPUs and Google TPUs. Twelve
-primitive operations, loops that keep their state on the device, and Conway's Game of Life,
-written two ways, as a worked example.
+**Status:** phase 2 is complete, and phase 3, a series of worked examples, is under way; its
+first mini-phase, the wave example, is complete. There are two executors: a single-threaded
+CPU executor, the reference every other result is checked against, and a PJRT executor, which
+translates programs to StableHLO and runs them through XLA on CPUs, NVIDIA GPUs and Google
+TPUs. Twelve core operations, a composite and helpers, among them `map` for element-wise
+formulas, with windows and blocks for stencils; loops that keep their state on the device;
+and two [worked examples](docs/examples/README.md), Conway's Game of Life and waves on a pond.
 
-| Platform | PJRT plugin | Tested | Life, loop version, 10,000 × 10,000 |
-|---|---|---|---|
-| macOS on Apple silicon | XLA's CPU plugin | every slice, by hand | 13.6 ms per generation (M3 Max) |
-| Linux on x86-64 | XLA's CPU plugin | every push, in CI | 7.5 ms (EC2 c7i, Intel) |
-| NVIDIA GPUs on Linux | JAX's CUDA plugin | by hand | 3.5 ms (L4) |
-| Google Cloud TPUs | Google's `libtpu` | by hand | 1.8 ms (TPU v5e) |
+| Platform | PJRT plugin | Tested | Life, loop version, 10,000 × 10,000 | Waves, double slit, 8192 × 8192 |
+|---|---|---|---|---|
+| macOS on Apple silicon | XLA's CPU plugin | every slice, by hand | 13.6 ms per generation (M3 Max) | 17.3 ms per step (M3 Max) |
+| Linux on x86-64 | XLA's CPU plugin | every push, in CI | 7.5 ms (EC2 c7i, Intel) | 29.0 ms (EC2 c7i, Intel) |
+| NVIDIA GPUs on Linux | JAX's CUDA plugin | by hand | 1.1 ms (RTX 5070 Ti), 3.5 ms (L4) | 3.01 ms (RTX 5070 Ti), 8.55 ms (L4) |
+| Google Cloud TPUs | Google's `libtpu` | by hand | 1.8 ms (TPU v5e) | 6.05 ms (TPU v5e) |
 
 Every platform passes the whole test suite and computes the same results, with the few
 exceptions in [Differences between platforms](docs/guide.md#differences-between-platforms).
@@ -99,10 +101,19 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
 - **Typed elements.** `U8`, `I32`, `I64`, `F32`, `F64` and `Bool`, with the arithmetic a GPU
   uses: integers wrap around, floating point is IEEE 754.
   [Element types](docs/guide.md#element-types)
-- **Programs are data.** Operations build nodes of a graph (`translate`, `slice`, `broadcast`,
-  `reshape`, `pivot`, `join`, `reduce`, `reduceWindow`, `cast`, `gather`, `compare` and
-  `select`, and the derived `matmul` and `crossCorrelate`), checked as they are written.
-  Building a program computes nothing. [Programs](docs/guide.md#programs) ·
+- **Programs are data.** Operations build nodes of a graph (the core operations `translate`,
+  `slice`, `broadcast`, `reshape`, `pivot`, `join`, `reduce`, `cast`, `gather`, `compare`,
+  `select` and `map`; the composite `reduceWindow`, which executors implement directly; and the
+  helpers `windows`, `matmul` and `crossCorrelate`), checked as they are
+  written. Building a program computes nothing.
+- **Formulas, once per element.** `map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)`
+  writes element-wise arithmetic as a Scala lambda over symbolic scalars, which builds a
+  formula rather than computing; executors translate it, the CPU executor into one pass over
+  memory and the PJRT executor into StableHLO that XLA fuses into one kernel. A formula can
+  also take a *block*, such as each cell's 3 × 3 neighbourhood from `windows`, and read the
+  element's `position`, so a stencil with walls and sources is still one pass.
+  [Element-wise formulas](docs/guide.md#element-wise-formulas-with-map) ·
+  [Windows, blocks and positions](docs/guide.md#windows-blocks-and-positions) · [Programs](docs/guide.md#programs) ·
   [Operations](docs/operations.md)
 - **Sizes come in at compile time.** A program is written against size variables; `compile`
   binds them, checks the sizes, and plans the work. `run` only follows the plan, so a program
@@ -122,14 +133,19 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
   either executor.
 - [Operations reference](docs/operations.md): every operation, with its rules, errors, an
   example, and what the PJRT executor translates it into.
-- [Life, step by step](docs/life.md): Conway's Game of Life built from scratch, both ways,
-  and its performance on a 10,000 × 10,000 grid.
+- [Examples](docs/examples/README.md): worked examples, each a complete program explained:
+  [Life, step by step](docs/examples/life.md), and [waves on a pond](docs/examples/wave.md).
 - [Platforms](docs/platforms.md): the PJRT plugin for each platform, where it comes from and
   what it needs.
-- [Measurements](docs/measurements.md): Life's timings on each executor and machine, and
-  [the harness](docs/harness.md) that takes them on a new machine.
-- Roadmaps for [phase 1](docs/roadmap-phase-1.md) and [phase 2](docs/roadmap-phase-2.md):
-  how the library was built, slice by slice, and the decisions made along the way.
+- [Making videos](docs/video.md): coloring a simulation's grids with tensor programs, and
+  writing them as an MP4 with `ffmpeg`.
+- [Measurements](docs/measurements.md): Life's and the waves' timings on each executor and
+  machine, and [the harness](docs/harness.md) that takes them on a new machine.
+- [Design principles](docs/design-principles.md): how the API is designed, above all a small
+  core that defines meaning, and named composites that executors may implement directly.
+- Roadmaps for [phase 1](docs/roadmap-phase-1.md), [phase 2](docs/roadmap-phase-2.md) and
+  [phase 3](docs/roadmap-phase-3.md): how the library was built, slice by slice, and the
+  decisions made along the way.
 - Scaladoc: `sbt doc`.
 
 ## Building
@@ -166,9 +182,8 @@ skipping them. Building a plugin from XLA's sources, and the details of the bind
 
 Where the project could go after phase 2:
 
-- **More operations:** `reverse`; `map` and `explode`, with a small scalar-function language
-  that every executor can translate, which also brings custom reductions; `scatter`; `if`
-  and `case`; and composites that lower to native operations, such as `matmul` to
+- **More operations:** `reverse`; `explode`; custom reductions, with combining functions in
+  the scalar-function language; `scatter`; `if` and `case`; and composites that lower to native operations, such as `matmul` to
   `dot_general`.
 - **More of the hardware:** several devices at once, and sharding a program across them;
   more element types, such as `BF16` and `I8`, which GPUs and TPUs are built around.

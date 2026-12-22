@@ -4,7 +4,7 @@
 # checks it, and takes the plugin out of it, once; finds or installs a JDK; then runs
 # bin/harness with the plugin.
 #
-#   env/tpu.sh [--quick] [--name NAME] [--out DIR]
+#   env/tpu.sh [--quick] [--entries life,wave] [--name NAME] [--out DIR]
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

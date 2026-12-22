@@ -1,25 +1,28 @@
 # Operations reference
 
-Every operation is a method on `Expr`, the type of a node in a program, and builds a new node:
-`grid.translate(…)`, `m.slice(…)`, `table.gather(…)`. Nothing is computed until an executor
-runs the program.
+Every operation builds a new node of a program: `grid.translate(…)`, `m.slice(…)`,
+`table.gather(…)` are methods on `Expr`, the type of a node, and `map(u, v)(…)` is a function of
+its operands. Nothing is computed until an executor runs the program.
 
 Shapes are checked when a node is built, so a mistake is reported where it is written, as an
 `IllegalArgumentException`. Checks that depend on the value of a size variable happen when the
 program is compiled, and raise a `CompileException` with the same kind of message.
 
-There are two kinds of operation:
+Operations are of three kinds, as the [design principles](design-principles.md) describe:
 
-- **Primitives** are the nodes of a program: `translate`, `slice`, `broadcast`, `reshape`,
-  `pivot`, `join`, `reduce`, `reduceWindow`, `cast`, `gather`, `compare` and `select`. Each is
-  described below in the same way: what it computes, its shape rules, its errors, how the CPU
-  executor stores it, what the PJRT executor translates it into, and an example with its
-  result.
-- **Derived operations**, `matmul` and `crossCorrelate`, are library functions built from the
-  primitives. They add no kind of node: a program's `show` and an executor's `explain` print
+- **Core operations** define what every program means, and every executor implements them:
+  `translate`, `slice`, `broadcast`, `reshape`, `pivot`, `join`, `reduce`, `cast`, `gather`,
+  `compare`, `select` and `map`. Each is described below in the same way: what it computes,
+  its shape rules, its errors, how the CPU executor stores it, what the PJRT executor translates
+  it into, and an example with its result.
+- **Composites** are named compositions of core operations, which an executor may implement
+  directly: `reduceWindow`. Each is described with its *decomposition*, which is its meaning,
+  and how each executor implements it.
+- **Helpers**, `windows`, `matmul` and `crossCorrelate`, are library functions built from core
+  operations. They add no kind of node: a program's `show` and an executor's `explain` print
   their expansion.
 
-**On PJRT** says which StableHLO operations the PJRT executor writes for each primitive, and
+**On PJRT** says which StableHLO operations the PJRT executor writes for each core operation, and
 how it keeps this page's semantics where StableHLO's own operation doesn't promise them. A
 tensor becomes a StableHLO tensor with one axis per dimension of its support, the highest
 dimension first, so that `_X` varies fastest, as in layout order; dimensions of size 1 have
@@ -32,14 +35,14 @@ In the examples, a vector is written as a list of its elements, and a matrix as 
 along `_Y`, with `1, 2, 3` as its first row. Elements are stored in the same order, `_X`
 varying fastest.
 
-Contents: [`translate`](#translate) · [`slice`](#slice) · [`broadcast`](#broadcast) ·
+Contents: [Core operations](#core-operations): [`translate`](#translate) · [`slice`](#slice) · [`broadcast`](#broadcast) ·
 [`reshape`](#reshape) · [`pivot`](#pivot) · [`join`](#join) · [`reduce`](#reduce) ·
-[`reduceWindow`](#reducewindow) ·
 [`cast`](#cast) · [`gather`](#gather) · [`compare`](#compare) · [`select`](#select) ·
-[`matmul`](#matmul) ·
-[`crossCorrelate`](#crosscorrelate) · [Patterns](#patterns)
+[`map`](#map) ([blocks](#blocks), [positions](#positions), [the scalar-function language](#the-scalar-function-language)) ·
+[Composites](#composites): [`reduceWindow`](#reducewindow) ·
+[Helpers](#helpers): [`windows`](#windows) · [`matmul`](#matmul) · [`crossCorrelate`](#crosscorrelate) · [Patterns](#patterns)
 
-## Primitives
+## Core operations
 
 ### `translate`
 
@@ -81,25 +84,31 @@ m.translate(Offset(_X := 1, _Y := -1))   // [[0, 4, 5], [0, 7, 8], [0, 0, 0]]
 ### `slice`
 
 ```scala
-def slice(from: Index, size: Shape): Expr[E]
+def slice(from: Index, size: Shape, step: Shape = Shape.ones): Expr[E]
 ```
 
-**Computes:** the part of the input starting at `from`, with shape `size`, re-based so that
-its coordinates start at 0: the result's element at `i` is the input's element at
-`from + i`.
+**Computes:** part of the input starting at `from`, re-based so that its coordinates start
+at 0: the result's element at `i` is the input's element at `from + i·step`. With the default
+step, 1 along every dimension, that is a contiguous part; with a step of 2 along `_X`, every
+other element along `_X`, which subsamples.
 
-**Shape:** `size`. A dimension sliced to size 1 leaves the support, so one row of a matrix is
-a tensor along `_X` alone. `size` is a concrete `Shape`.
+**Shape:** `size`, which counts the result's elements. A dimension sliced to size 1 leaves the
+support, so one row of a matrix is a tensor along `_X` alone. `size` is a concrete `Shape`.
 
-**Errors:** a slice that doesn't fit inside its input, when the node is built for dimensions
-of known size and when the program is compiled for dimensions whose size is a size variable:
-`slice from {_X: 3} size {_X: 2} does not fit inside its input, which has size 4 along _X`.
+**Errors:** a slice that doesn't fit inside its input, its last element `from + (size − 1)·step`
+beyond the input's size, when the node is built for dimensions of known size and when the
+program is compiled for dimensions whose size is a size variable:
+`slice from {_X: 3} size {_X: 2} does not fit inside its input, which has size 4 along _X`,
+or with a step, `slice from {_X: 1} size {_X: 2, _Y: 4} step {_X: 3} does not fit inside its
+input, which has size 4 along _X`. A step is a `Shape`, so it can't be less than 1.
 
-**On the CPU:** a view, costing no memory. A slice of a translate that stays inside the
-original input is a plain view of the input, with no mask.
+**On the CPU:** a view, costing no memory, of any other view: strides multiplied by the step,
+a translation's or join's parts that fall on the step, and a broadcast's repeats sampled for
+one period, then repeated. A slice of a translate that stays inside the original input is a
+plain view of the input, with no mask.
 
-**On PJRT:** `slice`, with unit strides, then a `reshape` if the slice's support is smaller
-than its input's.
+**On PJRT:** `slice`, with the step as its strides, then a `reshape` if the slice's support is
+smaller than its input's.
 
 **Example:**
 
@@ -107,6 +116,7 @@ than its input's.
 // [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [12, 13, 14, 15]]
 m.slice(Index(_X := 1, _Y := 1), Shape(_X := 2, _Y := 2))   // [[5, 6], [9, 10]]
 m.slice(Index(_Y := 2), Shape(_X := 4))                      // [8, 9, 10, 11], along _X
+m.slice(Index(_X := 1), Shape(_X := 2, _Y := 2), step = Shape(_X := 2, _Y := 2))   // [[1, 3], [9, 11]]
 ```
 
 ### `broadcast`
@@ -319,76 +329,6 @@ The reductions are a closed set. Custom reductions need a combining function tha
 executor can translate, including the PJRT executor's; that comes with the scalar-function
 language, in a later phase.
 
-### `reduceWindow`
-
-```scala
-def reduceWindow(window: Shape, anchor: Option[Index] = None, fill: Option[Host] = None)(op: Reduction): Expr[E]
-```
-
-**Computes:** each element combined with its neighbours in a window around it: the result's
-element at `i` combines, with `op`, the input's elements at `i + j − anchor` for every index
-`j` of `window`, in `window`'s layout order. Positions outside the input read `fill`.
-
-- **The window** gives a size along each dimension: any dimensions, in the input's support or
-  not.
-- **The anchor** is the window position that lines up with each element. By default it is the
-  window's centre, which needs an odd size along every windowed dimension; an even-sized
-  window needs one given, as for [`crossCorrelate`](#crosscorrelate).
-- **The fill** is by default the identity of `op`, so that positions outside the input count
-  for nothing:
-
-  | `op` | default fill |
-  |---|---|
-  | `Sum` | 0 |
-  | `Product` | 1 |
-  | `Max` | the lowest value: −∞ for floating point, `false` for `Bool` |
-  | `Min` | the highest value: +∞ for floating point, `true` for `Bool` |
-
-The reductions behave as in [`reduce`](#reduce): integers wrap, floating-point `Max` and `Min`
-let NaN win and count −0.0 as smaller than 0.0, and `Bool` has `Max` and `Min` only.
-
-**Shape:** the input's shape, size variables included. A window of size 1 everywhere gives the
-input itself.
-
-**Errors**, when the node is built:
-
-- an even size with no anchor: `reduceWindow needs an anchor for a window of even size 2 along _X`;
-- an anchor outside the window: `reduceWindow's anchor {_X: 3} lies outside the window {_X: 3}`;
-- a fill that isn't valid for the element type: `256 is not a valid u8`;
-- `Sum` or `Product` on `Bool`.
-
-**On the CPU:** a new tensor. The window is the input's translation by each window offset,
-joined along a dimension the input doesn't use and reduced along it: the translations and the
-join are views of the input, costing no memory, and `explain` says how many.
-
-**On PJRT:** for a window of up to 32 elements, one `pad` of the input per window position,
-shifted by that position's offset and padded with `fill`, stacked with `concatenate` and
-combined with a `reduce` over the stack, as the `reduce` above: XLA fuses this into one loop,
-where it compiles `reduce_window` much more slowly for a CPU. A larger window is one
-`reduce_window`, padded with `fill` by a `pad` first when `fill` isn't the reduction's
-identity.
-
-**Example:**
-
-```scala
-// v = [1, 2, 3, 4]
-v.reduceWindow(Shape(_X := 3))(Sum)                       // [3, 6, 9, 7]
-v.reduceWindow(Shape(_X := 3))(Max)                       // [2, 3, 4, 4]
-v.reduceWindow(Shape(_X := 3), fill = Some(100))(Sum)     // [103, 6, 9, 107]
-v.reduceWindow(Shape(_X := 2), anchor = Some(Index.origin))(Sum)   // [3, 5, 7, 4]
-```
-
-Game of Life with a window: `s`, the 3×3 sum, counts each cell together with its neighbours,
-and the rule is `(s === 3).select(1, (s === 4).select(grid, 0))`:
-
-| Cell | Neighbours | `s` | Next |
-|---|---|---|---|
-| alive | 2 | 3 | alive: survives |
-| dead | 3 | 3 | alive: a birth |
-| alive | 3 | 4 | alive: survives (the cell as it is) |
-| dead | 4 | 4 | dead (the cell as it is) |
-| either | any other | anything else | dead |
-
 ### `cast`
 
 ```scala
@@ -563,12 +503,364 @@ a plain value that isn't valid for the element type.
 (v === 3).select[I32](-1, 7)   // [7, 7, -1]
 ```
 
-## Derived operations
+### `map`
 
-A derived operation builds several nodes, and the PJRT executor translates those nodes as
-above: there is no `dot_general` or `convolution` in its modules. Where its expansion needs
+```scala
+def map[O1 <: Expr[?] | Blocked[?], O2 <: Expr[?] | Blocked[?], …, R](x1: O1, x2: O2, …)(
+    formula: (ArgOf[O1], ArgOf[O2], …) => Scalar[R]
+): Expr[R]
+```
+
+**Computes:** each element from the operands' elements at the same index, by a formula written
+once, for one element: `map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)`. The formula is
+a function of symbolic [`Scalar`](#the-scalar-function-language)s, one per operand, called once
+when the node is built: it builds a tree of scalar operations and computes nothing. A `map`
+takes 1 to 10 operands, each with an element type of its own, and its result has the formula's
+element type. An operand can also be a [blocked tensor](#blocks), `x.over(_X, _Y)`, whose
+parameter is a small tensor at each position; `ArgOf` gives each parameter's type, a `Scalar`
+for a tensor and a `Block` for a blocked one, so the formula is written as a lambda, with no
+type annotations. (A function value written elsewhere is passed as a lambda too:
+`map(x)(a => f(a))`, so that its parameter types are known.)
+
+A scalar kept in a `val` and used twice is one node of the formula, computed once per
+element:
+
+```scala
+map(a, b) { (a, b) =>
+  val d = a - b
+  d * d + d
+}
+```
+
+**Shape:** operands whose shape has no support are *scalar operands*, such as a loop's time,
+and apply to every element. The other operands must all have one shape, which is the result's.
+With only scalar operands, the result is a scalar.
+
+**Errors:**
+
+- operands that aren't scalar and have different shapes, when the node is built for numbers
+  and when the program is compiled for size variables:
+  `map needs its operands to have the same shape, but operand 2 has size 3 along _X and operand 3 has 2`;
+- a plain value that isn't valid for its type, when the node is built: `300 is not a valid u8`;
+- an operation on a type it isn't defined for, such as `sqrt` of an `I32`, `+` on `Bool`, or
+  `+` between an `I32` and an `F32` without a `cast`, doesn't compile.
+
+**On the CPU:** a new tensor, computed in one pass over memory however long the formula: the
+operands are read through views, in blocks of 512 elements, with no tensor for any part of
+the formula. A `map` over translations of a grid, such as a stencil, reads the grid itself.
+
+**On PJRT:** one StableHLO operation per node of the formula, on tensors of the result's
+shape, which XLA fuses into one kernel; a scalar operand is a `broadcast_in_dim`, and a plain
+value a scalar `constant` broadcast. Most operations translate directly: `add`, `subtract`,
+`multiply`, `negate`, floating-point `divide` and `remainder`, integer `maximum` and
+`minimum`, `compare`, `select`, `and`, `or`, `xor`, `not`, `sqrt`, `exponential`, `log`, `sine`,
+`cosine`, `tanh` and `floor`. The rest keep this page's semantics with comparisons and
+selects:
+
+- integer `/` and `%` divide by 1 wherever the divisor is 0, or the most negative value is
+  divided by −1 (which can trap), then select the results above;
+- signed `abs` is a `select` of the value and its negation; `U8`'s is the value, and its
+  negation `0 - x`;
+- floating-point `min` and `max` are written as `reduce`'s `Max` and `Min` are;
+- casts are written as the `cast` operation's;
+- `pow` is `power`, with ±1 to an infinite or NaN power selected to NaN, as `StrictMath.pow`
+  gives it.
+
+Floating-point functions and fused operations can differ from the CPU executor's results in
+their last bits: see [Differences between platforms](guide.md#differences-between-platforms).
+
+**Printing:** `show` and `explain` print a `map` as one node, with the operands named `a`,
+`b`, `c`, … in order and the formula as it is written in code; a blocked operand is printed as
+written, `%2 over(_X, _Y)`, and its elements as `a(_U := 1, _V := 1)`. `explain` on the CPU
+executor adds how many operands the pass reads. A part used more than once is written once,
+as a `let`:
+
+```
+%3 = map %0, %1, %2 { a * 2.0 - b + c * 0.25 } : f32{_X: 4}
+%4 = map %0, %1 { let s1 = a - b; s1 * s1 + s1 } : f64{_X: 3}
+```
+
+**Example:**
+
+```scala
+// u = [1, 2, 3, 4], prev = [0, 2, 4, 8] and lap = [4, 0, -4, 8], all F32
+map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)   // [3, 2, 1, 2]
+
+// x = [-3, -1, 0, 1, 5, 9], an I32 vector
+map(x)(a => (a > 0 && a < 6).select(a, -100))           // [-100, -100, -100, 1, 5, -100]
+map(x)(a => a / 2 + a % 2)                              // [-2, -1, 0, 1, 3, 5]
+
+// v = [1, 2, 3] and t = 0.5, a scalar, both F32
+map(v, t)((x, t) => x + t)                              // [1.5, 2.5, 3.5]
+```
+
+#### Blocks
+
+An operand `x.over(dims…)` is *blocked*: the `map` iterates over the dimensions named, and at
+each position the formula receives, as a `Block`, the small tensor of `x`'s other dimensions
+there. A plain operand is the case where nothing is left over: a single value, a `Scalar`. The
+usual blocks are each cell's neighbourhood, from [`windows`](#windows):
+
+```scala
+val near = u.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
+map(near.over(_X, _Y), prev) { (near, prev) =>
+  near(_U := 1, _V := 1) * 2 - prev + near.dot(laplacian) * 0.25
+}
+```
+
+| Operation | Gives |
+|---|---|
+| `b(_U := 1, _V := 1)` | the element at that index of the block; a dimension not given is at 0 |
+| `b.map(f)` | a block of `f` of each element |
+| `b.zip(c)(f)` | a block of `f` of corresponding elements of `b` and `c`, a block or a `Const` of the same shape |
+| `b.reduce(dims…)(op)` | a block of the other dimensions, each combining its elements along `dims` by `op` |
+| `b.sum`, `b.max`, `b.min` | the elements combined, as a `Scalar` |
+| `b.dot(w)` | the sum of the products of corresponding elements of `b` and `w`, a block or a `Const` |
+| `b.slice(from, size)` | the part of the block starting at `from` |
+| `Block(_U)(x, y, z)` | a block of scalars along one dimension, built inside a formula |
+
+Folds combine elements in layout order, `_X` fastest, from the left, with the scalar
+language's operators, so integer sums wrap, and `max` and `min` treat NaN as they do in
+formulas. Numeric folds need numbers: `sum` of a `Bool` block doesn't compile.
+
+**Everything about a block is fixed when the formula is built:** its shape, and every index it
+is read at. So each operation unrolls into the formula's scalar operations: `near.dot(laplacian)`
+becomes nine products and their sum, the constant's values as literals. When the `map` is built,
+each block element the formula uses becomes an operand of its own, the blocked tensor at that
+element, and executors see only those operands: an element used twice is read once, and one the
+formula doesn't use costs nothing. For a block of `windows`, the operand is the element's
+translation itself, so the `map` above reads `u` nine times through views, in one pass.
+
+**Shape:** the dimensions iterated over, and their sizes, are those of the result, and must be
+the same for every operand that isn't scalar. A block's own dimensions must have known sizes,
+at most 1,024 elements in all.
+
+**Errors,** when the node is built:
+
+- `over needs at least one dimension`;
+- an index outside the block: `a block index {_U: 3} lies outside the block {_U: 3, _V: 3}`;
+- blocks or constants of different shapes: `zip needs blocks of the same shape, but they are {_U: 3, _V: 3} and {_U: 2}`;
+- a slice outside the block: `a block slice from {_U: 2} size {_U: 2} does not fit inside the block {_U: 3, _V: 3}`;
+- a block too large: `a block of 2048 elements is too large for a formula (at most 1024): iterate over more of its dimensions`;
+- a block of unknown size: `a block's sizes must be known, but operand 1 has size n along _Y`;
+- a block of a tensor that isn't joined along the block's dimensions, such as an input, and has
+  size variables: `a block of this tensor needs its sizes known, but it has size n along _X`.
+
+**Example:**
+
+```scala
+// m = [[0, 1, 2], [10, 11, 12], [20, 21, 22], [30, 31, 32]], an I32 matrix
+map(m.over(_Y))(row => row(_X := 2) * 100 + row(_X := 0))   // [200, 1210, 2220, 3230], along _Y
+```
+
+#### Positions
+
+```scala
+def position(d: Dim): Scalar[I32]
+```
+
+Inside a formula, `position(_X)` is the current element's index along `_X`, from 0; along a
+dimension outside the result's support, it's 0. It replaces coordinate grids: walls, masks,
+borders and sources can be computed in the formula, with no memory:
+
+```scala
+// u = [5, 6, 7, 8], an F32 vector
+map(u)(x => (position(_X) < 2).select[F32](0f, x))   // [0, 0, 7, 8]
+```
+
+**Errors:** `position needs a map whose result has a shape; this map's operands are all
+scalars`, when the node is built; and, when the program is compiled, a dimension too large for
+an `I32`: `position along _X needs a size of at most 2147483647, but the result has 3000000000`.
+
+**On the CPU:** consecutive indices along each row, and the row's coordinate along the other
+dimensions. **On PJRT:** `iota` along the dimension's axis, or a constant 0.
+
+#### The scalar-function language
+
+A formula's parameters and everything computed from them are `Scalar`s. Their operations are
+methods, so that `import bmaso.tensoralg.*` doesn't bring names such as `min` and `sqrt` into
+scope:
+
+| Operation | For | Result |
+|---|---|---|
+| `a + b`, `a - b`, `a * b`, `-a` | numbers | integers wrap around (`U8` modulo 256); floating point is IEEE 754 |
+| `a / b` | numbers | floating point is IEEE 754. Integers truncate towards zero; `x / 0` is −1 for `I32` and `I64` and 255 for `U8`, and the most negative value divided by −1 is itself |
+| `a % b` | numbers | the remainder of `/`, with the dividend's sign; `x % 0` is `x` for integers. Floating point is C's `fmod`, NaN for `x % 0` |
+| `a.min(b)`, `a.max(b)` | numbers | as `reduce`'s `Max` and `Min`: NaN if either is NaN, and −0.0 is smaller than 0.0 |
+| `a.abs` | numbers | integers wrap: the most negative value is its own; floating point clears the sign |
+| `a.sqrt`, `a.exp`, `a.log`, `a.sin`, `a.cos`, `a.tanh`, `a.floor`, `a.pow(b)` | `F32`, `F64` | `StrictMath`'s results: `F64` as `StrictMath` gives them, `F32` computed in `F64` and rounded once |
+| `a === b`, `a =!= b`, `a < b`, `a <= b`, `a > b`, `a >= b` | every type | a `Bool`, as [`compare`](#compare) gives it: `U8` unsigned, `Bool` with `false` first, floating point IEEE 754 (NaN unequal to everything, −0.0 equal to 0.0) |
+| `p && q`, `p \|\| q`, `p ^ q`, `!p` | `Bool` | and, or, exclusive or, not |
+| `p.select(x, y)` | a `Bool` condition, branches of any one type | `x` where `p` holds, `y` where it doesn't, as [`select`](#select) |
+| `a.cast[T]` | any type to any type | as [`cast`](#cast): integers wrap when narrowed; floating point to integer truncates and saturates, NaN to 0; to `Bool`, whether the value isn't zero |
+| `position(d)` | a dimension | an `I32`: the current element's index along `d` (see [Positions](#positions)) |
+
+**Plain values** can be given where a scalar is expected, on the right of an operator and as a
+`select`'s branches, as in `u * 2.0`. A plain value is the scalar type's host type, or, for
+`F32` and `F64`, any `Double`, `Float` or `Int`, rounded to the type, and for `I64` an `Int`.
+It is checked when the formula is built. When a `select`'s true branch is a plain value, its
+element type is written: `p.select[F32](0.0, x)`.
+
+The functions are `StrictMath`'s on the CPU executor, so that the reference gives the same
+results on every machine and JVM. The PJRT executor's are XLA's, which may differ from them in
+the last bits: the guide's [Differences between platforms](guide.md#differences-between-platforms)
+gives the bounds measured on each platform.
+
+## Composites
+
+A composite is a named composition of core operations ([design principles](design-principles.md#1-a-small-core-and-named-composites)).
+Its meaning is its *decomposition*, shown with each composite below, so its shape rules,
+edges and errors are its decomposition's. A program keeps a composite as one node, by its name,
+and each executor either implements it directly, where it has something faster, or compiles the
+decomposition instead: no executor has to recognize a pattern of core operations. Each direct
+implementation is tested against the decomposition, so a composite is never slower than writing
+its decomposition yourself.
+
+`show` prints a composite by name, with its parameters. `explain` says whether the executor
+implements it directly, or expanded it; then the decomposition's nodes are listed before it.
+`program.expandingComposites` (and `loop.expandingComposites`) gives the same program, compiled
+with every composite expanded even where the executor implements it directly: the same results,
+by the core operations alone. It's for testing, and for measuring whether a direct
+implementation is faster on a platform.
+
+### `reduceWindow`
+
+```scala
+def reduceWindow(size: Shape, step: Shape = Shape.ones, offset: Option[Offset] = None,
+                 fill: Option[Host] = None)(op: Reduction): Expr[E]
+```
+
+**Computes:** each element combined with its neighbours in a window: the result's element at
+`i` combines, with `op`, the input's elements at `i·step + offset + j` for every index `j` of
+the window, in the window's layout order. Positions outside the input read `fill`.
+
+- **The size** gives the window's size along each dimension: any dimensions, in the input's
+  support or not.
+- **The step** is how far apart successive windows start: 1 by default, a window at every
+  element. A step greater than 1 gives one result per window, so a 2 × 2 block sum, with step
+  2 and offset 0, is one operation.
+- **The offset** is where each window starts relative to its position. By default the window
+  is centred, `−(size − 1)/2`, which needs an odd size along every windowed dimension; an
+  even-sized window needs one given, as for [`crossCorrelate`](#crosscorrelate). It may lie
+  outside the window.
+- **The fill** is by default the identity of `op`, so that positions outside the input count
+  for nothing:
+
+  | `op` | default fill |
+  |---|---|
+  | `Sum` | 0 |
+  | `Product` | 1 |
+  | `Max` | the lowest value: −∞ for floating point, `false` for `Bool` |
+  | `Min` | the highest value: +∞ for floating point, `true` for `Bool` |
+
+The reductions behave as in [`reduce`](#reduce): integers wrap, floating-point `Max` and `Min`
+let NaN win and count −0.0 as smaller than 0.0, and `Bool` has `Max` and `Min` only.
+
+**Decomposition:** [`windows`](#windows) with the same size, step, offset and fill, along
+scratch dimensions, then [`reduce`](#reduce) over them with `op`.
+
+**Shape:** the input's shape, size variables included, with each stepped dimension's size
+`⌈n / step⌉`. A window of size 1 everywhere, with no step, gives the input itself.
+
+**Errors**, when the node is built:
+
+- an even size with no offset: `reduceWindow needs an offset for a window of even size 2 along _X`;
+- a fill that isn't valid for the element type: `256 is not a valid u8`;
+- `Sum` or `Product` on `Bool`;
+- a step with size variables: `reduceWindow with a step needs known sizes, but the tensor has size n along _X`.
+
+**Implemented directly on the CPU:** a new tensor. The window is the input's translation by
+each window element's shift, strided by the step, joined along a dimension the input doesn't
+use and reduced along it: the translations, strides and join are views of the input, costing no
+memory, and `explain` says how many.
+
+**Implemented directly on PJRT:** for a window of up to 32 elements, one `pad` of the input
+per window element, shifted by its offset and padded with `fill`, stacked with `concatenate`
+and combined with a `reduce` over the stack, then strided by the step with a `slice`: XLA fuses
+this into one loop, where it compiles `reduce_window` much more slowly for a CPU. A larger
+window is one `reduce_window`, with the step as its strides, padded with `fill` by a `pad` first
+when `fill` isn't the reduction's identity or the offset lies outside the window.
+
+**Example:**
+
+```scala
+// v = [1, 2, 3, 4]
+v.reduceWindow(Shape(_X := 3))(Sum)                                     // [3, 6, 9, 7]
+v.reduceWindow(Shape(_X := 3))(Max)                                     // [2, 3, 4, 4]
+v.reduceWindow(Shape(_X := 3), fill = Some(100))(Sum)                   // [103, 6, 9, 107]
+v.reduceWindow(Shape(_X := 2), offset = Some(Offset.zero))(Sum)         // [3, 5, 7, 4]
+v.reduceWindow(Shape(_X := 2), step = Shape(_X := 2), offset = Some(Offset.zero))(Sum)   // [3, 7]
+```
+
+Game of Life with a window: `s`, the 3×3 sum, counts each cell together with its neighbours,
+and the rule is `(s === 3).select(1, (s === 4).select(grid, 0))`:
+
+| Cell | Neighbours | `s` | Next |
+|---|---|---|---|
+| alive | 2 | 3 | alive: survives |
+| dead | 3 | 3 | alive: a birth |
+| alive | 3 | 4 | alive: survives (the cell as it is) |
+| dead | 4 | 4 | dead (the cell as it is) |
+| either | any other | anything else | dead |
+
+## Helpers
+
+A helper builds several nodes of core operations, and the executors run those nodes as above:
+there is no `dot_general` or `convolution` in the PJRT executor's modules. (`matmul` and
+`crossCorrelate` become composites when examples need those native operations.) Where its expansion needs
 extra dimensions, it uses *scratch dimensions*: the lowest dimensions that none of its operands use (`_Z` and
 `_W` for operands along `_X` and `_Y`).
+
+### `windows`
+
+```scala
+def windows(size: Shape, into: Map[Dim, Dim], step: Shape = Shape.ones,
+            offset: Option[Offset] = None, fill: Host = zero): Expr[E]
+```
+
+**Computes:** the input's windows, each window's elements along new dimensions: each
+element's neighbourhood, or each tile. Each dimension `d` that `into` maps is *windowed*:
+
+- along `d`, the result has one position per window, `⌈n / step(d)⌉` of them for a size `n`;
+- along `into(d)`, it has the window's `size(d)` elements;
+- the element at position `p` along `d` and index `j` along `into(d)` is the input's element
+  at `p·step(d) + offset(d) + j` along `d`, every other coordinate unchanged, or `fill` where
+  that lies outside the input.
+
+| Part | Meaning | Default |
+|---|---|---|
+| size | how many elements a window spans along each windowed dimension | 1 where not given |
+| step | how far apart successive windows start | 1: a window at every position |
+| offset | where a window starts, relative to its position | centred, −(size − 1)/2, which needs odd sizes |
+| fill | the value of elements outside the input | the element type's zero |
+
+**Shape:** the input's, with each windowed dimension's size `⌈n / step⌉`, plus each `into`
+dimension. A windowed dimension may be outside the input's support.
+
+**Errors,** when the node is built:
+
+- `windows needs at least one windowed dimension in into`;
+- a size, step or offset along a dimension `into` doesn't map:
+  `windows needs an into dimension for every windowed dimension, but size names _Y, which has none`;
+- an `into` dimension the input uses, one that is windowed, or one used twice:
+  `windows can't put _X's windows along _Y, which the tensor already uses`;
+- an even size without an offset: `windows needs an offset for a window of even size 2 along _X`;
+- a step with size variables: `windows with a step needs known sizes, but the tensor has size n along _X`.
+
+**Expansion:** one translation of the input per window element, by `−(offset + j)`; a `slice`
+with the step, where a step is greater than 1; and `join`s along the `into` dimensions. On the
+CPU all of it is views, costing no memory; on PJRT, pads, slices and concatenations, which XLA
+fuses. As the operand of a [blocked `map`](#blocks), each element used is its own translation.
+
+**Example:**
+
+```scala
+// v = [1, 2, 3, 4], an I32 vector
+v.windows(Shape(_X := 3), into = Map(_X -> _U))
+// [[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 0]]: a row per window element, along _U
+v.windows(Shape(_X := 2), into = Map(_X -> _U), step = Shape(_X := 2), offset = Some(Offset.zero))
+// [[1, 3], [2, 4]]: two tiles, their first elements in the first row
+```
 
 ### `matmul`
 
@@ -606,12 +898,12 @@ a.matmul(b)   // [[10, 13], [28, 40]]
 ### `crossCorrelate`
 
 ```scala
-def crossCorrelate(kernel: Expr[E], anchor: Option[Index] = None, fill: Host = zero): Expr[E]
+def crossCorrelate(kernel: Expr[E], offset: Option[Offset] = None, fill: Host = zero): Expr[E]
 ```
 
 **Computes:** at every index `i` of the input `m`,
 
-    c(i) = Σ over kernel indices j:  m(i + j − anchor) · kernel(j)
+    c(i) = Σ over kernel indices j:  m(i + offset + j) · kernel(j)
 
 with `m` taken as `fill` outside its bounds. The kernel is not flipped (that would be
 convolution). Products and sums are in the element type, and the sum is a left fold over the
@@ -620,20 +912,19 @@ kernel's indices in layout order.
 **Shape:** the input's shape. The kernel's support decides which dimensions are correlated,
 so 1-D, 2-D and 3-D kernels work alike; along any other dimension each slice of the input is
 correlated separately. The kernel's shape must be concrete, but its values may be an
-`Input`'s; the input may have size variables. `anchor` is the kernel index lined up with
-each result index: by default the kernel's centre, which needs an odd size along every
-dimension.
+`Input`'s; the input may have size variables. `offset` is where the kernel starts relative to
+each result index: by default centred, `−(size − 1)/2`, which needs an odd size along every
+dimension. It may lie outside the kernel.
 
 **Errors**, when the node is built:
 
 - a kernel whose shape involves size variables:
   `crossCorrelate needs a kernel of known size, but its shape is {_X: n}`;
-- an even-sized kernel with no anchor:
-  `crossCorrelate needs an anchor for a kernel of even size 2 along _X`;
-- an anchor outside the kernel: `crossCorrelate's anchor {_X: 2} lies outside the kernel {_X: 2}`.
+- an even-sized kernel with no offset:
+  `crossCorrelate needs an offset for a kernel of even size 2 along _X`.
 
-**Expansion:** one translation of the input per kernel element (the anchor's term is the
-input itself), joined along a scratch dimension; the kernel reshaped along that dimension and
+**Expansion:** one translation of the input per kernel element (the term at offset 0, if any, is
+the input itself), joined along a scratch dimension; the kernel reshaped along that dimension and
 broadcast to the input's shape; the two joined along a second scratch dimension, multiplied by
 reducing it with `Product`, and summed. On the CPU the translations, joins, reshape and
 broadcast are views; the products and the result are new tensors.
@@ -648,7 +939,7 @@ window give the same result.
 ```scala
 // [1, 2, 3, 4] with kernel [1, 10, 100]
 v.crossCorrelate(k)                              // [210, 321, 432, 43]
-v.crossCorrelate(k, anchor = Some(Index.origin)) // [321, 432, 43, 4]
+v.crossCorrelate(k, offset = Some(Offset.zero))  // [321, 432, 43, 4]
 
 // [[0, 1, 2], [3, 4, 5], [6, 7, 8]] with kernel [[0, 1, 2], [2, 1, 0], [0, 0, 1]]
 m.crossCorrelate(k)   // [[4, 6, 4], [12, 23, 15], [17, 33, 27]]
@@ -671,8 +962,10 @@ false.
 
 ### Element-wise arithmetic from `join` and `reduce`
 
-There is no element-wise multiply, and none is needed: join two tensors along a new
-dimension, then reduce that dimension.
+Element-wise arithmetic is a [`map`](#map), but sums, products and extremes of tensors of one
+type can also be written with the core operations that existed before it: join the tensors along a
+new dimension, then reduce that dimension. A `map` computes a whole formula in one pass; each
+`join` and `reduce` is a pass of its own.
 
 ```scala
 // a = [1, 2, 3], b = [4, 5, 6]
@@ -699,5 +992,5 @@ rule30.gather(codes)                     // [0, 1, 1, 1, 0]
 
 The live cell is the right-hand neighbour of cell 1 (code 1), the centre of cell 2 (code 2)
 and the left-hand neighbour of cell 3 (code 4); rule 30's entries 1, 2 and 4 are all 1, so
-those three cells are alive in the next generation. [Life](life.md) works the same way in two
+those three cells are alive in the next generation. [Life](examples/life.md) works the same way in two
 dimensions.

@@ -3,7 +3,7 @@ package bmaso.tensoralg.examples.life
 import bmaso.tensoralg.*
 import cats.effect.{IO, Resource}
 
-/** Every example in docs/life.md with a stated result, computed and checked. */
+/** Every example in docs/examples/life.md with a stated result, computed and checked. */
 
 /** Life tests every executor must pass. */
 abstract class LifeDocSuite(executor: Resource[IO, Executor[IO]], cpu: Boolean = false)

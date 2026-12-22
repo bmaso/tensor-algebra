@@ -2,7 +2,7 @@
 
 A tour of the library's API, in the order you meet it: shapes, element types, host tensors,
 programs, and running them. Every operation is described in the
-[operations reference](operations.md); [Life](life.md) builds a complete program from scratch.
+[operations reference](operations.md); [Life](examples/life.md) builds a complete program from scratch.
 
 `import bmaso.tensoralg.*` brings in everything below, except the PJRT executor, which is in
 the `pjrt` subproject: `import bmaso.tensoralg.pjrt.PjrtExecutor`.
@@ -10,6 +10,8 @@ the `pjrt` subproject: `import bmaso.tensoralg.pjrt.PjrtExecutor`.
 Contents: [Shapes and indices](#shapes-and-indices) · [Element types](#element-types) ·
 [Host tensors](#host-tensors) · [Programs](#programs) ·
 [Plain values in operations](#plain-values-in-operations) ·
+[Element-wise formulas with `map`](#element-wise-formulas-with-map) ·
+[Windows, blocks and positions](#windows-blocks-and-positions) ·
 [Compiling and running](#compiling-and-running) · [The PJRT executor](#the-pjrt-executor) ·
 [Loops](#loops) ·
 [Differences between platforms](#differences-between-platforms) · [`explain` and memory](#explain-and-memory) ·
@@ -312,7 +314,9 @@ program demo
 Some operations take a plain value where a tensor operand is expected: `n === 3` compares a
 tensor with the number 3, and `p.select(grid, 0)` picks `grid`'s element or 0. The
 operations that accept them are [`compare`](operations.md#compare) and its operators (`===`,
-`=!=`, `<`, `<=`, `>`, `>=`), and [`select`](operations.md#select).
+`=!=`, `<`, `<=`, `>`, `>=`), and [`select`](operations.md#select). Formulas inside a `map`
+take plain values too, with rules of their own (see
+[Element-wise formulas with `map`](#element-wise-formulas-with-map)).
 
 A plain value stands for a tensor filled with that value:
 
@@ -344,6 +348,200 @@ program p
 These are operands. The values some operations take as *settings* are different:
 `translate`'s `fill` and `gather`'s `OutOfBounds.Fill(v)` are parameters of the operation,
 not tensors, and have no shape of their own.
+
+## Element-wise formulas with `map`
+
+`map` computes each element of its result from its operands' elements at the same index,
+with a formula written once, for one element. One step of the wave equation, say, takes a
+cell's height, its previous height and its Laplacian:
+
+```scala
+val W = Size("w")
+val H = Size("h")
+val u    = Input[F32]("u", ShapeExpr(_X := W, _Y := H))
+val prev = Input[F32]("prev", ShapeExpr(_X := W, _Y := H))
+val lap  = Input[F32]("lap", ShapeExpr(_X := W, _Y := H))
+
+val next = map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)
+```
+
+The formula is a Scala function, but it runs on no data. Its parameters are `Scalar`s, one per
+operand, standing for "the element here"; calling the function once, when the node is built,
+records what it does to them as a tree of scalar operations, and that tree is what every
+executor translates. The operations are those of
+[the scalar-function language](operations.md#the-scalar-function-language): arithmetic,
+comparisons, logic, `select`, casts and floating-point functions, as methods (`a.sqrt`,
+`a.min(b)`).
+
+### Types
+
+Each parameter has its operand's element type, and the result has the formula's. Operations
+are checked by the compiler: `sqrt` of an integer, `+` on `Bool` or `+` between an `I32` and an
+`F32` doesn't compile. Mixing types takes a `cast`, as on tensors:
+
+```scala
+// counts = [0, 2, 8], a U8 vector
+map(counts)(n => n.cast[F32] / 8)                 // [0.0, 0.25, 1.0]
+
+// field = [1.0, 2.0, 3.0, 4.0], an F32 vector, and mask = [true, false, true, false]
+map(field, mask)((x, m) => m.select(x * 10, 0))   // [10.0, 0.0, 30.0, 0.0]
+```
+
+### Plain values
+
+Plain values go on the right of an operator, and as a `select`'s branches: `u * 2.0`, not
+`2.0 * u`. For `F32` and `F64`, any `Double`, `Float` or `Int` is accepted and rounded to the
+type, so `u * 0.1` works for an `F32` `u`; for `I64`, an `Int` is accepted too. A value that
+isn't valid for its type is rejected when the formula is built: `n + 300`, for a `U8` `n`,
+throws `300 is not a valid u8`. A `select` whose true branch is a plain value has its type
+written: `m.select[F32](0.0, x)`.
+
+Values computed in Scala are plain values too: in
+`map(u)(x => x * c * c)`, a `Double` `c` is captured when the node is built.
+
+### Scalar operands
+
+An operand whose shape has no support is a *scalar operand*: its one element applies to
+every element of the result. A loop's time is the usual one:
+
+```scala
+val field = Input[F32]("field", ShapeExpr(_X := W))
+val time  = Input[F32]("t", Shape.scalar)
+
+val ripples = Loop("ripples")((field, time)) { (f, t) =>
+  (map(f, t)((x, t) => x + (t * 3.0).sin), map(t)(t => t + 0.1))
+}
+```
+
+A `map` of scalar operands only, such as `map(t)(t => t + 0.1)`, is a scalar. Every other
+operand must have the same shape, and that is the result's shape.
+
+### Shared parts
+
+A scalar kept in a `val` and used twice is one node of the formula, computed once per
+element, and printed once, as a `let`:
+
+```scala
+map(a, b) { (a, b) =>
+  val d = a - b
+  d * d + d
+}
+// show:  %2 = map %0, %1 { let s1 = a - b; s1 * s1 + s1 } : f64{_X: 3}
+```
+
+### On the executors
+
+The CPU executor computes a `map` in one pass over memory, however long its formula, with no
+tensor for any part of it; its operands are read through views, so a `map` over a grid's
+translations reads the grid itself. The PJRT executor writes the formula as StableHLO's
+element-wise operations, which XLA fuses into one kernel, and keeps the operations reference's
+semantics where StableHLO's own differ (see the reference's `map`). Floating-point functions
+and fused operations can differ in their last bits between platforms: see
+[Differences between platforms](#differences-between-platforms).
+
+## Windows, blocks and positions
+
+A stencil needs each cell's neighbourhood, and a formula often needs to know where a cell is.
+Three features give these to `map` without plumbing: [`windows`](operations.md#windows), which
+makes each cell's neighbourhood a few new dimensions; *blocks*, which hand a formula the small
+tensor at each position; and `position`, the current element's index.
+
+### Windows
+
+`windows` gives each element's window along new dimensions. Each windowed dimension names the
+dimension its windows' elements go along:
+
+```scala
+// v = [1, 2, 3, 4], an I32 vector
+v.windows(Shape(_X := 3), into = Map(_X -> _U))
+// [[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 0]]: element j of each window along _U
+```
+
+A window has a size, a step, an offset and a fill. With the defaults, there is a window at
+every position, centred on it, and zero outside the tensor; a step and an offset give tiles
+instead:
+
+```scala
+// four 2 × 2 tiles of a 4 × 4 field: step equal to size, each starting at its position
+field.windows(Shape(_X := 2, _Y := 2), into = Map(_X -> _U, _Y -> _V),
+              step = Shape(_X := 2, _Y := 2), offset = Some(Offset.zero))
+```
+
+Windows are translations of the tensor, joined along the new dimensions, so on the CPU they
+are views and cost no memory. A step uses [`slice`](operations.md#slice)'s step, which takes
+every few elements, also as a view.
+
+### Blocks in formulas
+
+An operand `x.over(_X, _Y)` is *blocked*: the `map` runs once for each position along `_X` and
+`_Y`, and at each position the formula receives everything else of `x` there, as a `Block`. For
+windows, that is each cell's neighbourhood. The wave equation's step takes it, weights it with
+the 9-point Laplacian by `dot`, and adds the rest. The weights are whole numbers, six times
+the Laplacian's, with the 1/6 applied after the sum: as sixths, rounded to `F32`, they wouldn't
+add up to exactly 0.
+
+```scala
+val laplacian = Const.tabulate[F32](Shape(_U := 3, _V := 3)) { i =>
+  (i(_U) == 1, i(_V) == 1) match
+    case (true, true)                  => -20f
+    case (true, false) | (false, true) => 4f
+    case _                             => 1f
+}
+
+val near = u.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
+val next = map(near.over(_X, _Y), prev) { (near, prev) =>
+  near(_U := 1, _V := 1) * 2 - prev + near.dot(laplacian) * (0.25 / 6)
+}
+```
+
+The formula's parameters follow from the operands: `near` is a `Block[F32]` and `prev` a
+`Scalar[F32]`. A block is indexed at fixed positions, `near(_U := 1, _V := 1)`, and has folds
+(`sum`, `max`, `min`, `reduce` over some of its dimensions, `dot`), `map`, `zip` and `slice`;
+the [operations reference](operations.md#blocks) lists them. All of it is fixed when the formula
+is built, so it unrolls into ordinary scalar operations, and each element the formula uses is
+one read: the step above reads `u` nine times through views, and `prev` once, in one pass over
+memory.
+
+A block needn't come from windows. Any tensor iterated over some of its dimensions gives a
+block of the others, such as each row of a matrix:
+
+```scala
+// m = [[0, 1, 2], [10, 11, 12], [20, 21, 22], [30, 31, 32]], an I32 matrix
+map(m.over(_Y))(row => row(_X := 2) * 100 + row(_X := 0))   // [200, 1210, 2220, 3230]
+```
+
+Life's rule can be written either way. With a window sum, as in [Life, step by step](examples/life.md):
+
+```scala
+val s = grid.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)
+(s === 3).select(1, (s === 4).select(grid, 0))
+```
+
+or with a block, in one `map`:
+
+```scala
+val near = grid.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
+map(near.over(_X, _Y)) { near =>
+  val s = near.sum
+  (s === 3).select[U8](1, (s === 4).select(near(_U := 1, _V := 1), 0))
+}
+```
+
+Both mean the same. The first says "a window sum, then a rule", and each executor uses its own
+window sum; the second is one pass by construction, and is what you'd write if the rule
+weighted its neighbours.
+
+### Positions
+
+Inside a formula, `position(_X)` is the current element's index along `_X`, as an `I32`. Walls,
+masks, borders and sources can be computed from positions, with no coordinate grids in memory:
+
+```scala
+// u = [5, 6, 7, 8], an F32 vector
+map(u)(x => (position(_X) < 2).select[F32](0f, x))   // [0, 0, 7, 8]
+```
+
+Along a dimension outside the result's support, a position is 0.
 
 ## Compiling and running
 
@@ -398,7 +596,7 @@ HostTensor.tabulate[IO, U8](Shape(_X := 100, _Y := 100))(i => (i(_X) % 2).toInt)
 ```
 
 `runInto` writes the outputs into tensors you supply, which suits repeated runs that
-alternate between two buffers, as [Life](life.md) does:
+alternate between two buffers, as [Life](examples/life.md) does:
 
 ```scala
 compiled.runInto(current)(next)
@@ -622,19 +820,60 @@ executor, and the PJRT executor on CPUs (macOS on Apple silicon, Linux on Intel 
 NVIDIA GPU and on a Google TPU. The exceptions, all of them about floating point:
 
 - **Floating-point sums and products** may combine their elements in a different order on
-  different executors and platforms, so they can differ in their last bits. Everything else
-  in `F32` and `F64` is exact.
+  different executors and platforms, so they can differ in their last bits.
+- **Floating-point functions in a `map`** (`exp`, `log`, `sin`, `cos`, `tanh`, `pow`) are
+  `StrictMath`'s on the CPU executor, correctly rounded for `F32`; each platform's own may
+  differ in the last bits, within the bounds in
+  [Floating point in formulas](#floating-point-in-formulas) below.
+- **Several floating-point operations in one formula** can round differently: a GPU may fuse a
+  product and a sum, `a * b + c`, into one operation with one rounding. Results agree to a few
+  roundings of the largest value the formula computes.
+- **Subnormal values,** the tiny ones below the smallest normal value, aren't handled
+  everywhere: XLA's `pow` computes inaccurately with subnormal arguments, on CPUs, on the
+  NVIDIA L4 and on the TPU v5e. Every other operation handles them.
 - **`F64` on a TPU is emulated.** TPUs have no 64-bit floating-point hardware, and XLA stands
-  in for each `F64` value with a pair of `F32`s. Such a value has `F32`'s range, up to about
-  3.4 × 10³⁸ with no subnormals, so larger values become infinite and smaller ones zero; about
-  48 bits of precision, so results can differ in their last few bits, even after a copy to the
-  TPU and back; and it doesn't keep IEEE 754's rules for NaN and -0.0 in every operation.
-  Programs that need IEEE 754 doubles shouldn't use `F64` on a TPU.
+  in for each `F64` value with a pair of `F32`s. Such a value has `F32`'s range: above about
+  3.4 × 10³⁸ it becomes infinite (`exp(100.0)` is), below about 1.2 × 10⁻³⁸ it keeps only
+  `F32`'s subnormal precision, and below about 1.4 × 10⁻⁴⁵ it becomes zero (all measured on a
+  v5e). It has about 48 bits of precision, so results can differ in their last few bits, even
+  after a copy to the TPU and back; and it doesn't keep IEEE 754's rules for NaN and -0.0 in
+  every operation. Programs that need IEEE 754 doubles shouldn't use `F64` on a TPU.
 
-Integer and `Bool` results are exact everywhere, `I64` included: on a TPU, where it is
+Everything else in `F32` and `F64` is exact: a single `+`, `-`, `*`, `/`, `%`, `sqrt`, `floor`,
+`abs`, negation, `min` or `max`, all defined exactly by IEEE 754, comparisons, `select` and
+casts. Integer and `Bool` results are exact everywhere, `I64` included: on a TPU, where it is
 emulated too, its emulation is exact. Results always come back in the order this guide
 describes, whatever order a device keeps them in in its own memory: a TPU, for one, chooses
 its own.
+
+### Floating point in formulas
+
+The worst case measured for each function, in units in the last place (ulps): the distance to
+the CPU executor's result, counted in steps between neighbouring representable values. One ulp
+of an `F32` near 1.0 is about 1.2 × 10⁻⁷. Each was measured over a sweep of the function's
+domain: `exp` over its whole finite range, `log` over every magnitude, `sin` and `cos` from
+−1000 to 1000, `tanh` from −20 to 20, and `pow` of bases from 0.01 to 100, and negative bases
+with whole exponents, to exponents from −10 to 10.
+
+`F32` / `F64`:
+
+| Function | CPU executor | CPU plugin, Linux x86-64 | CPU plugin, macOS (M3 Max) | CUDA plugin, NVIDIA L4 | TPU plugin, v5e |
+|---|---|---|---|---|---|
+| `exp` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 | 0 / – |
+| `log` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 | 0 / 8 |
+| `sin` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 | 0 / 9 |
+| `cos` | 0 / 0 | 0 / 1 | 0 / 1 | 0 / 1 | 0 / 9 |
+| `tanh` | 0 / 0 | 0 / 0 | 0 / 2 | 0 / 0 | 0 / 8 |
+| `pow` | 0 / 0 | 0 / 1 | 1 / 1 | 0 / 1 | 0 / 8 |
+
+The CPU executor is the reference: its `F32` functions are correctly rounded, being `StrictMath`'s
+computed in `F64` and rounded once. XLA's `F32` functions are, over these sweeps, nearly as good
+on CPUs and as good on the GPU and the TPU; its `F64` ones are within a rounding or two. The
+tests allow one ulp more than the worst case measured on each platform. On the TPU, whose `F64`
+is emulated with about 48 bits of precision, `F64` results are checked within 1 × 10⁻¹² of their
+size rather than in ulps; `exp`'s worst case was at the bottom of its range, where precision
+drops to `F32`'s, and is to be measured above it. `pow` follows `StrictMath.pow` everywhere, including where C
+and XLA differ: ±1 to an infinite or NaN power is NaN, not 1.
 
 ## `explain` and memory
 
@@ -658,6 +897,8 @@ Each node is one of:
 | `fill only, no memory` | a view that reads nothing: a translate entirely past the edge |
 | `copy of %1 (not contiguous)` | a reshape of a view that isn't one run in layout order |
 | `materialized view, new tensor per run` | a view copied into its own tensor (not done by default) |
+| `new tensor per run (implemented directly: …)` | a [composite](#composites) the executor implements itself |
+| `expanded: the value of %13, no memory` | a composite expanded into its decomposition, whose last node is listed |
 
 Program outputs are always copied into their own tensors. The last line totals the memory a
 run allocates.
@@ -703,6 +944,39 @@ compiled neighbours for h = 3, w = 3, on cpu
 A view that isn't one contiguous run in layout order (a pivot, a join, a translate or a
 repeat) is copied when a later `reshape` needs its elements in that order.
 
+### Composites
+
+A composite such as [`reduceWindow`](operations.md#reducewindow) is one node of the program,
+which an executor implements directly where it has something faster than the core operations
+it's made of. `explain` says so:
+
+```
+compiled count on cpu
+  %0 = input "grid" : u8{_X: 4, _Y: 4}                                                                  caller's tensor, 16 B
+  %1 = reduceWindow %0 size {_X: 3, _Y: 3} offset {_X: -1, _Y: -1} fill 0 with sum : u8{_X: 4, _Y: 4}   new tensor per run, 16 B (implemented directly: a window of 9 views of %0)
+  out "out0" = %1                                                                                       copied into the output tensor, 16 B
+  memory per run: 0 B for constants, 16 B for intermediates, 16 B for outputs (run only)
+```
+
+`program.expandingComposites` compiles the same program with every composite expanded into its
+decomposition, here `windows` then `reduce`. The results are the same; `explain` lists the
+decomposition's nodes, and the composite becomes its value:
+
+```
+compiled count on cpu
+  %0 = input "grid" : u8{_X: 4, _Y: 4}                                                                   caller's tensor, 16 B
+  %1 = translate %0 by {_X: 1, _Y: 1} fill 0 : u8{_X: 4, _Y: 4}                                          view of %0, no memory
+  …
+  %12 = join %4, %7, %11 along _Z : u8{_X: 4, _Y: 4, _Z: 3, _W: 3}                                       view of %0, no memory
+  %13 = reduce %12 over _Z, _W with sum : u8{_X: 4, _Y: 4}                                               new tensor per run, 16 B
+  %14 = reduceWindow %0 size {_X: 3, _Y: 3} offset {_X: -1, _Y: -1} fill 0 with sum : u8{_X: 4, _Y: 4}   expanded: the value of %13, no memory
+  out "out0" = %14                                                                                       copied into the output tensor, 16 B
+  memory per run: 0 B for constants, 16 B for intermediates, 16 B for outputs (run only)
+```
+
+Expanding is a way to test a direct implementation, and to measure whether it's faster on your
+platform; the [design principles](design-principles.md) explain why composites work this way.
+
 ## Chunks and cancellation
 
 The CPU executor computes each node in chunks of about a million source elements, and yields
@@ -713,12 +987,12 @@ never change results: each computes whole rows of its output, in the same order.
 
 The CPU executor is single-threaded and computes every intermediate tensor in full. It is the
 reference that other executors are checked against, not a fast implementation; see the
-measurements in [Life](life.md#the-big-run).
+measurements in [Life](examples/life.md#the-big-run).
 
 ## What's not here yet
 
-- **Operations:** `reverse`; `map` and `explode`, with a scalar-function language;
-  `scatter`; custom reductions; multi-dimensional and batched `gather`; wrap-around
+- **Operations:** `reverse`; `explode`; `scatter`; custom reductions, with combining
+  functions in the scalar-function language; `map` with block-valued results (several outputs); multi-dimensional and batched `gather`; wrap-around
   boundaries for `translate`; reshapes of symbolic shapes; a general `permute`; `if` and
   `case`.
 - **Loops:** an emit condition, emitting a snapshot when a predicate holds.

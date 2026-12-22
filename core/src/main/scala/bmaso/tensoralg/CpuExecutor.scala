@@ -37,6 +37,11 @@ object CpuExecutor:
     // acquisitions belong to different executors
     Resource.eval(Async[F].delay(new CpuExecutor[F](policy, chunkElements)))
 
+  /** The composites this executor implements directly: `reduceWindow`, folding views of its
+    * input's translations. It expands any other. */
+  def implementsDirectly(c: Composite[?]): Boolean = c.params match
+    case _: ReduceWindowParams => true
+
   /** How each node is stored, decided in dependency order from the concrete shapes. */
   private def plan(
       program: Program[?, ?],
@@ -58,13 +63,17 @@ object CpuExecutor:
         case _: Gather[?] => None
         // Comparisons and selects compute new values, reading their operands through views.
         case _: Compare[?] | _: Select[?] => None
-        // A windowed reduction folds views of its input's translations: a new tensor.
-        case _: ReduceWindow[?] => None
+        // A map computes new values, in one pass, reading its operands through views.
+        case _: Mapped[?] => None
+        // A composite the executor expands stands for its decomposition's value: a view of it.
+        // One it implements directly computes a new tensor: a windowed reduction folds views
+        // of its input's translations.
+        case c: Composite[?] => if program.expanded(c) then Some(tree(c.decomposition)) else None
         // A translate is a *masked* view: elements shifted in from outside read the fill
         // value. It costs no memory, at the price of a mask check for each row read.
         case t: Translate[?] =>
           Some(ViewTree.translate(tree(t.input), shapes(t), t.offset, FillValue.of(t.elemType, t.fillAny)))
-        case sl: Slice[?]    => Some(ViewTree.slice(tree(sl.input), sl.from, sl.size))
+        case sl: Slice[?]    => Some(ViewTree.sliceStrided(tree(sl.input), sl.from, sl.size, sl.step))
         // Pivot is a view with two strides exchanged. If a general `permute` operation is
         // added, pivot can be redefined as a permute of two dimensions.
         case p: Pivot[?] => Some(ViewTree.pivot(tree(p.input), p.d1, p.d2, shapes(p)))
@@ -97,8 +106,9 @@ private final class CpuExecutor[F[_]](policy: StoragePolicy, chunkElements: Long
 
   def compile[I, O](program: Program[I, O], sizing: Sizing): F[Compiled[F, I, O]] =
     S.delay {
-      val shapes = Checks.bindShapes(program, sizing)
-      new CpuCompiled[F, I, O](this, program, sizing, shapes, CpuExecutor.plan(program, shapes, policy), chunkElements)
+      val prepared = program.prepared(CpuExecutor.implementsDirectly)
+      val shapes   = Checks.bindShapes(prepared, sizing)
+      new CpuCompiled[F, I, O](this, prepared, sizing, shapes, CpuExecutor.plan(prepared, shapes, policy), chunkElements)
     }
 
   // --- device tensors: on the CPU, device memory is host memory ----------------------------
@@ -157,19 +167,29 @@ private final class CpuCompiled[F[_], I, O](
   private type Env   = Map[Expr[?], HostTensor[?]]
   private type Fills = Map[FillValue, MemorySegment]
 
-  /** Each windowed reduction's window as one view: its input translated by each window offset
-    * (fill outside), joined along a dimension the input doesn't use, which the reduction folds. */
+  /** Each windowed reduction implemented directly, as one view of its windows: its input
+    * translated by each window element's shift (fill outside), strided by the step, and joined
+    * along a dimension the input doesn't use, which the reduction folds. */
   private val windows: Map[Expr[?], (ViewTree, Dim)] =
-    program.nodes.iterator.collect { case w: ReduceWindow[?] =>
-      val in      = shapes(w.input)
-      val scratch = Derived.scratchDims(1, w.input).head
-      val fill    = FillValue.of(w.elemType, w.fillAny)
-      val terms = w.offsets.map { o =>
-        if o == Offset.zero then placements(w.input).tree
-        else ViewTree.translate(placements(w.input).tree, in, o, fill)
-      }
-      val joined = Shape((in.support.toList.map(d => d := in(d)) :+ (scratch := terms.size.toLong))*)
-      (w: Expr[?]) -> (ViewTree.join(scratch, joined, terms), scratch)
+    program.nodes.iterator.collect { case c: Composite[?] if !program.expanded(c) => (c, c.params) }.collect {
+      case (c, w: ReduceWindowParams) =>
+        val input   = c.operands.head
+        val in      = shapes(input)
+        val out     = shapes(c)
+        val scratch = Derived.scratchDims(1, input).head
+        val fill    = FillValue.of(c.elemType, w.fill)
+        val terms = w.shifts.map { o =>
+          val shifted = if o == Offset.zero then placements(input).tree else ViewTree.translate(placements(input).tree, in, o, fill)
+          if w.stepped then ViewTree.sliceStrided(shifted, Index.origin, out, w.step) else shifted
+        }
+        val joined = Shape((out.support.toList.map(d => d := out(d)) :+ (scratch := terms.size.toLong))*)
+        (c: Expr[?]) -> (ViewTree.join(scratch, joined, terms), scratch)
+    }.toMap
+
+  /** Each map's formula, compiled for evaluation. */
+  private val evaluators: Map[Expr[?], MapEvaluator] =
+    program.nodes.iterator.collect { case m: Mapped[?] =>
+      (m: Expr[?]) -> new MapEvaluator(m.formula, IArray.from(m.operands.map(_.elemType.kind)))
     }.toMap
 
   /** Every fill value the program's views read, each once. */
@@ -309,13 +329,21 @@ private final class CpuCompiled[F[_], I, O](
                 treeOf(g.table), g.tableDim, treeOf(g.indices), g.indexKind, memory, dst, g.outOfBounds
               )
             )
-          case w: ReduceWindow[?] =>
-            val (tree, scratch) = windows(w)
-            computed(w)(dst => CpuKernels.reduce(tree, memory, dst, Set(scratch), w.op))
+          case c: Composite[?] =>
+            c.params match
+              case w: ReduceWindowParams =>
+                val (tree, scratch) = windows(c)
+                computed(c)(dst => CpuKernels.reduce(tree, memory, dst, Set(scratch), w.op))
           case c: Compare[?] =>
             computed(c)(dst => CpuKernels.compare(treeOf(c.a), treeOf(c.b), memory, c.a.elemType, c.op, dst))
           case s: Select[?] =>
             computed(s)(dst => CpuKernels.select(treeOf(s.p), treeOf(s.onTrue), treeOf(s.onFalse), memory, dst))
+          case m: Mapped[?] =>
+            val out     = shapes(m)
+            val sources = m.operands.map { e =>
+              if shapes(e) == out then treeOf(e) else ViewTree.broadcast(treeOf(e), shapes(e), out) // a scalar operand
+            }
+            computed(m)(dst => CpuKernels.map(sources, memory, evaluators(m), dst))
           case _: Translate[?] | _: Slice[?] | _: Broadcast[?] | _: Pivot[?] | _: Join[?] =>
             throw new IllegalStateException(s"$node is always a view or materialized")
 
@@ -342,14 +370,21 @@ private final class CpuCompiled[F[_], I, O](
 
     val nodeRows = program.nodes.toList.map { e =>
       val note = (e, placements(e).storage) match
+        case (c: Composite[?], Storage.Viewed) =>
+          s"expanded: the value of ${ref(c.decomposition)}, no memory"
         case (_, Storage.Viewed) =>
           val roots = placements(e).tree.roots.sortBy(number).map(ref).mkString(", ")
           if roots.isEmpty then "fill only, no memory" else s"view of $roots, no memory"
         case (_, Storage.Materialized(_)) => s"materialized view, new tensor per run, ${size(e)}"
         case (_: Input[?], _)             => s"caller's tensor, ${size(e)}"
         case (r: Reshape[?], _)           => s"copy of ${ref(r.input)} (not contiguous), ${size(e)}"
-        case (w: ReduceWindow[?], _) =>
-          s"new tensor per run, ${size(e)} (a window of ${w.offsets.size} views of ${ref(w.input)})"
+        case (m: Mapped[?], _) =>
+          val n = m.operands.size
+          s"new tensor per run, ${size(e)} (one pass, reading ${if n == 1 then "1 operand" else s"$n operands"})"
+        case (c: Composite[?], _) =>
+          c.params match
+            case w: ReduceWindowParams =>
+              s"new tensor per run, ${size(e)} (implemented directly: a window of ${w.shifts.size} views of ${ref(c.operands.head)})"
         case _                            => s"new tensor per run, ${size(e)}"
       val typed = s"${e.elemType.name}${shapes(e).toExpr.render}"
       (s"  ${ref(e)} = ${Program.describe(e, ref)} : $typed", note)
