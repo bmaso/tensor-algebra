@@ -19,7 +19,7 @@ import java.util.Locale
   * sbt "examples/runMain bmaso.tensoralg.examples.reaction.ReactionMain --scenario coral --stills stills"
   * }}}
   *
-  * Options: `--scenario coral`, required; `--size N` (1024), the grid's width and height in
+  * Options: `--scenario coral|pearson-map|spirals`, required; `--size N` (1024), the grid's width and height in
   * cells; `--scale K` (1), cells per pixel; `--seconds S` (20) and `--fps F` (30);
   * `--steps-per-frame N`, by default the scenario's; `--executor cpu|pjrt` (cpu); `--out FILE`
   * (reaction-<scenario>.mp4); `--stills DIR`, to write a PNG of the frame at `--still-at S`
@@ -132,7 +132,7 @@ object ReactionMain extends IOApp:
     for
       loop  <- ex.compileLoop(model.loop, Sizing.empty)
       stats <- ex.compile(model.statistics, Sizing.empty)
-      frame <- ex.compile(model.frame(o.scale, scenario.picture.lo, scenario.picture.hi), Sizing.empty)
+      frame <- ex.compile(model.frame(o.scale), Sizing.empty)
       start  = (
                  HostTensor.fromArray[IO, F32](model.grid)(u0),
                  HostTensor.fromArray[IO, F32](model.grid)(v0),

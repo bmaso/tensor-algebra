@@ -1,5 +1,7 @@
 package bmaso.tensoralg.examples.reaction
 
+import bmaso.tensoralg.*
+
 /** The checks made when a scenario is built, the seeded starts, and `ReactionMain`'s options:
   * none of them needs an executor. */
 class ReactionChecksSpec extends munit.FunSuite:
@@ -56,13 +58,14 @@ class ReactionChecksSpec extends munit.FunSuite:
 
   test("the scenarios by name"):
     assertEquals(Scenarios.named("coral", 128).medium, Medium(128, 128, 0.2, 0.1))
-    assertEquals(message(Scenarios.named("reef", 128)), "no reaction scenario called reef; there are coral")
+    assertEquals(message(Scenarios.named("reef", 128)), "no reaction scenario called reef; there are coral, pearson-map, spirals")
+    assertEquals(Scenarios.names.map(Scenarios.named(_, 128).name), Scenarios.names)
 
   test("ReactionMain's options: defaults, and what's wrong"):
     val o = ReactionMain.parse(List("--scenario", "coral")).toOption.get
     assertEquals((o.size, o.scale, o.frames, o.pixels, o.executor, o.output.toString), (1024, 1, 600, 1024, "cpu", "reaction-coral.mp4"))
     assertEquals(ReactionMain.parse(Nil), Left("--scenario is required"))
-    assertEquals(ReactionMain.parse(List("--scenario", "reef")), Left("--scenario must be one of coral, got reef"))
+    assertEquals(ReactionMain.parse(List("--scenario", "reef")), Left("--scenario must be one of coral, pearson-map, spirals, got reef"))
     assertEquals(ReactionMain.parse(List("--scenario", "coral", "--size", "100", "--scale", "3")), Left("--scale 3 must divide --size 100"))
     assertEquals(ReactionMain.parse(List("--scenario", "coral", "--size", "66", "--scale", "2")), Left("the video must have an even size, but 66 / 2 is 33"))
     assertEquals(ReactionMain.parse(List("--scenario", "coral", "--executor", "gpu")), Left("--executor must be cpu or pjrt, got gpu"))
@@ -73,5 +76,48 @@ class ReactionChecksSpec extends munit.FunSuite:
       ReactionMain.describe(Array(0.5, 0.01, 0.25, 1.0, 0.2, 0.002, 0.0, 0.4)),
       "u mean 0.50000 var 1.000e-02 [0.2500, 1.0000]; v mean 0.20000 var 2.000e-03 [0.0000, 0.4000]"
     )
+
+  test("coefficients: a constant, and ramps along each axis"):
+    assertEquals(Coefficient.Constant(0.3).at(5, 7), 0.3)
+    val r = Coefficient.Ramp(_X, 0.1, 0.5, 5)
+    assertEquals((0 until 5).map(r.at(_, 9)).map(a => math.round(a * 1000) / 1000.0).toList, List(0.1, 0.2, 0.3, 0.4, 0.5))
+    assertEquals(Coefficient.Ramp(_Y, 1.0, 0.0, 3).at(9, 1), 0.5)
+    assertEquals(message(Coefficient.Ramp(_Z, 0, 1, 4)), "requirement failed: a ramp runs along _X or _Y, not _Z")
+    assertEquals(message(Coefficient.Ramp(_X, 0, 1, 1)), "requirement failed: a ramp needs at least two cells, but it has 1")
+
+  test("predator–prey's equilibrium: both rates vanish there, and it oscillates with the spirals' parameters"):
+    val p      = Scenarios.Pursuit
+    val (u, v) = p.equilibrium
+    val (du, dv) = ReferenceReaction.rates(p, u, v, 0, 0)
+    assert(math.abs(du) < 1e-15 && math.abs(dv) < 1e-15, s"rates $du and $dv at ($u, $v)")
+    assertEquals((math.round(u * 1000), math.round(v * 1000)), (215L, 483L))
+    assert(p.oscillates)
+    assert(!Reaction.PredatorPrey(2.0, 0.4, 1.5).oscillates)
+
+  test("predator–prey's checks"):
+    assertEquals(message(Reaction.PredatorPrey(2, 0, 0.6)), "requirement failed: predator–prey needs positive κ, h and m, but they are 2, 0 and 0.6")
+    assertEquals(message(Reaction.PredatorPrey(0.5, 0.4, 0.6)), "requirement failed: predator–prey needs κ greater than m for the predators to grow, but κ is 0.5 and m 0.6")
+
+  test("segments: the same seed gives the same start, their number grows with the area, and they wrap around"):
+    val s = Start.Segments(seed = 5, u = 0f, v = 1f, base = Start.Uniform(0.2f, 0.4f))
+    assert(s.arrays(256, 256)._2.sameElements(s.arrays(256, 256)._2))
+    assert(!s.arrays(256, 256)._2.sameElements(s.copy(seed = 6).arrays(256, 256)._2))
+    assertEquals((s.count(256, 256), s.count(1024, 1024)), (1, 16))
+    val (u, v) = s.arrays(256, 256)
+    val inside = v.count(_ == 1f)
+    // about length × thickness cells
+    assert(inside > 96 * 6 * 0.8 && inside < 96 * 6 * 1.2, s"$inside cells in the segment")
+    assert(u.zip(v).forall((a, b) => (a, b) == (0f, 1f) || (a, b) == (0.2f, 0.4f)))
+    // on a grid narrower than a segment, it wraps around instead of being cut off
+    val (_, small) = s.copy(length = 60, thickness = 4).arrays(40, 40)
+    assert(small.count(_ == 1f) > 60 * 4 * 0.8, s"${small.count(_ == 1f)} cells")
+    assertEquals(message(Start.Segments(seed = 1, u = 0f, v = 0f, base = Start.Uniform(), length = 0)),
+      "requirement failed: segments need a positive length and thickness, but they are 0 and 6")
+
+  test("pictures' checks"):
+    assertEquals(message(Picture(Shown.One(Field.V, bmaso.tensoralg.examples.video.Colormap.lagoon, 0.5, 0.5), 1)),
+      "requirement failed: a picture needs a range from low to high, but it is 0.5 to 0.5")
+    assertEquals(message(Picture(Shown.Both(bmaso.tensoralg.examples.video.Blend.pursuit, (0.0, 1.0), (1.0, 0.0)), 1)),
+      "requirement failed: a picture needs v's range from low to high, but it is 1 to 0")
 
 end ReactionChecksSpec

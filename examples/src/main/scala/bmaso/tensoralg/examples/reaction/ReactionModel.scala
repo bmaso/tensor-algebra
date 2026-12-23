@@ -55,14 +55,16 @@ final class ReactionModel(val scenario: Scenario):
       a.join(_X, b)
     }
 
-  /** A frame of the scenario's pictured field: averaged over `scale × scale` blocks and colored
-    * with its colormap from `lo` to `hi`. */
-  def frame(scale: Int, lo: Double, hi: Double): Program[(Input[F32], Input[F32]), Expr[U8]] =
+  /** A frame of the scenario's picture: its field, or both fields, averaged over
+    * `scale × scale` blocks and colored as the picture says. */
+  def frame(scale: Int): Program[(Input[F32], Input[F32]), Expr[U8]] =
     Program(s"frame ${scenario.name}")((Input[F32]("u", grid), Input[F32]("v", grid))) { (u, v) =>
-      val field = scenario.picture.field match
-        case Field.U => u
-        case Field.V => v
-      Frames.colored(Frames.downscale(field, scale), scenario.picture.colormap, lo, hi)
+      scenario.picture.shown match
+        case Shown.One(field, colormap, lo, hi) =>
+          val f = if field == Field.U then u else v
+          Frames.colored(Frames.downscale(f, scale), colormap, lo, hi)
+        case Shown.Both(blend, uRange, vRange) =>
+          Frames.blended(Frames.downscale(u, scale), Frames.downscale(v, scale), blend, uRange, vRange)
     }
 
 end ReactionModel

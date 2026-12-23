@@ -26,7 +26,9 @@ Three scenarios, each a video:
    grid.
 2. **Pearson's map:** Gray–Scott with F varying along one axis and k along the other, so each
    region grows its own kind of pattern, as in Pearson's 1993 paper.
-3. **Spirals:** predator–prey from a broken front, curling into rotating spiral waves.
+3. **Spirals:** predators invading a grid of prey from a few seeded segments; the waves behind
+   the invasion fronts break where they meet, curl into spirals, and break up into patches of
+   pursuit.
 
 ## Decisions made
 
@@ -74,12 +76,18 @@ tests pass.
 3b.2 engine; the spirals scenario, colored with the two-field blend. Each tuned on drafts at
 512 × 512, then made at full size. The media, sized for the docs and the posts:
 
-- videos at 2048 × 2048, published as the release `examples-reaction`, and 1024 × 1024 web
-  copies under 10 MB, for the pull request's inline players and a native LinkedIn upload;
+- videos of 1024 × 1024 cells at one cell per pixel, made on the author's M3 Max, and
+  1024 × 1024 web copies under 10 MB, for the pull request's inline players and a native
+  LinkedIn upload;
 - a highlight clip of about 15 seconds from each scenario, its most striking stretch;
 - stills at 1024 × 1024 in `docs/examples/reaction/`, and post versions of each, a square
   1080 × 1080 for LinkedIn and a landscape 1200 × 630 for Substack and link previews;
-- a one-line caption and alt text for each still and video.
+- a one-line caption and alt text for each still and video, all listed in
+  `docs/examples/reaction/media.md`.
+
+The videos, web copies, clips and post images are published as the release
+`examples-reaction`, which keeps them out of git history; `examples/media/` holds the scripts
+that make them from the full-size videos.
 
 Tests: predator–prey's equilibrium staying put and its fields non-negative; Pearson's
 parameters varying as specified; both reactions against the plain model.

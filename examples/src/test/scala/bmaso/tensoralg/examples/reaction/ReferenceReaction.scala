@@ -7,12 +7,16 @@ import bmaso.tensoralg.examples.Laplacian
   * torus, written the obvious way, cell by cell, with each reaction's formulas written again. */
 object ReferenceReaction:
 
-  /** The rates of change of `u` and `v` at a cell, apart from diffusion. */
-  def rates(reaction: Reaction, u: Double, v: Double): (Double, Double) = reaction match
+  /** The rates of change of `u` and `v` at the cell `(x, y)`, apart from diffusion. */
+  def rates(reaction: Reaction, u: Double, v: Double, x: Int, y: Int): (Double, Double) = reaction match
     case Reaction.Inert => (0.0, 0.0)
-    case Reaction.GrayScott(f, k) =>
-      val uvv = u * v * v
+    case Reaction.GrayScott(feed, kill) =>
+      val (f, k) = (feed.at(x, y), kill.at(x, y))
+      val uvv    = u * v * v
       (-uvv + f * (1 - u), uvv - (f + k) * v)
+    case Reaction.PredatorPrey(kappa, h, m) =>
+      val eaten = u * v / (u + h)
+      (u * (1 - u) - eaten, kappa * eaten - m * v)
     case other => throw new IllegalArgumentException(s"no plain model of ${other.name}")
 
   /** The two fields `steps` steps after `(u0, v0)`. */
@@ -29,7 +33,7 @@ object ReferenceReaction:
     for _ <- 0 until steps do
       val next = Array.tabulate(w * h) { i =>
         val (x, y)   = (i % w, i / w)
-        val (du, dv) = rates(scenario.reaction, u(i), v(i))
+        val (du, dv) = rates(scenario.reaction, u(i), v(i), x, y)
         (u(i) + m.dt * (m.du * laplacian(u, x, y) + du), v(i) + m.dt * (m.dv * laplacian(v, x, y) + dv))
       }
       u = next.map(_._1)
