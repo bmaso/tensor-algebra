@@ -18,7 +18,7 @@ Operations are of three kinds, as the [design principles](design-principles.md) 
 - **Composites** are named compositions of core operations, which an executor may implement
   directly: `reduceWindow`. Each is described with its *decomposition*, which is its meaning,
   and how each executor implements it.
-- **Helpers**, `windows`, `matmul` and `crossCorrelate`, are library functions built from core
+- **Helpers**, `windows`, `roll`, `matmul` and `crossCorrelate`, are library functions built from core
   operations. They add no kind of node: a program's `show` and an executor's `explain` print
   their expansion.
 
@@ -40,7 +40,7 @@ Contents: [Core operations](#core-operations): [`translate`](#translate) · [`sl
 [`cast`](#cast) · [`gather`](#gather) · [`compare`](#compare) · [`select`](#select) ·
 [`map`](#map) ([blocks](#blocks), [positions](#positions), [the scalar-function language](#the-scalar-function-language)) ·
 [Composites](#composites): [`reduceWindow`](#reducewindow) ·
-[Helpers](#helpers): [`windows`](#windows) · [`matmul`](#matmul) · [`crossCorrelate`](#crosscorrelate) · [Patterns](#patterns)
+[Helpers](#helpers): [`windows`](#windows) · [`roll`](#roll) · [`matmul`](#matmul) · [`crossCorrelate`](#crosscorrelate) · [Patterns](#patterns)
 
 ## Core operations
 
@@ -815,7 +815,7 @@ extra dimensions, it uses *scratch dimensions*: the lowest dimensions that none 
 
 ```scala
 def windows(size: Shape, into: Map[Dim, Dim], step: Shape = Shape.ones,
-            offset: Option[Offset] = None, fill: Host = zero): Expr[E]
+            offset: Option[Offset] = None, fill: Host = zero, wrap: Boolean = false): Expr[E]
 ```
 
 **Computes:** the input's windows, each window's elements along new dimensions: each
@@ -825,7 +825,8 @@ element's neighbourhood, or each tile. Each dimension `d` that `into` maps is *w
 - along `into(d)`, it has the window's `size(d)` elements;
 - the element at position `p` along `d` and index `j` along `into(d)` is the input's element
   at `p·step(d) + offset(d) + j` along `d`, every other coordinate unchanged, or `fill` where
-  that lies outside the input.
+  that lies outside the input. With `wrap`, that position is taken modulo the size along `d`
+  instead, so the windows at one edge reach around to the other, as on a torus.
 
 | Part | Meaning | Default |
 |---|---|---|
@@ -833,6 +834,7 @@ element's neighbourhood, or each tile. Each dimension `d` that `into` maps is *w
 | step | how far apart successive windows start | 1: a window at every position |
 | offset | where a window starts, relative to its position | centred, −(size − 1)/2, which needs odd sizes |
 | fill | the value of elements outside the input | the element type's zero |
+| wrap | whether windows wrap around at the edges, instead of reaching beyond them | false |
 
 **Shape:** the input's, with each windowed dimension's size `⌈n / step⌉`, plus each `into`
 dimension. A windowed dimension may be outside the input's support.
@@ -845,10 +847,13 @@ dimension. A windowed dimension may be outside the input's support.
 - an `into` dimension the input uses, one that is windowed, or one used twice:
   `windows can't put _X's windows along _Y, which the tensor already uses`;
 - an even size without an offset: `windows needs an offset for a window of even size 2 along _X`;
-- a step with size variables: `windows with a step needs known sizes, but the tensor has size n along _X`.
+- a step with size variables: `windows with a step needs known sizes, but the tensor has size n along _X`;
+- wrapping with size variables:
+  `windows that wrap around need known sizes, but the tensor has size n along _X`;
+- wrapping with a fill other than zero: `windows can't both wrap around and fill beyond the edges`.
 
-**Expansion:** one translation of the input per window element, by `−(offset + j)`; a `slice`
-with the step, where a step is greater than 1; and `join`s along the `into` dimensions. On the
+**Expansion:** one translation of the input per window element, by `−(offset + j)`, or one
+[`roll`](#roll) when wrapping; a `slice` with the step, where a step is greater than 1; and `join`s along the `into` dimensions. On the
 CPU all of it is views, costing no memory; on PJRT, pads, slices and concatenations, which XLA
 fuses. As the operand of a [blocked `map`](#blocks), each element used is its own translation.
 
@@ -860,6 +865,39 @@ v.windows(Shape(_X := 3), into = Map(_X -> _U))
 // [[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 0]]: a row per window element, along _U
 v.windows(Shape(_X := 2), into = Map(_X -> _U), step = Shape(_X := 2), offset = Some(Offset.zero))
 // [[1, 3], [2, 4]]: two tiles, their first elements in the first row
+v.windows(Shape(_X := 3), into = Map(_X -> _U), wrap = true)
+// [[4, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 1]]: the ends wrap around
+```
+
+### `roll`
+
+```scala
+def roll(offset: Offset): Expr[E]
+```
+
+**Computes:** the input shifted cyclically: the element at `i` is the input's element at
+`(i − offset) mod n` along each dimension the offset names, for a size `n` along it. What is
+shifted off one end comes back at the other. It is NumPy's and JAX's `roll`.
+
+**Shape:** the input's. Offsets may be negative or larger than the size, and are taken modulo
+it, so a multiple of the size leaves the input unchanged. Shifting along a dimension outside
+the input's support changes nothing.
+
+**Errors,** when the node is built:
+
+- a size variable: `roll needs known sizes, but the tensor has size n along _X`.
+
+**Expansion:** for each shifted dimension, the input's last `offset mod n` elements and the
+rest, two `slice`s, joined back in the other order along it. On the CPU they are views, costing
+no memory; on PJRT, slices and a concatenation, which XLA fuses.
+
+**Example:**
+
+```scala
+// v = [1, 2, 3, 4]
+v.roll(Offset(_X := 1))    // [4, 1, 2, 3]
+v.roll(Offset(_X := -1))   // [2, 3, 4, 1]
+v.roll(Offset(_X := 6))    // [3, 4, 1, 2]
 ```
 
 ### `matmul`

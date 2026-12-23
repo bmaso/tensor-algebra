@@ -129,6 +129,76 @@ abstract class BlocksSuite(executor: Resource[IO, Executor[IO]], bothWays: Boole
       assert(rows.nonEmpty && rows.forall(_.contains("no memory")), c.explain)
     }
 
+  cpuTest("windows that wrap around, and rolls, are views on the CPU executor"):
+    val u = Input[F32]("u", Shape(_X := 4, _Y := 3))
+    val p = Program("p")(u)(u => u.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V), wrap = true))
+    executor.use(_.compile(p, Sizing.empty)).map { c =>
+      val rows = c.explain.linesIterator.filter(l => l.contains("slice") || l.contains("join")).toList
+      assert(rows.nonEmpty && rows.forall(_.contains("no memory")), c.explain)
+    }
+
+  // --- roll and wrapping windows ---------------------------------------------------------------
+
+  test("roll along one and two dimensions, by every offset, agrees with the definition"):
+    val w = 5
+    val h = 4
+    val cases = for ox <- List(-6L, -1L, 0L, 1L, 2L, 5L, 7L); oy <- List(-1L, 0L, 3L, 4L) yield (ox, oy)
+    cases.traverse_ { (ox, oy) =>
+      val expected = Shape(_X := w, _Y := h).indices.toList.map { i =>
+        val x = Math.floorMod(i(_X) - ox, w.toLong)
+        val y = Math.floorMod(i(_Y) - oy, h.toLong)
+        (x + 10 * y).toFloat
+      }
+      values(grid(w, h).roll(Offset(_X := ox, _Y := oy))).map(vs => assertEquals(vs, expected, s"offset ($ox, $oy)"))
+    } *> values(ints(4, 1).roll(Offset(_X := 1))).map(vs => assertEquals(vs, List(3, 0, 1, 2)))
+
+  test("roll along a dimension outside the support changes nothing"):
+    values(ints(4, 1).roll(Offset(_Z := 3))).map(vs => assertEquals(vs, List(0, 1, 2, 3)))
+
+  test("windows that wrap around, of every size, step and offset, agree with the definition"):
+    val cases =
+      for
+        sx <- List(1L, 3L)
+        sy <- List(1L, 3L)
+        tx <- List(1L, 2L)
+        ox <- List(-2L, -1L, 0L)
+      yield (sx, sy, tx, ox)
+    val w = 5
+    val h = 4
+    cases.traverse_ { case (sx, sy, tx, ox) =>
+      val win = grid(w, h).windows(
+        Shape(_X := sx, _Y := sy), into = Map(_X -> _U, _Y -> _V),
+        step = Shape(_X := tx), offset = Some(Offset(_X := ox, _Y := -(sy - 1) / 2)), wrap = true
+      )
+      val out = Shape(_X := (w + tx - 1) / tx, _Y := h, _U := sx, _V := sy)
+      val expected = out.indices.toList.map { i =>
+        val x = Math.floorMod(i(_X) * tx + ox + i(_U), w.toLong)
+        val y = Math.floorMod(i(_Y) - (sy - 1) / 2 + i(_V), h.toLong)
+        (x + 10 * y).toFloat
+      }
+      values(win).map(vs => assertEquals(vs, expected, s"size ($sx, $sy) step $tx offset $ox"))
+    }
+
+  test("a wrapped neighbourhood's sum is the same total as the grid's, times the window's size"):
+    val near = grid(5, 4).windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V), wrap = true)
+    values(map(near.over(_X, _Y))(_.sum).reduce(_X, _Y)(Reduction.Sum)).map { vs =>
+      assertEquals(vs, List(gridValues(5, 4).sum * 9))
+    }
+
+  test("roll's and wrapping windows' errors"):
+    def message(f: => Any): String = intercept[IllegalArgumentException](f).getMessage
+    val n = Size("n")
+    val x = Input[F32]("x", ShapeExpr(_X := n))
+    assertEquals(message(x.roll(Offset(_X := 1))), "roll needs known sizes, but the tensor has size n along _X")
+    assertEquals(
+      message(x.windows(Shape(_X := 3), into = Map(_X -> _U), wrap = true)),
+      "windows that wrap around need known sizes, but the tensor has size n along _X"
+    )
+    assertEquals(
+      message(grid(4, 4).windows(Shape(_X := 3), into = Map(_X -> _U), fill = 1f, wrap = true)),
+      "windows can't both wrap around and fill beyond the edges"
+    )
+
   // --- blocks ------------------------------------------------------------------------------
 
   test("a block's elements, by index: a five-point stencil of windows"):

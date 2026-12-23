@@ -36,9 +36,11 @@ Three scenarios, each a video:
 | Scenarios | Coral growth, Pearson's map, spirals |
 | Several fields | Two `map`s over the same neighbourhoods, one per field; no multi-output `map` until an example needs one, with the CPU executor's cost of two passes measured in 3b.4 |
 | Diffusion | The 9-point Laplacian with whole-number weights, shared with the wave example |
+| Edges | A torus: windows that wrap around, from a new helper `roll` and `windows(wrap = true)`, so patterns tile without edge effects and diffusion keeps each field's total |
 | Parameters | Plain values in the formulas, compiled once per scenario; Pearson's F and k as formulas of `position` |
 | Time stepping | Forward Euler in `F32`, with the stability bound on the time step checked when a scenario is built |
 | Starts | Seeded from the host, so every machine begins identically |
+| Videos | 1024 × 1024 cells at one cell a pixel, since Gray–Scott's features are 10 to 20 cells across; starts with about one patch per 128 × 128 cells, so a larger grid shows more pattern and fills in the same number of steps |
 | Colors | Two new colormaps from the author's header palette: a sequential one, navy through teal to cream, for one concentration; a two-field blend for predator–prey, prey in teal and predators in warm orange over navy |
 | Checking across platforms | Short check runs from the seeded start, each field's mean, variance and extremes compared within tolerance between executors and with macOS; the long timed runs checked only for staying physical (concentrations in range, no NaN), since pattern formation amplifies rounding |
 | Measurements | The same six machines, 8192 × 8192 with 1,000 timed steps on PJRT |
