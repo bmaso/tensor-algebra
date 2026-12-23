@@ -28,7 +28,7 @@ a frame program is built, and compiled, for one video's size.
 ## Colormaps
 
 A `Colormap` is 256 colors for the values of a range, from its low end to its high end, and a
-color for NaN, magenta by default so that a NaN in a simulation shows. Five come ready:
+color for NaN, magenta by default so that a NaN in a simulation shows. Six come ready:
 
 - `Colormap.diverging`: deep blue through white to deep red, for signed fields such as a wave's
   height; with a range symmetric about 0, 0 is white;
@@ -40,6 +40,9 @@ color for NaN, magenta by default so that a NaN in a simulation shows. Five come
   through plum, magenta, pink and orange to yellow, troughs cooling through indigo and blue to
   cyan, brighter the further from the middle; NaN is bright green, since magenta is a crest
   color here;
+- `Colormap.lagoon`: sequential colors from the same header, for one non-negative field such
+  as a chemical's concentration: none exactly the header's navy, rising through deep teal, the
+  header's teal and aqua to cream for the most, its brightness never falling; NaN magenta;
 - `Colormap.twoColor(off, on)`: two colors, for cells that are 0 or 1, such as Life's.
 
 `Colormap.fromPoints(name, 0.0 -> Rgb(…), …, 1.0 -> Rgb(…))` makes another, interpolating in
@@ -60,13 +63,37 @@ one more entry in the tables.
 `Frames.discrete(cells, colors)` colors a `U8` field whose values are themselves indices into
 a few colors, as Life's are.
 
+## Two fields
+
+Some simulations have two fields worth seeing together, such as prey and the predators
+chasing them. A `Blend` colors a pair of values: its `base` color where both are at the bottom
+of their ranges, `first` where only the first is at the top, `second` where only the second is,
+`both` where both are, and mixtures in between, mixed bilinearly, so that one field alone is a
+straight ramp and nothing overshoots. `Blend.pursuit` is the author's predator–prey coloring:
+the header's navy, prey in a bright teal, predators in `dolphin`'s orange, and cream where both
+are dense.
+
+```scala
+val frame = Frames.blended(prey, predators, Blend.pursuit, (0.0, 1.0), (0.0, 0.5))
+```
+
+`Frames.blended(first, second, blend, firstRange, secondRange)` divides each field's range into
+256 levels, as `colored` divides one, and the pair of levels picks one of 65,536 colors from
+`blend.table()`, which is computed in plain Scala; a `map` makes the index, and three `gather`s
+look it up. Where either field is NaN, the blend's NaN color; an `overlay` draws a mask on top,
+as for `colored`. Since the levels are whole numbers rounded as `colored` rounds them, every
+executor gives the same bytes.
+
+`ColorCharts`, in the same package, writes draft pictures of `lagoon` and `pursuit`, ramps and
+pattern-like test fields, for judging colors before a simulation uses them.
+
 ## Scaling
 
 Grids are scaled to a video's size by whole factors, with tensor programs too:
 
 - `Frames.downscale(field, k)` averages each block of `k × k` cells: an 8192 × 8192 grid
-  becomes a 1024 × 1024 video with `k = 8`. It is a `reshape` that puts each block's cells
-  along dimensions of their own, a `reduce` over them, and a `map` dividing by `k²`.
+  becomes a 1024 × 1024 video with `k = 8`. It is a `reduceWindow` summing `k × k` windows with
+  a step of `k`, and a `map` dividing by `k²`.
 - `Frames.upscale(field, k)` makes each cell a block of `k × k` pixels: a 512 × 512 Life grid
   becomes a crisp 1024 × 1024 video with `k = 2`. It is a `reshape`, a `broadcast` along two
   new dimensions, and another `reshape`; on the CPU executor, all views.
