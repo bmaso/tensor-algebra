@@ -201,3 +201,20 @@ The 2020 prototype (Scala 2.13, Mill, a Free-monad API and a lazy-view JVM inter
 is on `master` and tagged `v0-2020-prototype`. Its design notes and test vectors are in
 [`docs/2020-design-notes.md`](docs/2020-design-notes.md) and
 [`docs/2020-test-vectors.md`](docs/2020-test-vectors.md).
+
+## License
+
+Copyright © 2020–2026 Brian Maso.
+
+tensor-algebra is free software: you can redistribute it and change it under the terms of the
+[GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`), as published by the
+Free Software Foundation. It comes with no warranty. In short:
+
+- **Copies you distribute,** changed or not, must carry the same license and their source
+  code.
+- **Programs that include the library,** when distributed, must be released under the same
+  license as a whole.
+- **A changed version offered over a network,** as a service, must offer its users its source
+  code too.
+
+The license's text decides; this summary doesn't.

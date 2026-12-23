@@ -1,6 +1,7 @@
 ThisBuild / version      := "0.1.0-SNAPSHOT"
 ThisBuild / scalaVersion := "3.3.9"
 ThisBuild / organization := "bmaso"
+ThisBuild / licenses     := List(License("AGPL-3.0-only", uri("https://www.gnu.org/licenses/agpl-3.0.html")))
 
 // The library uses the Foreign Function & Memory API (java.lang.foreign), final in JDK 22.
 val MinimumJdk = 22
