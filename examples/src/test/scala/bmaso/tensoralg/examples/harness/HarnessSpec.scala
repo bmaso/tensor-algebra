@@ -108,6 +108,10 @@ class HarnessSpec extends FunSuite:
     assertEquals(Harness.parse(List("--quick", "--name", "linux-cpu", "--out", "/tmp/r")).map(o => (o.quick, o.name, o.out.toString)), Right((true, "linux-cpu", "/tmp/r")))
     assert(Harness.parse(List("--name")).isLeft)
 
+  test("--no-suites skips the suites; they run by default"):
+    assertEquals(Harness.parse(Nil).map(_.suites), Right(true))
+    assertEquals(Harness.parse(List("--quick", "--no-suites")).map(o => (o.quick, o.suites)), Right((true, false)))
+
   test("--entries chooses entries, in the harness's order; every entry by default"):
     assertEquals(Harness.parse(Nil).map(_.entries.map(_.name)), Right(List("life", "wave", "reaction")))
     assertEquals(Harness.parse(List("--entries", "wave")).map(_.entries), Right(List(WaveEntry)))

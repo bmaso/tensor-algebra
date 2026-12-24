@@ -4,7 +4,7 @@
 # pinned by hash, into a private Python environment, once; finds or installs a JDK; then runs
 # bin/harness with the plugin and its libraries where the JVM will find them.
 #
-#   env/nvidia.sh [--quick] [--entries life,wave] [--name NAME] [--out DIR]
+#   env/nvidia.sh [--quick] [--no-suites] [--entries life,wave,reaction] [--name NAME] [--out DIR]
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

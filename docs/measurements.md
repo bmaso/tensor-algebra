@@ -699,3 +699,196 @@ second for coral's step, against 104 million.
 rest within 2.4e-7. The CPU executor's statistics are the same to every printed digit in
 the development container, on x86-64 Linux.
 
+### NVIDIA L4 on Google Cloud
+
+Recorded 2026-12-24 with the harness's reaction entry, from commit `0231eb9`: a
+`g2-standard-4` in asia-east1-b (4 vCPUs of an Intel Xeon at 2.2 GHz, 16 GiB) with an NVIDIA
+L4 (23 GiB, driver 580.196.07), Ubuntu 24.04.5, JAX's CUDA 13 plugin. All 1,443 tests of the
+suite passed, and the entry found no problems.
+
+| Executor | Run | Size | Compile | Warm-up, per step | Steady, per step | Cells a second | Nominal bandwidth |
+|---|---|---|---|---|---|---|---|
+| PJRT (CUDA plugin) | coral | 8192 × 8192 | 255.2 ms | 19.5 ms (50 steps) | 9.70 ms (1000 steps) | 6,917 M | 110.67 GB/s |
+| PJRT (CUDA plugin) | pearson-map | 8192 × 8192 | 300.1 ms | 19.8 ms (50 steps) | 9.72 ms (1000 steps) | 6,907 M | 110.52 GB/s |
+| PJRT (CUDA plugin) | spirals | 8192 × 8192 | 267.8 ms | 19.6 ms (50 steps) | 9.71 ms (1000 steps) | 6,909 M | 110.54 GB/s |
+
+| Executor | Coral's step | Size | Steady, per step | Of the full step | Cells a second |
+|---|---|---|---|---|---|
+| PJRT (CUDA plugin) | the full step, both maps | 8192 × 8192 | 9.69 ms (1000 steps) | 100% | 6,925 M |
+| PJRT (CUDA plugin) | u's map alone | 8192 × 8192 | 6.19 ms (1000 steps) | 64% | 10,850 M |
+| PJRT (CUDA plugin) | v's map alone | 8192 × 8192 | 6.21 ms (1000 steps) | 64% | 10,815 M |
+| PJRT (CUDA plugin) | diffusion alone, wrapping around | 8192 × 8192 | 16.4 ms (1000 steps) | 169% | 4,104 M |
+| PJRT (CUDA plugin) | diffusion alone, 0 beyond the edges | 8192 × 8192 | 9.79 ms (1000 steps) | 101% | 6,857 M |
+| CPU executor | the full step, both maps | 2048 × 2048 | 119.2 ms (20 steps) | 100% | 35.2 M |
+| CPU executor | u's map alone | 2048 × 2048 | 71.6 ms (20 steps) | 60% | 58.6 M |
+| CPU executor | v's map alone | 2048 × 2048 | 72.7 ms (20 steps) | 61% | 57.7 M |
+| CPU executor | diffusion alone, wrapping around | 2048 × 2048 | 108.2 ms (20 steps) | 91% | 38.8 M |
+| CPU executor | diffusion alone, 0 beyond the edges | 2048 × 2048 | 106.4 ms (20 steps) | 89% | 39.4 M |
+
+| Check, 512 × 512, 500 steps | Executor | u mean | u variance | v mean | v variance | v max |
+|---|---|---|---|---|---|---|
+| coral | PJRT (CUDA plugin) | 0.97522036 | 1.190585e-02 | 0.01172635 | 3.309875e-03 | 0.421377 |
+| pearson-map | PJRT (CUDA plugin) | 0.82397864 | 7.527371e-02 | 0.07649283 | 1.799338e-02 | 0.548273 |
+| spirals | PJRT (CUDA plugin) | 0.45712610 | 1.206259e-01 | 0.36566104 | 6.631131e-02 | 1.136108 |
+| coral | CPU executor | 0.97522036 | 1.190585e-02 | 0.01172635 | 3.309875e-03 | 0.421377 |
+| pearson-map | CPU executor | 0.82397864 | 7.527371e-02 | 0.07649283 | 1.799338e-02 | 0.548273 |
+| spirals | CPU executor | 0.45712610 | 1.206259e-01 | 0.36566103 | 6.631131e-02 | 1.136108 |
+
+**The reaction is free.** All three scenarios take 9.7 ms a step, within 0.2% of each other:
+on the GPU, memory sets the pace, 111 GB/s nominally, and the arithmetic of Pearson's rates
+and the spirals' division hides inside it. That's 4.8 times the M3 Max's speed.
+
+**The two `map`s overlap.** Each alone takes 64% of the full step, so the full step costs 78%
+of the sum of its parts: unlike the CPUs and the TPU, the GPU runs the two passes partly at
+once.
+
+**Wrapping around costs the GPU too:** 16.4 ms for diffusion on the torus against 9.8 ms with
+0 beyond the edges, 1.7 times, so the cost isn't a quirk of the CPU plugin.
+
+**The GPU's check is as close as the CPU executor's:** its statistics match the CPU
+executor's to every printed digit, closer than XLA's CPU plugin does.
+
+### TPU v5e on Google Cloud
+
+Recorded 2026-12-24 with the harness's reaction entry, from commit `0231eb9`: a
+`v5litepod-1` TPU VM (24 cores of an AMD EPYC 7B13, 47 GiB), Ubuntu 22.04.5, Google's
+`libtpu`. All 1,443 tests of the suite passed, in 56 minutes, nearly all of it compiling, and
+the entry found no problems: unlike the waves' F64 energy, the reaction needs no rules of the
+TPU's own.
+
+| Executor | Run | Size | Compile | Warm-up, per step | Steady, per step | Cells a second | Nominal bandwidth |
+|---|---|---|---|---|---|---|---|
+| PJRT (TPU plugin) | coral | 8192 × 8192 | 612.7 ms | 24.3 ms (50 steps) | 22.4 ms (1000 steps) | 3,000 M | 48.01 GB/s |
+| PJRT (TPU plugin) | pearson-map | 8192 × 8192 | 645.7 ms | 24.3 ms (50 steps) | 22.4 ms (1000 steps) | 2,997 M | 47.95 GB/s |
+| PJRT (TPU plugin) | spirals | 8192 × 8192 | 656.5 ms | 24.4 ms (50 steps) | 22.4 ms (1000 steps) | 2,999 M | 47.98 GB/s |
+
+| Executor | Coral's step | Size | Steady, per step | Of the full step | Cells a second |
+|---|---|---|---|---|---|
+| PJRT (TPU plugin) | the full step, both maps | 8192 × 8192 | 22.4 ms (1000 steps) | 100% | 3,000 M |
+| PJRT (TPU plugin) | u's map alone | 8192 × 8192 | 10.8 ms (1000 steps) | 48% | 6,200 M |
+| PJRT (TPU plugin) | v's map alone | 8192 × 8192 | 10.8 ms (1000 steps) | 48% | 6,210 M |
+| PJRT (TPU plugin) | diffusion alone, wrapping around | 8192 × 8192 | 20.8 ms (1000 steps) | 93% | 3,219 M |
+| PJRT (TPU plugin) | diffusion alone, 0 beyond the edges | 8192 × 8192 | 9.68 ms (1000 steps) | 43% | 6,936 M |
+| CPU executor | the full step, both maps | 2048 × 2048 | 71.1 ms (20 steps) | 100% | 59.0 M |
+| CPU executor | u's map alone | 2048 × 2048 | 41.0 ms (20 steps) | 58% | 102 M |
+| CPU executor | v's map alone | 2048 × 2048 | 41.9 ms (20 steps) | 59% | 100 M |
+| CPU executor | diffusion alone, wrapping around | 2048 × 2048 | 58.2 ms (20 steps) | 82% | 72.1 M |
+| CPU executor | diffusion alone, 0 beyond the edges | 2048 × 2048 | 58.2 ms (20 steps) | 82% | 72.1 M |
+
+| Check, 512 × 512, 500 steps | Executor | u mean | u variance | v mean | v variance | v max |
+|---|---|---|---|---|---|---|
+| coral | PJRT (TPU plugin) | 0.97522036 | 1.190585e-02 | 0.01172635 | 3.309875e-03 | 0.421377 |
+| pearson-map | PJRT (TPU plugin) | 0.82397864 | 7.527371e-02 | 0.07649283 | 1.799338e-02 | 0.548273 |
+| spirals | PJRT (TPU plugin) | 0.45712610 | 1.206259e-01 | 0.36566104 | 6.631131e-02 | 1.136108 |
+| coral | CPU executor | 0.97522036 | 1.190585e-02 | 0.01172635 | 3.309875e-03 | 0.421377 |
+| pearson-map | CPU executor | 0.82397864 | 7.527371e-02 | 0.07649283 | 1.799338e-02 | 0.548273 |
+| spirals | CPU executor | 0.45712610 | 1.206259e-01 | 0.36566103 | 6.631131e-02 | 1.136108 |
+
+**The reaction is free here too.** All three scenarios take 22.4 ms a step, memory setting
+the pace at 48 GB/s nominally: twice the M3 Max's speed, and 0.43 times the L4's.
+
+**The two `map`s cost the sum of their parts,** 48% each, as on the CPUs.
+
+**Wrapping around costs 2.1 times as much:** 20.8 ms for diffusion on the torus against
+9.7 ms with 0 beyond the edges.
+
+**Compiling takes 0.6 seconds a program,** against 0.04 on the M3 Max: the reason the suites
+take nearly an hour here.
+
+**On the VM's host, the CPU executor wraps for nothing:** 58.2 ms either way.
+
+### EC2 c7a.4xlarge, AMD
+
+Recorded 2026-12-24 with the harness's reaction entry, from commit `0231eb9`, on a
+c7a.4xlarge in us-west-2: 16 vCPUs of an AMD EPYC 9R14 (Genoa, one thread per core), 31 GiB,
+Ubuntu 24.04.5, Temurin JDK 25.0.5.1, XLA's CPU plugin. All 1,443 tests of the suite passed,
+and the entry found no problems.
+
+| Executor | Run | Size | Compile | Warm-up, per step | Steady, per step | Cells a second | Nominal bandwidth |
+|---|---|---|---|---|---|---|---|
+| PJRT (CPU plugin) | coral | 8192 × 8192 | 84.2 ms | 137.3 ms (50 steps) | 128.3 ms (1000 steps) | 523 M | 8.37 GB/s |
+| PJRT (CPU plugin) | pearson-map | 8192 × 8192 | 81.5 ms | 136.6 ms (50 steps) | 125.5 ms (1000 steps) | 535 M | 8.55 GB/s |
+| PJRT (CPU plugin) | spirals | 8192 × 8192 | 77.9 ms | 164.1 ms (50 steps) | 159.0 ms (1000 steps) | 422 M | 6.75 GB/s |
+
+| Executor | Coral's step | Size | Steady, per step | Of the full step | Cells a second |
+|---|---|---|---|---|---|
+| PJRT (CPU plugin) | the full step, both maps | 8192 × 8192 | 126.2 ms (1000 steps) | 100% | 532 M |
+| PJRT (CPU plugin) | u's map alone | 8192 × 8192 | 70.0 ms (1000 steps) | 55% | 959 M |
+| PJRT (CPU plugin) | v's map alone | 8192 × 8192 | 67.5 ms (1000 steps) | 53% | 994 M |
+| PJRT (CPU plugin) | diffusion alone, wrapping around | 8192 × 8192 | 134.8 ms (1000 steps) | 107% | 498 M |
+| PJRT (CPU plugin) | diffusion alone, 0 beyond the edges | 8192 × 8192 | 28.2 ms (1000 steps) | 22% | 2,381 M |
+| CPU executor | the full step, both maps | 2048 × 2048 | 85.2 ms (20 steps) | 100% | 49.2 M |
+| CPU executor | u's map alone | 2048 × 2048 | 47.8 ms (20 steps) | 56% | 87.8 M |
+| CPU executor | v's map alone | 2048 × 2048 | 47.1 ms (20 steps) | 55% | 89.1 M |
+| CPU executor | diffusion alone, wrapping around | 2048 × 2048 | 71.3 ms (20 steps) | 84% | 58.8 M |
+| CPU executor | diffusion alone, 0 beyond the edges | 2048 × 2048 | 66.2 ms (20 steps) | 78% | 63.3 M |
+
+| Check, 512 × 512, 500 steps | Executor | u mean | u variance | v mean | v variance | v max |
+|---|---|---|---|---|---|---|
+| coral | PJRT (CPU plugin) | 0.97522035 | 1.190585e-02 | 0.01172635 | 3.309876e-03 | 0.421377 |
+| pearson-map | PJRT (CPU plugin) | 0.82397863 | 7.527370e-02 | 0.07649283 | 1.799338e-02 | 0.548272 |
+| spirals | PJRT (CPU plugin) | 0.45712610 | 1.206259e-01 | 0.36566106 | 6.631131e-02 | 1.136108 |
+| coral | CPU executor | 0.97522036 | 1.190585e-02 | 0.01172635 | 3.309875e-03 | 0.421377 |
+| pearson-map | CPU executor | 0.82397864 | 7.527371e-02 | 0.07649283 | 1.799338e-02 | 0.548273 |
+| spirals | CPU executor | 0.45712610 | 1.206259e-01 | 0.36566103 | 6.631131e-02 | 1.136108 |
+
+**The scenarios take 2.8 times as long as on the M3 Max:** 128 ms a step for coral. The
+spirals' division costs 24% more here, the most of any machine.
+
+**The two `map`s cost the sum of their parts,** 55% and 53%.
+
+**Wrapping around costs the most here:** 135 ms for diffusion on the torus against 28 ms with
+0 beyond the edges, 4.8 times; on the CPU executor, 8%.
+
+### EC2 c7i.4xlarge, Intel
+
+Recorded 2026-12-24 with the harness's reaction entry, from commit `0231eb9`, on a
+c7i.4xlarge in us-west-2: 16 vCPUs of an Intel Xeon Platinum 8488C (Sapphire Rapids, 8 cores
+with two threads each), 31 GiB, Ubuntu 24.04.5, Temurin JDK 25.0.5.1, XLA's CPU plugin. All
+1,443 tests of the suite passed, and the entry found no problems.
+
+| Executor | Run | Size | Compile | Warm-up, per step | Steady, per step | Cells a second | Nominal bandwidth |
+|---|---|---|---|---|---|---|---|
+| PJRT (CPU plugin) | coral | 8192 × 8192 | 109.3 ms | 157.2 ms (50 steps) | 146.7 ms (1000 steps) | 458 M | 7.32 GB/s |
+| PJRT (CPU plugin) | pearson-map | 8192 × 8192 | 100.1 ms | 158.9 ms (50 steps) | 150.3 ms (1000 steps) | 446 M | 7.14 GB/s |
+| PJRT (CPU plugin) | spirals | 8192 × 8192 | 95.8 ms | 166.2 ms (50 steps) | 156.8 ms (1000 steps) | 428 M | 6.85 GB/s |
+
+| Executor | Coral's step | Size | Steady, per step | Of the full step | Cells a second |
+|---|---|---|---|---|---|
+| PJRT (CPU plugin) | the full step, both maps | 8192 × 8192 | 144.2 ms (1000 steps) | 100% | 465 M |
+| PJRT (CPU plugin) | u's map alone | 8192 × 8192 | 65.5 ms (1000 steps) | 45% | 1,024 M |
+| PJRT (CPU plugin) | v's map alone | 8192 × 8192 | 66.6 ms (1000 steps) | 46% | 1,007 M |
+| PJRT (CPU plugin) | diffusion alone, wrapping around | 8192 × 8192 | 129.9 ms (1000 steps) | 90% | 517 M |
+| PJRT (CPU plugin) | diffusion alone, 0 beyond the edges | 8192 × 8192 | 37.2 ms (1000 steps) | 26% | 1,803 M |
+| CPU executor | the full step, both maps | 2048 × 2048 | 75.4 ms (20 steps) | 100% | 55.6 M |
+| CPU executor | u's map alone | 2048 × 2048 | 41.5 ms (20 steps) | 55% | 101 M |
+| CPU executor | v's map alone | 2048 × 2048 | 45.2 ms (20 steps) | 60% | 92.8 M |
+| CPU executor | diffusion alone, wrapping around | 2048 × 2048 | 67.3 ms (20 steps) | 89% | 62.4 M |
+| CPU executor | diffusion alone, 0 beyond the edges | 2048 × 2048 | 62.2 ms (20 steps) | 83% | 67.4 M |
+
+| Check, 512 × 512, 500 steps | Executor | u mean | u variance | v mean | v variance | v max |
+|---|---|---|---|---|---|---|
+| coral | PJRT (CPU plugin) | 0.97522035 | 1.190585e-02 | 0.01172635 | 3.309876e-03 | 0.421377 |
+| pearson-map | PJRT (CPU plugin) | 0.82397863 | 7.527370e-02 | 0.07649283 | 1.799338e-02 | 0.548272 |
+| spirals | PJRT (CPU plugin) | 0.45712610 | 1.206259e-01 | 0.36566106 | 6.631131e-02 | 1.136108 |
+| coral | CPU executor | 0.97522036 | 1.190585e-02 | 0.01172635 | 3.309875e-03 | 0.421377 |
+| pearson-map | CPU executor | 0.82397864 | 7.527371e-02 | 0.07649283 | 1.799338e-02 | 0.548273 |
+| spirals | CPU executor | 0.45712610 | 1.206259e-01 | 0.36566103 | 6.631131e-02 | 1.136108 |
+
+**The scenarios take a little longer than on the c7a,** 147 ms a step for coral, as the
+waves did; the spirals' division costs only 7% more.
+
+**The two `map`s cost a little less than the sum of their parts,** 45% and 46%, so 91%
+between them: the closest a CPU comes to overlapping them, though far from the 50% that one
+shared pass would give.
+
+**Wrapping around costs 3.5 times as much** on PJRT, 130 ms against 37 ms, and 8% on the CPU
+executor.
+
+### NVIDIA GeForce RTX 5070 Ti, Windows through WSL2
+
+To come: the run is planned for 2026-12-24.
+
+### The reactions across the machines
+
+To come, once the RTX 5070 Ti's run is in.

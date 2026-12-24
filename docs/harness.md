@@ -56,7 +56,9 @@ Each `env/` script:
    - runs each entry's runs, each in its own JVM, and its check (below).
 
 Options, for every script: `--quick` makes every entry's runs short, to check the harness
-itself in a few minutes; `--entries life,wave,reaction` runs only the entries named, all of them by
+itself in a few minutes; `--no-suites` skips the test suites, which the results then record
+as skipped, so that a quick run of the entries alone can come before the full run on a
+machine where the suites take long, such as a TPU VM's half an hour; `--entries life,wave,reaction` runs only the entries named, all of them by
 default, so that a session on a rented machine can skip what it doesn't need;
 `--name NAME` names the results; `--out DIR` is where they go (`./results` by default). The
 exit code is 1 if a suite or a run failed, or an entry's check found a problem.
