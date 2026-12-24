@@ -56,7 +56,7 @@ Each `env/` script:
    - runs each entry's runs, each in its own JVM, and its check (below).
 
 Options, for every script: `--quick` makes every entry's runs short, to check the harness
-itself in a few minutes; `--entries life,wave` runs only the entries named, all of them by
+itself in a few minutes; `--entries life,wave,reaction` runs only the entries named, all of them by
 default, so that a session on a rented machine can skip what it doesn't need;
 `--name NAME` names the results; `--out DIR` is where they go (`./results` by default). The
 exit code is 1 if a suite or a run failed, or an entry's check found a problem.
@@ -97,6 +97,37 @@ small differences in rounding or in `sin` don't grow; a platform outside these b
 computes the physics differently. Quick mode uses 2048 × 2048 with a tenth of the steps (the
 CPU executor's stencils at 1024 × 1024), and the check is the same, compared with macOS's
 too.
+
+**Reaction–diffusion** runs `ReactionBench`, which times its loop the same way, from each
+scenario's seeded start:
+
+| Runs | PJRT | CPU executor |
+|---|---|---|
+| each scenario's step: coral, Pearson's map, spirals | 8192 × 8192, 50 steps of warm-up, 1,000 timed | – |
+| coral's step taken apart, five ways | 8192 × 8192, 50 and 1,000 each | 2048 × 2048, 2 and 20 each |
+| the check: every scenario | 512 × 512, 100 and 400 each | the same |
+
+The five ways are `ReactionVariants`: the full step; each field's `map` alone, with the other
+field passed through; and diffusion alone, with windows that wrap around and with 0 beyond the
+edges. Beside the full step, they show what its two `map`s cost, and what wrapping costs.
+They run from the uniform state `u = 1`, `v = 0`, since with one field held fixed coral's
+patches would grow without bound, and a step's cost doesn't depend on the values.
+Each run ends with eight statistics of its final state, each field's mean, variance, minimum
+and maximum, and records the start's too. The check:
+
+- every run stays physical: its statistics finite, Gray–Scott's concentrations within
+  [−0.01, 1.01] and predator–prey's populations within [−0.01, 3];
+- each field's `map` alone leaves the other field's statistics exactly as they started;
+- the check's statistics agree between the executors, scenario by scenario;
+- the check's statistics agree with the same run's on macOS, recorded in `ReactionEntry`
+  from its check runs.
+
+They agree within 1e-6 of the larger, or of 1 if both are smaller, for the means, and 1e-5
+for the variances and the extremes: about ten times the largest differences between the
+executors of macOS and of an x86-64 Linux machine. Unlike the waves, pattern formation amplifies rounding,
+so only the check, short enough that the patterns haven't diverged, is compared; the timed
+runs are only checked for staying physical. Quick mode uses 2048 × 2048 on PJRT and
+512 × 512 on the CPU executor, with a tenth of the steps, and the check is the same.
 
 ## The results
 

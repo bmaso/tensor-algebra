@@ -40,6 +40,24 @@ object ReferenceReaction:
       v = next.map(_._2)
     (u, v)
 
+  /** The two fields `steps` steps after `(u0, v0)` with diffusion alone and 0 beyond the
+    * grid's edges, instead of wrapping around. */
+  def diffuseFilled(m: Medium, u0: Array[Double], v0: Array[Double], steps: Int): (Array[Double], Array[Double]) =
+    val (w, h) = (m.width, m.height)
+    def laplacian(f: Array[Double], x: Int, y: Int): Double =
+      var sum = 0.0
+      for b <- 0 until 3; a <- 0 until 3 do
+        val (xx, yy) = (x + a - 1, y + b - 1)
+        if xx >= 0 && xx < w && yy >= 0 && yy < h then sum += f(xx + w * yy) * Laplacian.weight(a)(b)
+      sum / Laplacian.Divisor
+    var u = u0
+    var v = v0
+    for _ <- 0 until steps do
+      val (pu, pv) = (u, v)
+      u = Array.tabulate(w * h)(i => pu(i) + m.dt * m.du * laplacian(pu, i % w, i / w))
+      v = Array.tabulate(w * h)(i => pv(i) + m.dt * m.dv * laplacian(pv, i % w, i / w))
+    (u, v)
+
   /** Each field's mean, variance, minimum and maximum, as [[ReactionModel.statistics]] gives them. */
   def statistics(u: Array[Double], v: Array[Double]): Array[Double] =
     def summary(f: Array[Double]) =

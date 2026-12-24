@@ -129,7 +129,14 @@ spots, stripes and waves of pursuit.
 
 **3c. Lenia.** Life with smooth kernels and continuous states, whose creatures look alive.
 *Needs:* large kernels, so `crossCorrelate` as a composite that PJRT implements as
-StableHLO's `convolution`, rather than as shifted copies; `exp` for the growth function.
+StableHLO's `convolution`, rather than as shifted copies; `exp` for the growth function;
+wrapping around cheaply. Lenia lives on a torus, and 3b.4 found that windows that wrap
+around, each element a `roll` joining two slices, make diffusion 2.3 times as costly on
+PJRT's CPU plugin, against 3% on the CPU executor. The fix is a wrapped border built once,
+a halo copied from the opposite edges, with ordinary windows, or a convolution, inside it:
+one join per step instead of one per window element. Its scope, whether in `windows`,
+`roll` or the PJRT lowering, waits on 3b.4's GPU and TPU runs, which time the same
+variants.
 
 ### Element-wise iteration with masking
 

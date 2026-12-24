@@ -31,20 +31,32 @@ final class ReactionModel(val scenario: Scenario):
 
   /** The simulation: one forward Euler step per iteration. */
   val loop: Loop[State] =
-    val state  = (Input[F32]("u", grid), Input[F32]("v", grid), Input[I32]("step", Shape.scalar))
+    Loop(s"reaction ${scenario.name}")(ReactionModel.state(grid)) { (u, v, step) =>
+      (nextU(u, v), nextV(u, v), map(step)(_ + 1))
+    }
+
+  /** `u` a step on, from its neighbourhoods and `v` at each cell: `u`'s `map`. With `wrap`
+    * false, the neighbourhoods are filled with 0 beyond the edges instead of wrapping around,
+    * and with `react` false the reaction is left out; both are for measuring the step's parts,
+    * as [[ReactionVariants]] does. */
+  def nextU(u: Expr[F32], v: Expr[F32], wrap: Boolean = true, react: Boolean = true): Expr[F32] =
     val dt     = medium.dt
-    val spread = (medium.du * dt / Laplacian.Divisor, medium.dv * dt / Laplacian.Divisor)
-    val r      = scenario.reaction
-    Loop(s"reaction ${scenario.name}")(state) { (u, v, step) =>
-      val nextU = map(Laplacian.neighbourhood(u, wrap = true).over(_X, _Y), v) { (near, v) =>
-        val u = near(_U := 1, _V := 1)
-        u + near.dot(Laplacian.weights) * spread._1 + r.du(Cell(u, v, position(_X), position(_Y))) * dt
-      }
-      val nextV = map(Laplacian.neighbourhood(v, wrap = true).over(_X, _Y), u) { (near, u) =>
-        val v = near(_U := 1, _V := 1)
-        v + near.dot(Laplacian.weights) * spread._2 + r.dv(Cell(u, v, position(_X), position(_Y))) * dt
-      }
-      (nextU, nextV, map(step)(_ + 1))
+    val spread = medium.du * dt / Laplacian.Divisor
+    map(Laplacian.neighbourhood(u, wrap).over(_X, _Y), v) { (near, v) =>
+      val u = near(_U := 1, _V := 1)
+      val diffused = u + near.dot(Laplacian.weights) * spread
+      if react then diffused + scenario.reaction.du(Cell(u, v, position(_X), position(_Y))) * dt else diffused
+    }
+
+  /** `v` a step on, from its neighbourhoods and `u` at each cell: `v`'s `map`, with `wrap` and
+    * `react` as for [[nextU]]. */
+  def nextV(u: Expr[F32], v: Expr[F32], wrap: Boolean = true, react: Boolean = true): Expr[F32] =
+    val dt     = medium.dt
+    val spread = medium.dv * dt / Laplacian.Divisor
+    map(Laplacian.neighbourhood(v, wrap).over(_X, _Y), u) { (near, u) =>
+      val v = near(_U := 1, _V := 1)
+      val diffused = v + near.dot(Laplacian.weights) * spread
+      if react then diffused + scenario.reaction.dv(Cell(u, v, position(_X), position(_Y))) * dt else diffused
     }
 
   /** The statistics of a state, in `F64`: for `u` and then `v`, the mean, the variance, the
@@ -70,6 +82,10 @@ final class ReactionModel(val scenario: Scenario):
 end ReactionModel
 
 object ReactionModel:
+
+  /** The loop's inputs on a grid: the two fields and the step number. */
+  def state(grid: Shape): (Input[F32], Input[F32], Input[I32]) =
+    (Input[F32]("u", grid), Input[F32]("v", grid), Input[I32]("step", Shape.scalar))
 
   /** The names of the statistics, in order. */
   val StatisticNames: List[String] =

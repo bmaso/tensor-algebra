@@ -13,7 +13,7 @@ import FlatJson.Obj
   * file: the main of the harness bundle's `bin/harness` (see docs/harness.md).
   *
   * {{{
-  * bin/harness [--quick] [--entries life,wave] [--name NAME] [--out DIR] [--bundle DIR]
+  * bin/harness [--quick] [--entries life,wave,reaction] [--name NAME] [--out DIR] [--bundle DIR]
   * }}}
   *
   * The suites and each run get JVMs of their own. The suites run with
@@ -108,7 +108,7 @@ object Harness:
     parse(args.toList) match
       case Left(problem) =>
         System.err.println(problem)
-        System.err.println("usage: harness [--quick] [--entries life,wave] [--name NAME] [--out DIR] [--bundle DIR]")
+        System.err.println("usage: harness [--quick] [--entries life,wave,reaction] [--name NAME] [--out DIR] [--bundle DIR]")
         sys.exit(2)
       case Right(o) => sys.exit(run(o))
 

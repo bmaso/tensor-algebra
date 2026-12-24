@@ -109,10 +109,10 @@ class HarnessSpec extends FunSuite:
     assert(Harness.parse(List("--name")).isLeft)
 
   test("--entries chooses entries, in the harness's order; every entry by default"):
-    assertEquals(Harness.parse(Nil).map(_.entries.map(_.name)), Right(List("life", "wave")))
+    assertEquals(Harness.parse(Nil).map(_.entries.map(_.name)), Right(List("life", "wave", "reaction")))
     assertEquals(Harness.parse(List("--entries", "wave")).map(_.entries), Right(List(WaveEntry)))
     assertEquals(Harness.parse(List("--entries", "wave,life")).map(_.entries.map(_.name)), Right(List("life", "wave")))
-    assertEquals(Harness.parse(List("--entries", "life,go")), Left("--entries: no entry go: choose from life, wave"))
+    assertEquals(Harness.parse(List("--entries", "life,go")), Left("--entries: no entry go: choose from life, wave, reaction"))
     assertEquals(Harness.parse(List("--entries", ",")), Left("--entries needs at least one entry"))
 
   test("the floating-point lines are collected from the suites' output"):
