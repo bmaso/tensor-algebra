@@ -143,6 +143,7 @@ variants completes the picture. Also a `map` with several outputs: 3b.4 found th
 two `map`s, one per field, cost about the sum of their parts on every CPU and the TPU, so one
 `map` producing both fields from shared neighbourhoods could save up to half such a step (less
 on the GPU, which overlaps the two).
+**Under way:** see the [3c roadmap](roadmap-phase-3c.md).
 
 ### Element-wise iteration with masking
 
