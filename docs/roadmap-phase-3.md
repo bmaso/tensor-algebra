@@ -131,15 +131,18 @@ spots, stripes and waves of pursuit.
 *Needs:* large kernels, so `crossCorrelate` as a composite that PJRT implements as
 StableHLO's `convolution`, rather than as shifted copies; `exp` for the growth function;
 wrapping around cheaply. Lenia lives on a torus, and 3b.4 found that windows that wrap
-around, each element a `roll` joining two slices, make diffusion far more costly through
-XLA than windows filled beyond the edges: 2.3 times on the M3 Max, 3.5 on the c7i, 4.8 on the
+around, each element a `roll` joining two slices, make diffusion far more costly through XLA
+than windows filled beyond the edges: 2.3 times on the M3 Max, 3.5 on the c7i, 4.8 on the
 c7a, 1.7 on the L4 and 2.1 on the TPU v5e, against 0 to 8% on the CPU executor. Since every
-PJRT platform pays, GPU and TPU included, the fix
-belongs in the library rather than in one plugin's lowering: a wrapped border built once, a
-halo as wide as the kernel's reach copied from the opposite edges, with ordinary windows, or
-a convolution, inside it, so one join per step instead of one per window element. Lenia's
-kernels reach a dozen cells or more, hundreds of window elements, so it needs this more than
-3b did. The RTX 5070 Ti's run of the same variants completes the picture.
+PJRT platform pays, GPU and TPU included, the fix belongs in the library rather than in one
+plugin's lowering: a wrapped border built once, a halo as wide as the kernel's reach copied
+from the opposite edges, with ordinary windows, or a convolution, inside it, so one join per
+step instead of one per window element. Lenia's kernels reach a dozen cells or more, hundreds
+of window elements, so it needs this more than 3b did. The RTX 5070 Ti's run of the same
+variants completes the picture. Also a `map` with several outputs: 3b.4 found that a step's
+two `map`s, one per field, cost about the sum of their parts on every CPU and the TPU, so one
+`map` producing both fields from shared neighbourhoods could save up to half such a step (less
+on the GPU, which overlaps the two).
 
 ### Element-wise iteration with masking
 

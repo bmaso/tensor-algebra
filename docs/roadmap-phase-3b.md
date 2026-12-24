@@ -58,7 +58,7 @@ over navy, prey in teal and predators in warm orange, on the device, with the sa
 downscaling and overlay as `Frames.colored`. Tests of the color tables, the blend's corners
 (neither field, either, both) and the frames on both executors; `docs/video.md` gains both.
 *Done when:* a test frame of each, on both executors, matches its expected colors, and drafts
-look right to the author.
+look right to the author. **Done** (`3ee07da`).
 
 **3b.2. The engine, and Gray–Scott.** The package `bmaso.tensoralg.examples.reaction`: the
 loop's state (two fields and the step), each field's diffusion by the shared 9-point
@@ -69,7 +69,7 @@ runs a scenario and writes its video, still and statistics. Tests against a plai
 doubles for a few steps on both executors; diffusion alone conserving each field's total;
 uniform steady states staying steady; the stability check's messages.
 *Done when:* the coral scenario makes a video on both executors, its drafts look right, and the
-tests pass.
+tests pass. **Done** (`ca3113a`).
 
 **3b.3. Pearson's map, predator–prey, and the media.** Pearson's map, with F and k formulas of
 `position`, chosen to show the whole range of patterns; the Rosenzweig–MacArthur reaction on the
@@ -91,7 +91,7 @@ that make them from the full-size videos.
 
 Tests: predator–prey's equilibrium staying put and its fields non-negative; Pearson's
 parameters varying as specified; both reactions against the plain model.
-*Done when:* the videos look right to the author and are published, and the tests pass.
+*Done when:* the videos look right to the author and are published, and the tests pass. **Done** (`ca8d837`).
 
 **3b.4. Measurements.** `ReactionBench` and the harness entry `reaction`, beside `life` and
 `wave`: a scenario at 8192 × 8192, 50 warm-up and 1,000 timed steps on PJRT, and a shorter run on
@@ -119,3 +119,25 @@ merge.
 
 Each slice's plan is drafted and approved before it is implemented; each ends with the tests
 run and one commit.
+
+## What 3b found
+
+- **Wrapping around is costly through XLA.** Windows that wrap around, each element a `roll`
+  joining slices of the grid, make diffusion 1.7 to 4.8 times as costly on every PJRT platform
+  as windows filled beyond the edges, and cost 0 to 8% on the CPU executor. Handed to 3c,
+  whose Lenia lives on a torus with far larger kernels: a wrapped border built once.
+- **Two `map`s cost the sum of their parts,** on every CPU and the TPU, and about 78% of it on
+  the L4. Handed to 3c too, as a `map` with several outputs reading each neighbourhood once.
+- **The reaction is free on GPUs and TPUs.** All three scenarios take the same time there:
+  memory sets the pace. Varying rates with position is free everywhere.
+- **An unstable equilibrium is a bad start.** The spirals were first seeded from
+  predator–prey's equilibrium, which rounding alone set cycling; predators invading a world of
+  prey make the spirals instead.
+- **A variant can blow up.** Timing one field's `map` with the other held let `v` grow without
+  bound from coral's patches; the variants start from the uniform state.
+- **The platforms agree closely.** The check's tolerances were tightened from 10⁻⁵ and 10⁻³ to
+  10⁻⁶ and 10⁻⁵ before the cloud runs, and every machine met them, the TPU included, with no
+  rules of its own.
+- **The TPU's suites take nearly an hour,** almost all of it compiling, so the harness gained
+  `--no-suites`, for a quick run of the entries alone before the full run.
+
