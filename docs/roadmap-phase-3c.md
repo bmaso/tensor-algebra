@@ -65,4 +65,82 @@ Three scenarios, each a video:
 
 ## Slices
 
-To come, once the plan's order is worked out.
+### 3c.1 Wrapped borders
+
+A helper, `x.wrapped(margin)`, that grows a tensor by `margin` cells on each side along the
+dimensions the margin names, the new cells copied from the opposite edges, built from slices
+and joins once; `windows(wrap = true)` rebuilt on it, taking ordinary windows inside the border
+and slicing the result back, so each window element is a plain shift rather than a `roll`.
+Tests of `wrapped` against its definition, `windows(wrap = true)` unchanged (3b's tests pass as
+they are), the errors, and views on the CPU executor; the reference and the guide.
+*Done when:* the tests pass, and 3b's `diffusion-wrapped` variant, timed on PJRT's CPU plugin,
+costs close to `diffusion-filled` rather than 2 to 5 times as much.
+
+### 3c.2 A `map` with several outputs
+
+A design note first, approved before any code: the signature (a formula returning a tuple of
+scalars gives a tuple of `Expr`s), how the outputs share one node, how `show` and `explain`
+print it, how loops take its outputs as their state, and its limits. Then both executors: one
+pass writing every output on the CPU executor, one StableHLO computation XLA can fuse on PJRT.
+Tests of every output against separate `map`s, `show`, `explain`, loops and the errors; 3b's
+step rewritten as one `map` with two outputs, compared and timed as a new reaction variant.
+*Done when:* the tests pass on both executors, and the reaction's one-`map` step matches the
+two-`map` step exactly.
+
+### 3c.3 `crossCorrelate` as a composite
+
+`crossCorrelate` becomes a composite: StableHLO's `convolution` on PJRT, asking for full `F32`
+precision; a direct sum on the CPU executor; the expansion kept as its meaning and fallback.
+A `wrap` setting builds 3c.1's border once and convolves inside it. Tests of the composite
+against its expansion (1-D to 3-D kernels, odd and even sizes, offsets, fills, wrapping), with
+kernels as `Const`s and `Input`s, the precision request in the StableHLO, and a kernel of radius
+13 on both executors; the reference's composites and `explain`.
+*Done when:* the composite matches its expansion on both executors, and a 27 × 27 kernel on a
+1024 × 1024 grid runs at a reasonable speed on PJRT's CPU plugin.
+
+### 3c.4 The Lenia engine and Orbium
+
+The package `bmaso.tensoralg.examples.lenia`: kernels of smooth rings, normalized, built on the
+host; the growth function with `exp`; the step as the wrapped convolution, the growth and the
+clip; statistics in `F64`, with mass and centre of mass; a colormap, and a still of the kernel;
+`LeniaMain` for videos. Orbium's cells and parameters copied from Chan's patterns with their
+notice, after reading the repository's `LICENSE.md`, or found from seeded starts. Tests against
+a plain model in doubles, of the kernel (sums to 1, symmetric), the growth function, an empty
+grid staying empty, and Orbium keeping its mass and moving steadily over a thousand steps.
+*Done when:* Orbium glides on both executors, its drafts look right to the author, and the
+tests pass.
+
+### 3c.5 The soup, several channels, and the media
+
+A seeded random soup; several channels, with kernels between them and one growth function per
+kernel, stepped by one `map` with several outputs, from a published multi-channel creature if
+its license allows, or a simple two-species arrangement found on drafts. The media as in 3b:
+full-size videos made on the author's Mac, web copies, clips, stills and post images by a
+script, `media.md` with captions and alt text, and the release `examples-lenia`. Tests of both
+scenarios against the plain model, several outputs against separate `map`s, and seeded starts.
+*Done when:* the three videos look right to the author and are published, and the tests pass.
+
+### 3c.6 Measurements
+
+A harness entry `lenia`: each scenario's step at 8192 × 8192 on PJRT, and smaller runs on the
+CPU executor; variants for the kernel three ways (windows and a block, `crossCorrelate`'s
+expansion, the composite), wrapping with the border against `roll`, and the multi-channel step
+as separate `map`s against one with several outputs; a check against macOS's statistics, with
+the TPU's agreement at full precision confirmed. Run on the six machines, with the reaction
+entry again, so that 3b's wrapping variant shows the border's gain everywhere.
+*Done when:* every machine has run the entry, and the numbers, with the gains from wrapping
+and several outputs, are recorded.
+
+### 3c.7 The page and the post kit
+
+`docs/examples/lenia.md`, technical, with checked code fragments and the numbers; the
+examples index, the README's platforms table, and the roadmaps with "What 3c found"; the
+handoff for the article and the post, `docs/handoff-3c-article.md`, with the article's
+structure, the call to action and the TL;DR; the pull request, with its players.
+*Done when:* the page reads well, every check passes, the handoff is ready, and the pull
+request is merged.
+
+Each slice's goals and plan are drafted and approved before it is implemented; each ends with
+the tests run on both executors and the author's Mac, and a commit. Phase 3b's RTX 5070 Ti run
+fits between any two slices: `phase-3b` is merged into `phase-3c` after it, and 3c.6 adds its
+wrapping ratio to 3c's notes.
