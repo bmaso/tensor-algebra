@@ -363,6 +363,89 @@ abstract class BlocksSuite(executor: Resource[IO, Executor[IO]], bothWays: Boole
     assert(compileErrors("map(BlocksSuite.intGrid.over(_X))(b => b + 1)").nonEmpty)
     assert(compileErrors("map(BlocksSuite.intGrid.over(_X), BlocksSuite.intGrid)((b, s) => b(_Y := 1) + s)").isEmpty)
 
+  // --- block-valued results ---------------------------------------------------------------
+
+  test("a formula returning a block: the result gains the block's dimension"):
+    val m = map(grid(3, 2))(a => Block(_F)(a, a * 2, a + 1))
+    assertEquals(m.shape, ShapeExpr(_X := 3, _Y := 2, _F := 3))
+    val g = gridValues(3, 2).toList
+    values(m).map(vs => assertEquals(vs, g ++ g.map(_ * 2) ++ g.map(_ + 1)))
+
+  test("a result block along several dimensions, below and above the one iterated over, by tabulate"):
+    val c = Const.tabulate[I32](Shape(_Y := 3))(i => i(_Y).toInt)
+    val m = map(c)(a => Block.tabulate(Shape(_X := 2, _Z := 2))(i => a * 10 + (i(_X) + 2 * i(_Z)).toInt))
+    val expected = for z <- 0 until 2; y <- 0 until 3; x <- 0 until 2 yield y * 10 + x + 2 * z
+    values(m).map(vs => assertEquals(vs, expected.toList))
+
+  test("a vector at each position: a blocked operand, a result block along its own dimension, shared nodes and positions"):
+    val state = Const.tabulate[F32](Shape(_X := 5, _W := 3))(i => (i(_X) + 0.25 * i(_W)).toFloat)
+    val m = map(state.over(_X)) { v =>
+      val (x, y, z) = (v(_W := 0), v(_W := 1), v(_W := 2))
+      val xy        = x * y
+      Block(_W)(x + xy, y - xy, z * xy + position(_X).cast[F32])
+    }
+    val expected = for w <- 0 until 3; i <- 0 until 5 yield
+      val (x, y, z) = (i.toFloat, i + 0.25f, i + 0.5f)
+      val xy        = x * y
+      List(x + xy, y - xy, z * xy + i)(w)
+    values(m).map(vs => assertEquals(vs, expected.toList))
+
+  test("a result block from scalar operands only"):
+    values(map(Const.scalar[I32](5))(a => Block(_F)(a, a * 2))).map(vs => assertEquals(vs, List(5, 10)))
+
+  test("map2, map3 and map4 give exactly what separate maps give"):
+    val near = grid(6, 5).windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
+    val other = grid(6, 5)
+    def f(n: Block[F32], o: Scalar[F32], k: Int): Scalar[F32] = n.dot(laplacian) * k + o * n(_U := 1, _V := 1) - position(_X).cast[F32]
+    val (a2, b2)         = map2(near.over(_X, _Y), other)((n, o) => (f(n, o, 1), f(n, o, 2)))
+    val (a3, b3, c3)     = map3(near.over(_X, _Y), other)((n, o) => (f(n, o, 1), f(n, o, 2), f(n, o, 3)))
+    val (a4, b4, c4, d4) = map4(near.over(_X, _Y), other)((n, o) => (f(n, o, 1), f(n, o, 2), f(n, o, 3), f(n, o, 4)))
+    def separate(k: Int) = values(map(near.over(_X, _Y), other)((n, o) => f(n, o, k)))
+    for
+      expected <- (1 to 4).toList.traverse(separate)
+      two      <- List(a2, b2).traverse(values)
+      three    <- List(a3, b3, c3).traverse(values)
+      four     <- List(a4, b4, c4, d4).traverse(values)
+    yield
+      assertEquals(two, expected.take(2))
+      assertEquals(three, expected.take(3))
+      assertEquals(four, expected)
+      assertEquals(a2.shape, ShapeExpr(_X := 6, _Y := 5))
+
+  test("map2's results are slices of one block-valued map"):
+    val (a, b) = map2(grid(3, 2))(x => (x * 2, x + 1))
+    (a, b) match
+      case (sa: Slice[?], sb: Slice[?]) =>
+        assert(sa.input eq sb.input)
+        assert(sa.input.asInstanceOf[Mapped[?]].blockValued)
+      case other => fail(s"expected two slices, got $other")
+
+  test("block-valued results' errors"):
+    def message(f: => Any): String = intercept[IllegalArgumentException](f).getMessage
+    assertEquals(
+      message(map(grid(3, 2))(a => Block(_X)(a, a))),
+      "a map's result block needs dimensions of its own, but _X is one the map iterates over"
+    )
+    assertEquals(
+      message(map(grid(3, 2))(a => Block.tabulate(Shape(_F := 65))(_ => a))),
+      "a map's result block has at most 64 elements, but this one has 65"
+    )
+    assertEquals(
+      message(Block.tabulate[F32](Shape(_F := 2048))(_ => ???)),
+      "a block of 2048 elements is too large for a formula (at most 1024)"
+    )
+    val n = Size("n")
+    assertEquals(
+      message(map2(Input[F32]("x", ShapeExpr(_X := n)))(a => (a, a))),
+      "map2 needs its sizes known, but the map has size n along _X"
+    )
+
+  test("show prints a block-valued map with each result labelled, and shared nodes once"):
+    val u    = Input[F32]("u", Shape(_X := 4))
+    val p    = Program("p")(u)(u => map(u)(a => { val s = a * 2; Block(_F)(s + 1, s - 1) }))
+    val line = p.show.linesIterator.find(_.contains("map")).get
+    assert(line.contains("map %0 block {_F: 2} { let s1 = a * 2.0; _F := 0: s1 + 1.0; _F := 1: s1 - 1.0 } : f32{_X: 4, _F: 2}"), line)
+
   // --- random windows and formulas ---------------------------------------------------------
 
   test("random windows and formulas of blocks agree with the definition"):

@@ -219,7 +219,7 @@ private[tensoralg] object CpuKernels:
     */
   def compare(a: ViewTree, b: ViewTree, memory: Memory, et: ElemType[?], op: Comparison, dst: HostTensor[?]): Job =
     val kind = et.kind
-    elementwise(List(a, b), memory, dst) { (cs, x, n, dstPos, dstStride, _) =>
+    elementwise(List(a, b), memory, dst, dst.shape) { (cs, x, n, dstPos, dstStride, _) =>
       CompareLoops.run(
         kind, op,
         cs(0).segment, cs(0).pos(x), cs(0).stride,
@@ -234,7 +234,7 @@ private[tensoralg] object CpuKernels:
     */
   def select(p: ViewTree, onTrue: ViewTree, onFalse: ViewTree, memory: Memory, dst: HostTensor[?]): Job =
     val elem = dst.elemType.byteSize
-    elementwise(List(p, onTrue, onFalse), memory, dst) { (cs, x, n, dstPos, dstStride, _) =>
+    elementwise(List(p, onTrue, onFalse), memory, dst, dst.shape) { (cs, x, n, dstPos, dstStride, _) =>
       SelectLoops.run(
         elem,
         cs(0).segment, cs(0).pos(x), cs(0).stride,
@@ -249,20 +249,23 @@ private[tensoralg] object CpuKernels:
     *
     * Precondition: `dst` is newly allocated, with the result's shape and element type.
     */
-  def map(sources: List[ViewTree], memory: Memory, evaluator: MapEvaluator, dst: HostTensor[?]): Job =
+  def map(sources: List[ViewTree], memory: Memory, evaluator: MapEvaluator, dst: HostTensor[?], result: Shape): Job =
     val instance  = evaluator.instance()
     val segments  = new Array[MemorySegment](sources.size)
     val positions = new Array[Long](sources.size)
     val strides   = new Array[Long](sources.size)
-    val rows      = new Rows(dst.shape)
-    elementwise(sources, memory, dst) { (cs, x, n, dstPos, dstStride, coords) =>
+    val iterated  = Shape(dst.shape.support.toList.filterNot(result.support.contains).map(d => d := dst.shape(d))*)
+    val rows      = new Rows(iterated)
+    // each result's offset in `dst`, from the element of the iterated shape it is computed at
+    val offsets   = result.indices.map(i => result.support.iterator.map(d => i(d) * dst.layout.stride(d)).sum).toArray
+    elementwise(sources, memory, dst, iterated) { (cs, x, n, dstPos, dstStride, coords) =>
       var k = 0
       while k < cs.length do
         segments(k) = cs(k).segment
         positions(k) = cs(k).pos(x)
         strides(k) = cs(k).stride
         k += 1
-      instance.run(segments, positions, strides, n, dst.segment, dstPos, dstStride, rows.rowDim, x, rows.others, coords)
+      instance.run(segments, positions, strides, n, dst.segment, dstPos, dstStride, offsets, rows.rowDim, x, rows.others, coords)
     }
 
   /** A job computing each element of `dst` from the elements at the same index of `sources`,
@@ -270,11 +273,11 @@ private[tensoralg] object CpuKernels:
     * `x + n` of the current row, which lie in one piece of every source (each cursor's
     * `segment`, `pos(x)` and `stride`), writing them to `dst` from position `dstPos`;
     * `coords` are the row's coordinates along the dimensions other than the row's. */
-  private def elementwise(sources: List[ViewTree], memory: Memory, dst: HostTensor[?])(
+  private def elementwise(sources: List[ViewTree], memory: Memory, dst: HostTensor[?], iterated: Shape)(
       run: (Array[RowCursor], Long, Long, Long, Long, Array[Long]) => Unit
   ): Job =
-    val rows     = new Rows(dst.shape)
-    val rowStr   = if dst.shape.support.isEmpty then 0L else dst.layout.stride(rows.rowDim)
+    val rows     = new Rows(iterated)
+    val rowStr   = if iterated.support.isEmpty then 0L else dst.layout.stride(rows.rowDim)
     val otherStr = rows.others.map(dst.layout.stride)
     val trees    = sources.toArray
     val cursors  = trees.map(_ => new RowCursor(ArrayBuffer.empty[Piece]))

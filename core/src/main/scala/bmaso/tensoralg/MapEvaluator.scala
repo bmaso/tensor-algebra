@@ -15,13 +15,16 @@ import java.lang.foreign.ValueLayout.{JAVA_BYTE, JAVA_DOUBLE, JAVA_FLOAT, JAVA_I
   * operations reference's "The scalar-function language"; the functions are `StrictMath`'s,
   * computed in `Double` for `F32` and rounded once.
   *
-  * @param formula      the formula
+  * A block-valued map's formulas are compiled together, so a node several of them use is
+  * computed once, and each result is stored at its own offset.
+  *
+  * @param formulas     the formulas, one per result
   * @param operandKinds each operand's element kind, by parameter index
   */
-private[tensoralg] final class MapEvaluator(formula: Scalar[?], operandKinds: IArray[ElemKind]):
+private[tensoralg] final class MapEvaluator(formulas: IArray[Scalar[?]], operandKinds: IArray[ElemKind]):
   import MapEvaluator.*
 
-  private val nodes: IArray[Scalar[?]] = IArray.from(ScalarNodes.inOrder(formula))
+  private val nodes: IArray[Scalar[?]] = IArray.from(ScalarNodes.inOrderAll(formulas.toSeq))
   private val slotOf: java.util.IdentityHashMap[Scalar[?], Integer] =
     val m = new java.util.IdentityHashMap[Scalar[?], Integer]()
     nodes.indices.foreach(k => m.put(nodes(k), Integer.valueOf(k)))
@@ -36,8 +39,8 @@ private[tensoralg] final class MapEvaluator(formula: Scalar[?], operandKinds: IA
   private val positionSlots: IArray[(Dim, Int)] =
     IArray.from(nodes.indices.collect { case k if nodes(k).isInstanceOf[ScalarPosition] => (nodes(k).asInstanceOf[ScalarPosition].dim, k) })
 
-  private val resultSlot = slot(formula)
-  private val resultKind = formula.elemType.kind
+  private val resultSlots: IArray[Int] = formulas.map(slot)
+  private val resultKind               = formulas(0).elemType.kind
 
   /** The evaluator's working memory for one job: a job runs on one thread at a time, but a
     * compiled program can run several jobs at once, so each gets its own. */
@@ -57,15 +60,15 @@ private[tensoralg] final class MapEvaluator(formula: Scalar[?], operandKinds: IA
     private def laneOf[A](s: Scalar[?]): A  = lanes(slot(s)).asInstanceOf[A]
 
     /** Computes `n` elements: operand `k`'s are at `positions(k) + i·strides(k)` in
-      * `segments(k)`, and the results go to `dstPos + i·dstStride` in `dst`, positions and
-      * strides counted in elements.
+      * `segments(k)`, and result `r`'s go to `dstPos + dstOffsets(r) + i·dstStride` in `dst`,
+      * positions, offsets and strides counted in elements.
       *
       * The elements lie along `rowDim`, from index `rowStart`; along each of `others` they are
       * at the coordinate in `coords`, and along any other dimension at 0. Only `position`s use
       * these. */
     def run(
         segments: Array[MemorySegment], positions: Array[Long], strides: Array[Long],
-        n: Long, dst: MemorySegment, dstPos: Long, dstStride: Long,
+        n: Long, dst: MemorySegment, dstPos: Long, dstStride: Long, dstOffsets: Array[Long],
         rowDim: Dim, rowStart: Long, others: IArray[Dim], coords: Array[Long]
     ): Unit =
       var done = 0L
@@ -98,7 +101,10 @@ private[tensoralg] final class MapEvaluator(formula: Scalar[?], operandKinds: IA
         while i < instructions.length do
           instructions(i).run(m)
           i += 1
-        store(resultKind, lanes(resultSlot), m, dst, dstPos + done * dstStride, dstStride)
+        var r = 0
+        while r < resultSlots.length do
+          store(resultKind, lanes(resultSlots(r)), m, dst, dstPos + dstOffsets(r) + done * dstStride, dstStride)
+          r += 1
         done += m
 
     /** The instruction computing node `s` into slot `k`; none for parameters and literals. */

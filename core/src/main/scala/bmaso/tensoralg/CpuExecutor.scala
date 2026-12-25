@@ -190,7 +190,7 @@ private final class CpuCompiled[F[_], I, O](
   /** Each map's formula, compiled for evaluation. */
   private val evaluators: Map[Expr[?], MapEvaluator] =
     program.nodes.iterator.collect { case m: Mapped[?] =>
-      (m: Expr[?]) -> new MapEvaluator(m.formula, IArray.from(m.operands.map(_.elemType.kind)))
+      (m: Expr[?]) -> new MapEvaluator(m.formulas.asInstanceOf[IArray[Scalar[?]]], IArray.from(m.operands.map(_.elemType.kind)))
     }.toMap
 
   /** Every fill value the program's views read, each once. */
@@ -343,11 +343,12 @@ private final class CpuCompiled[F[_], I, O](
           case s: Select[?] =>
             computed(s)(dst => CpuKernels.select(treeOf(s.p), treeOf(s.onTrue), treeOf(s.onFalse), memory, dst))
           case m: Mapped[?] =>
-            val out     = shapes(m)
+            val full    = shapes(m)
+            val out     = Shape(full.support.toList.filterNot(m.result.support.contains).map(d => d := full(d))*)
             val sources = m.operands.map { e =>
               if shapes(e) == out then treeOf(e) else ViewTree.broadcast(treeOf(e), shapes(e), out) // a scalar operand
             }
-            computed(m)(dst => CpuKernels.map(sources, memory, evaluators(m), dst))
+            computed(m)(dst => CpuKernels.map(sources, memory, evaluators(m), dst, m.result))
           case _: Translate[?] | _: Slice[?] | _: Broadcast[?] | _: Pivot[?] | _: Join[?] =>
             throw new IllegalStateException(s"$node is always a view or materialized")
 
@@ -383,8 +384,10 @@ private final class CpuCompiled[F[_], I, O](
         case (_: Input[?], _)             => s"caller's tensor, ${size(e)}"
         case (r: Reshape[?], _)           => s"copy of ${ref(r.input)} (not contiguous), ${size(e)}"
         case (m: Mapped[?], _) =>
-          val n = m.operands.size
-          s"new tensor per run, ${size(e)} (one pass, reading ${if n == 1 then "1 operand" else s"$n operands"})"
+          val n       = m.operands.size
+          val reading = if n == 1 then "1 operand" else s"$n operands"
+          val writing = if m.blockValued then s", writing ${m.formulas.length} results" else ""
+          s"new tensor per run, ${size(e)} (one pass, reading $reading$writing)"
         case (c: Composite[?], _) =>
           c.params match
             case w: ReduceWindowParams =>

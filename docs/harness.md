@@ -106,12 +106,13 @@ scenario's seeded start:
 | Runs | PJRT | CPU executor |
 |---|---|---|
 | each scenario's step: coral, Pearson's map, spirals | 8192 × 8192, 50 steps of warm-up, 1,000 timed | – |
-| coral's step taken apart, five ways | 8192 × 8192, 50 and 1,000 each | 2048 × 2048, 2 and 20 each |
+| coral's step taken apart, six ways | 8192 × 8192, 50 and 1,000 each | 2048 × 2048, 2 and 20 each |
 | the check: every scenario | 512 × 512, 100 and 400 each | the same |
 
-The five ways are `ReactionVariants`: the full step; each field's `map` alone, with the other
-field passed through; and diffusion alone, with windows that wrap around and with 0 beyond the
-edges. Beside the full step, they show what its two `map`s cost, and what wrapping costs.
+The six ways are `ReactionVariants`: the full step; each field's `map` alone, with the other
+field passed through; diffusion alone, with windows that wrap around and with 0 beyond the
+edges; and the full step as one `map` with two results, by `map2` (added in 3c.2). Beside the
+full step, they show what its two `map`s cost, what wrapping costs, and what one pass saves.
 They run from the uniform state `u = 1`, `v = 0`, since with one field held fixed coral's
 patches would grow without bound, and a step's cost doesn't depend on the values.
 Each run ends with eight statistics of its final state, each field's mean, variance, minimum

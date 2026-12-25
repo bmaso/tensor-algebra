@@ -28,7 +28,7 @@ import scala.concurrent.duration.*
   * run's numbers to a file.
   *
   * Options: `--scenario coral|pearson-map|spirals` or `--variant
-  * full|only-u|only-v|diffusion-wrapped|diffusion-filled`, one of them required; `--size N`
+  * full|only-u|only-v|diffusion-wrapped|diffusion-filled|one-map`, one of them required; `--size N`
   * (2048); `--executor cpu|pjrt` (cpu); `--warmup N` (10) and `--steps N` (100), each at least
   * 1; `--json FILE`.
   */
@@ -48,7 +48,7 @@ object ReactionBench extends IOApp:
     def program: String = scenario.orElse(variant.map(v => s"variant-$v")).getOrElse("")
 
   val usage: String =
-    """usage: ReactionBench (--scenario coral|pearson-map|spirals | --variant full|only-u|only-v|diffusion-wrapped|diffusion-filled)
+    """usage: ReactionBench (--scenario coral|pearson-map|spirals | --variant full|only-u|only-v|diffusion-wrapped|diffusion-filled|one-map)
       |                     [--size N] [--executor cpu|pjrt] [--warmup N] [--steps N] [--json FILE]
       |defaults: 2048 × 2048, the cpu executor, 10 warm-up steps, 100 timed steps""".stripMargin
 

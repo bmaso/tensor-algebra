@@ -507,7 +507,7 @@ a plain value that isn't valid for the element type.
 
 ```scala
 def map[O1 <: Expr[?] | Blocked[?], O2 <: Expr[?] | Blocked[?], …, R](x1: O1, x2: O2, …)(
-    formula: (ArgOf[O1], ArgOf[O2], …) => Scalar[R]
+    formula: (ArgOf[O1], ArgOf[O2], …) => Scalar[R] | Block[R]
 ): Expr[R]
 ```
 
@@ -618,6 +618,7 @@ map(near.over(_X, _Y), prev) { (near, prev) =>
 | `b.dot(w)` | the sum of the products of corresponding elements of `b` and `w`, a block or a `Const` |
 | `b.slice(from, size)` | the part of the block starting at `from` |
 | `Block(_U)(x, y, z)` | a block of scalars along one dimension, built inside a formula |
+| `Block.tabulate(shape)(f)` | a block of `shape`, each element `f` of its index, built inside a formula |
 
 Folds combine elements in layout order, `_X` fastest, from the left, with the scalar
 language's operators, so integer sums wrap, and `max` and `min` treat NaN as they do in
@@ -652,6 +653,60 @@ at most 1,024 elements in all.
 // m = [[0, 1, 2], [10, 11, 12], [20, 21, 22], [30, 31, 32]], an I32 matrix
 map(m.over(_Y))(row => row(_X := 2) * 100 + row(_X := 0))   // [200, 1210, 2220, 3230], along _Y
 ```
+
+#### Several results
+
+```scala
+def map2[O1 <: Expr[?] | Blocked[?], …, R](x1: O1, …)(
+    formula: (ArgOf[O1], …) => (Scalar[R], Scalar[R])
+): (Expr[R], Expr[R])
+// map3 and map4 likewise, with 3 and 4 results
+```
+
+**Computes:** several results at each element, in one pass. A formula may return a `Block` of
+results instead of a scalar, and the result then has the block's dimensions too: at each
+position of the dimensions iterated over, its elements along the block's dimensions are the
+block's. `map2`, `map3` and `map4` take a formula returning a tuple of 2 to 4 scalars and give
+a tuple of tensors, each the shape a scalar formula's result would have. All the results have
+the one element type.
+
+```scala
+// state: f32{_X: 100000, _W: 3}, a vector (x, y, z) along _W for each of 100,000 points
+val next = map(state.over(_X)) { v =>
+  val (x, y, z) = (v(_W := 0), v(_W := 1), v(_W := 2))
+  Block(_W)(x + dt * σ * (y - x), y + dt * (x * (ρ - z) - y), z + dt * (x * y - β * z))
+}
+```
+
+Nodes the results share are computed once at each element. `map2` and its siblings are
+block-valued `map`s along a scratch dimension, the lowest no operand uses, then a `slice` of
+the result for each output.
+
+**Shape:** the dimensions iterated over, with the result block's added. A result block's
+dimensions must be new to the `map`: not among those iterated over (a blocked operand's own
+dimensions can be used again, as `_W` above). It has at most 64 elements. The sizes of a
+`map2`, `map3` or `map4` must be known.
+
+**Errors,** when the node is built:
+
+- a result block along a dimension iterated over: `a map's result block needs dimensions of its own, but _X is one the map iterates over`;
+- a result block too large: `a map's result block has at most 64 elements, but this one has 65`;
+- `map2`'s sizes not known: `map2 needs its sizes known, but the map has size n along _X`.
+
+**Examples:**
+
+```scala
+// u = [5, 6, 7, 8], an F32 vector
+map(u)(x => Block(_Y)(x * 2, x + 1))          // along _X and _Y: [10, 12, 14, 16, 6, 7, 8, 9]
+val (below, above) = map2(u)(x => (x - 1, x + 1))   // [4, 5, 6, 7] and [6, 7, 8, 9]
+```
+
+**On the CPU:** the formulas compiled into one program, each shared node computed once, each
+result stored at its own offset of the output; `map2`'s outputs are views of it. **On PJRT:**
+each result computed over the shape iterated over, shared nodes once, and the results
+concatenated along the block's dimensions. XLA's CPU backend folds `map2`'s slices into the
+concatenation and computes each output in a loop of its own, reading every operand: the same
+work as separate `map`s.
 
 #### Positions
 

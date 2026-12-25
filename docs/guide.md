@@ -543,6 +543,28 @@ Both mean the same. The first says "a window sum, then a rule", and each executo
 window sum; the second is one pass by construction, and is what you'd write if the rule
 weighted its neighbours.
 
+### Several results
+
+A formula can return several results at each element, as a block: the result gains the block's
+dimensions, and one pass computes them all.
+
+```scala
+// u = [5, 6, 7, 8], an F32 vector
+map(u)(x => Block(_Y)(x * 2, x + 1))   // along _X and _Y: [10, 12, 14, 16, 6, 7, 8, 9]
+```
+
+For results wanted as separate tensors, such as the two fields of a reaction–diffusion step,
+`map2`, `map3` and `map4` take a formula returning a tuple:
+
+```scala
+val (below, above) = map2(u)(x => (x - 1, x + 1))   // [4, 5, 6, 7] and [6, 7, 8, 9]
+```
+
+The results share what the formulas share, computed once, and have one element type. A
+result block's dimensions must be new to the `map`, and it has at most 64 elements;
+`Block.tabulate(shape)(i => …)` builds one along several dimensions. The [operations
+reference](operations.md#several-results) has the details.
+
 ### Positions
 
 Inside a formula, `position(_X)` is the current element's index along `_X`, as an `I32`. Walls,
@@ -1004,7 +1026,7 @@ measurements in [Life](examples/life.md#the-big-run).
 ## What's not here yet
 
 - **Operations:** `reverse`; `explode`; `scatter`; custom reductions, with combining
-  functions in the scalar-function language; `map` with block-valued results (several outputs); multi-dimensional and batched `gather`; wrap-around
+  functions in the scalar-function language; `map` with results of different types; multi-dimensional and batched `gather`; wrap-around
   boundaries for `translate`; reshapes of symbolic shapes; a general `permute`; `if` and
   `case`.
 - **Loops:** an emit condition, emitting a snapshot when a predicate holds.

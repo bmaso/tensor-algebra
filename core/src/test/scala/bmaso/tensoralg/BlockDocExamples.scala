@@ -55,6 +55,12 @@ object BlockDocExamples:
     ("operations.md › roll: past the size", v4.roll(Offset(_X := 6)), List(3, 4, 1, 2)),
     ("operations.md › blocks", map(rows.over(_Y))(row => row(_X := 2) * 100 + row(_X := 0)), List(200, 1210, 2220, 3230)),
     ("operations.md › positions", map(u4)(x => (position(_X) < 2).select[F32](0f, x)), List(0f, 0f, 7f, 8f)),
+    ("operations.md › several results: a block", map(u4)(x => Block(_Y)(x * 2, x + 1)), List(10f, 12f, 14f, 16f, 6f, 7f, 8f, 9f)),
+    ("operations.md › several results: map2, below", map2(u4)(x => (x - 1, x + 1))._1, List(4f, 5f, 6f, 7f)),
+    ("operations.md › several results: map2, above", map2(u4)(x => (x - 1, x + 1))._2, List(6f, 7f, 8f, 9f)),
+    ("guide.md › Several results: a block", map(u4)(x => Block(_Y)(x * 2, x + 1)), List(10f, 12f, 14f, 16f, 6f, 7f, 8f, 9f)),
+    ("guide.md › Several results: map2, below", map2(u4)(x => (x - 1, x + 1))._1, List(4f, 5f, 6f, 7f)),
+    ("guide.md › Several results: map2, above", map2(u4)(x => (x - 1, x + 1))._2, List(6f, 7f, 8f, 9f)),
     ("guide.md › Life with a window sum", lifeBySum, blinker),
     ("guide.md › Life with a block", lifeByBlock, blinker),
     // ones everywhere: 2 - 1 + 0.25 × (the Laplacian of a field of ones, zero outside): the

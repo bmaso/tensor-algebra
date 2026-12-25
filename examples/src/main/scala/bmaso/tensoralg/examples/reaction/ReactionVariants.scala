@@ -12,6 +12,8 @@ import bmaso.tensoralg.*
   *    separate passes do, or less, as one fused pass does.
   *  - **`diffusion-wrapped` and `diffusion-filled`:** both fields diffusing, without the
   *    reaction, on the torus and with 0 beyond the edges. Between them, they price wrapping.
+  *  - **`one-map`:** the full step as one `map` with two results, [[ReactionModel.nextBoth]]:
+  *    the same numbers as `full`, in one pass where `full` has two.
   *
   * They're timed from the uniform state `u = 1`, `v = 0`, not from coral's patches: with `u`
   * held fixed, nothing consumes `U`, so `v` grows without bound where it starts above
@@ -21,7 +23,7 @@ import bmaso.tensoralg.*
 object ReactionVariants:
 
   /** The variants' names, as `--variant` takes them. */
-  val names: List[String] = List("full", "only-u", "only-v", "diffusion-wrapped", "diffusion-filled")
+  val names: List[String] = List("full", "only-u", "only-v", "diffusion-wrapped", "diffusion-filled", "one-map")
 
   /** A line on each variant, for the harness's tables. */
   val descriptions: Map[String, String] = Map(
@@ -29,7 +31,8 @@ object ReactionVariants:
     "only-u"            -> "u's map alone",
     "only-v"            -> "v's map alone",
     "diffusion-wrapped" -> "diffusion alone, wrapping around",
-    "diffusion-filled"  -> "diffusion alone, 0 beyond the edges"
+    "diffusion-filled"  -> "diffusion alone, 0 beyond the edges",
+    "one-map"           -> "the full step, one map with two results"
   )
 
   /** The variant called `name` of `model`'s step, as a loop over the model's state.
@@ -44,6 +47,7 @@ object ReactionVariants:
           case "only-v"            => (u, model.nextV(u, v))
           case "diffusion-wrapped" => (model.nextU(u, v, react = false), model.nextV(u, v, react = false))
           case "diffusion-filled"  => (model.nextU(u, v, wrap = false, react = false), model.nextV(u, v, wrap = false, react = false))
+          case "one-map"           => model.nextBoth(u, v)
           case _                   => throw new IllegalArgumentException(s"no variant called $name; there are ${names.mkString(", ")}")
         (nu, nv, map(step)(_ + 1))
       }

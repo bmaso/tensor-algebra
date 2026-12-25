@@ -33,6 +33,15 @@ abstract class ReactionVariantsSuite(executor: Resource[IO, Executor[IO]]) exten
       assert(!fu.sameElements(u0) && !fv.sameElements(v0), "the full step changed nothing")
     }
 
+  test("the step as one map with two results is exactly the full step, for every scenario"):
+    Scenarios.names.traverse_ { name =>
+      val m      = ReactionModel(Scenarios.named(name, 64))
+      val (u, v) = m.scenario.start.arrays(64, 64)
+      (after(m, "full", u, v, 20), after(m, "one-map", u, v, 20)).tupled.map {
+        case ((fu, fv), (ou, ov)) => assert(ou.sameElements(fu) && ov.sameElements(fv), name)
+      }
+    }
+
   test("diffusion alone, wrapping around, is the full step with no reaction"):
     val inert = ReactionModel(model.scenario.copy(reaction = Reaction.Inert))
     (after(model, "diffusion-wrapped", u0, v0, 20), after(inert, "full", u0, v0, 20)).tupled.map {
@@ -87,7 +96,7 @@ class ReactionBenchSpec extends munit.FunSuite:
     assertEquals(ReactionBench.parse(Nil), Left("give one of --scenario and --variant"))
     assertEquals(ReactionBench.parse(List("--scenario", "coral", "--variant", "full")), Left("give one of --scenario and --variant"))
     assertEquals(ReactionBench.parse(List("--variant", "half")),
-      Left("--variant must be one of full, only-u, only-v, diffusion-wrapped, diffusion-filled, got half"))
+      Left("--variant must be one of full, only-u, only-v, diffusion-wrapped, diffusion-filled, one-map, got half"))
     assertEquals(ReactionBench.parse(List("--scenario", "coral", "--size", "8")), Left("--size needs a whole number of at least 64, got \"8\""))
     assertEquals(ReactionBench.parse(List("--scenario", "coral", "--steps")), Left("--steps needs a value"))
 

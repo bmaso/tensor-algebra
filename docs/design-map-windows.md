@@ -253,8 +253,11 @@ operand's argument is used exactly as today.
 
 ### Block-valued results
 
+*Proposed in 3a, deferred to the first example that needed it, and built in 3c.2 for Lenia's
+channels and for reaction–diffusion's two fields.*
+
 A formula may also return a `Block`. The result then has the dimensions iterated over plus the
-block's:
+block's, and one `map` computes every element of the block at each position, in one pass:
 
 ```scala
 // Lorenz ensembles: 100,000 states, each a vector (x, y, z) along _W
@@ -264,10 +267,71 @@ val next = map(state.over(_X)) { v =>
 }
 ```
 
-This replaces the "`map` with several outputs" planned for 3d: complex numbers are blocks of
-two along a dimension, and vectors blocks of three. It lowers to one formula per result
-element, joined along the block's dimensions. Nothing in 3a needs it, so this design proposes
-it but defers it to the first example that does (3d or 3f).
+**The formula's type.** Every `map` overload's formula returns `Scalar[R] | Block[R]`, and the
+result is an `Expr[R]` either way. A prototype confirmed that Scala 3 infers `R` from either
+kind of result, through the match types of the parameters, and that a formula returning
+anything else is an ordinary type error ("Found: (3 : Int), Required: Scalar[R] | Block[R]"),
+so no type class is needed.
+
+**Building a result block.** `Block(_F)(a, b, c)` makes a block of scalars along one new
+dimension, as before; `Block.tabulate(Shape(_F := 2, _G := 3))(i => …)` makes one along
+several, each element a formula of its index.
+
+**The rules.** A result block's dimensions must be new: not among the dimensions iterated
+over, so that each result element is one tensor of the iterated shape. A blocked operand's own
+dimensions can be used again, as `_W` is above: the block's elements are the operand's slices,
+which don't have them. Every element has the one element type, `R`. A result block has at most 64 elements
+(`Block.MaxResults`), against an operand block's 1,024: each result element is a formula of its
+own, and no example yet needs more than three. A block of no elements is an error.
+
+**The node.** `Mapped` keeps one formula per result element, `formulas`, built by one call of
+the formula, so that they share their subexpressions, and the result block's shape, `result`,
+empty for an ordinary `map`. Its shape is the iterated shape with `result`'s dimensions added.
+An ordinary `map` is the case of one formula and no result block, so nothing written before
+changes.
+
+**Executors.** The CPU executor compiles all the formulas into one program of instructions,
+where a subexpression several outputs use is computed once, and writes each result element
+through a view of the output at that block index: one pass over the positions, reading each
+operand once. The PJRT executor writes each formula's element-wise operations over the
+iterated shape, shared nodes once, and concatenates the results along the block's dimensions,
+which XLA should fuse into one loop writing every element.
+
+*As built:* XLA's CPU backend doesn't. Given `map2`'s slices of the concatenation, it folds
+each slice into the result it picks out, and computes each output in a fusion of its own,
+reading every operand: the same reads as separate `map`s, and the same time (reaction's step at
+2048², 6.7–6.9 ms against 7.0–7.7 ms for two `map`s). An `optimization_barrier` after the
+concatenation, as `wrapped` uses, keeps the one fusion, but it then writes the block and
+copies each output out of it, and was slower (7.8–8.4 ms). So the lowering is left without a
+barrier, and what GPU and TPU backends make of it is measured in 3c.6. The CPU executor does
+compute both results in one pass, reading each operand once, though at 2048² on two cores it
+is compute-bound, and the times are the same (60–63 ms either way).
+
+**Separate tensors: `map2`, `map3`, `map4`.** For loops whose state is several fields, such as
+reaction–diffusion's `u` and `v`, helpers take a formula returning a tuple of 2 to 4 scalars and
+give a tuple of tensors:
+
+```scala
+val (nextU, nextV) = map2(nearU.over(_X, _Y), nearV.over(_X, _Y)) { (nu, nv) => (…, …) }
+```
+
+Each is a block-valued `map` along a scratch dimension, the lowest dimension no operand uses,
+and a `slice` per output: views on the CPU executor, slices XLA fuses on PJRT. Like `map`, each
+has one overload for each number of operands, from 1 to 10. A `slice` needs known sizes, so for
+now these do too.
+
+**`show` and `explain`.** `show` prints one node, with each element's formula labelled by its
+index in the block, after the nodes they share,
+`map %0 block {_F: 2} { let s1 = a * 2.0; _F := 0: s1 + 1.0; _F := 1: s1 - 1.0 } : f32{_X: 4, _F: 2}`;
+the CPU executor's `explain` says how many results the pass writes, and shows `map2`'s outputs
+as views of it.
+
+**Not yet.** Results of different element types, which would take a tuple of `Expr`s of
+different types in the node, and result blocks of more than 64 elements: neither changes
+anything here when it's added.
+
+Complex numbers, as blocks of two along a dimension, and vectors, as blocks of three, are the
+later examples this also serves (3d and 3f).
 
 ## 3. `position`
 

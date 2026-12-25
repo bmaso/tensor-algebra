@@ -295,17 +295,21 @@ private[pjrt] object StableHlo:
     // A map: one value of the result's shape per node of its formula, in dependency order, so
     // a node used twice is computed once; XLA fuses them. Scalar operands are broadcast, and
     // literals are constants of the result's shape. Where StableHLO leaves a result to the
-    // implementation, or differs from the operations reference, it is written out.
+    // implementation, or differs from the operations reference, it is written out. A
+    // block-valued map computes each result over the shape iterated over, sharing the nodes
+    // the formulas share, and concatenates them along the result block's dimensions.
     private def mapped(m: Mapped[?], name: String): String =
-      val out = shapes(m)
-      val sz  = sizes(out)
+      val full = shapes(m)
+      val out  = Shape(full.support.toList.filterNot(m.result.support.contains).map(d => d := full(d))*)
+      val sz   = sizes(out)
       val bt  = tensorTypeOf(sz, "i1")
       def t(kind: ElemKind): String = tensorType(sz, kind)
       val operands = m.operands.zipWithIndex.map { (e, k) =>
         if shapes(e) == out then values(e)
         else op(s"${name}_op$k", "broadcast_in_dim", List((values(e), typeOf(e))), s"broadcast_dimensions = ${i64s(Nil)}", t(e.elemType.kind))
       }
-      val nodes = ScalarNodes.inOrder(m.formula)
+      val roots = m.formulas.toList.asInstanceOf[List[Scalar[?]]]
+      val nodes = ScalarNodes.inOrderAll(roots)
       val names = new java.util.IdentityHashMap[Scalar[?], String]()
       def v(s: Scalar[?]): String = names.get(s)
       def constant(n: String, kind: ElemKind, value: Any): String = splat(n, kind, value, sz)
@@ -395,7 +399,7 @@ private[pjrt] object StableHlo:
           case BinaryOp.Xor => plain("xor")
 
       nodes.zipWithIndex.foreach { (s, k) =>
-        val n = if s eq m.formula then name else s"${name}_node$k"
+        val n = if !m.blockValued && (s eq m.formula) then name else s"${name}_node$k"
         val value = s match
           case p: ScalarParam[?]   => operands(p.index)
           case l: ScalarLiteral[?] => constant(n, l.elemType.kind, l.value)
@@ -420,7 +424,29 @@ private[pjrt] object StableHlo:
           case c: ScalarCast[?]     => castValue(n, v(c.a), c.a.elemType.kind, c.elemType.kind, sz)
         names.put(s, value)
       }
-      v(m.formula)
+      if !m.blockValued then v(m.formula)
+      else
+        // each result with size-1 axes for the block's dimensions, then joined along them
+        val kind      = m.elemType.kind
+        val blockDims = m.result.support.toList
+        val resultAt  = m.result.indices.toList.zip(roots).map((i, f) => (blockDims.map(i(_)), f)).toMap
+        val fullAxes  = axes(full)
+        def sizesWith(expanded: Set[Dim]): List[Long] =
+          fullAxes.map(d => if blockDims.contains(d) && !expanded(d) then 1L else full(d))
+        var count = 0
+        def fresh(): String =
+          count += 1
+          s"${name}_part$count"
+        def assemble(ds: List[Dim], at: Map[Dim, Long], last: Boolean): String = ds match
+          case Nil =>
+            val f = resultAt(blockDims.map(d => at.getOrElse(d, 0L)))
+            reshaped(fresh(), v(f), tensorType(sz, kind), tensorType(sizesWith(Set.empty), kind))
+          case d :: rest =>
+            val parts = (0L until m.result(d)).toList.map(j => assemble(rest, at + (d -> j), last = false))
+            val in    = tensorType(sizesWith(rest.toSet), kind)
+            val joined = tensorType(sizesWith(rest.toSet + d), kind)
+            op(if last then name else fresh(), "concatenate", parts.map((_, in)), s"dimension = ${fullAxes.indexOf(d)} : i64", joined)
+        assemble(blockDims, Map.empty, last = true)
 
     // `in`, of element kind `from` with `sz`, converted to `to` by the cast primitive's rules.
     private def castValue(name: String, in: String, from: ElemKind, to: ElemKind, sz: List[Long]): String =

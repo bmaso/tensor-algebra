@@ -240,6 +240,23 @@ class StableHloSpec extends FunSuite:
     assert(m.contains("""dimension = 0 : i64} : (tensor<1x7xf32>, tensor<3x7xf32>) -> tensor<4x7xf32>"""), m)
     assert(m.contains("""%v1_barrier = "stablehlo.optimization_barrier"(%v1_1) : (tensor<4x7xf32>) -> tensor<4x7xf32>"""), m)
 
+  test("a block-valued map: each result over the shape iterated over, shared nodes once, concatenated along the block"):
+    val m = moduleOf(Program("b")(Input[F32]("g", Shape(_X := 4, _Y := 3)))(g => map(g)(a => { val s = a * a; Block(_F)(s + 1, s - 1) })))
+    assertEquals(m.linesIterator.count(_.contains("\"stablehlo.multiply\"")), 1, m)
+    assert(m.contains(""""stablehlo.reshape"(%v1_node3) : (tensor<3x4xf32>) -> tensor<1x3x4xf32>"""), m)
+    assert(
+      m.contains("""%v1 = "stablehlo.concatenate"(%v1_part1, %v1_part2) {dimension = 0 : i64} : (tensor<1x3x4xf32>, tensor<1x3x4xf32>) -> tensor<2x3x4xf32>"""),
+      m
+    )
+    assert(!m.contains("optimization_barrier"), m)
+
+  test("a result block along two dimensions, one below the iterated one: joined along each"):
+    val m = moduleOf(Program("b")(Input[I32]("g", Shape(_Y := 3)))(g => map(g)(a => Block.tabulate(Shape(_X := 2, _Z := 2))(i => a + i(_X).toInt))))
+    // _Z the outer axis, _X the inner: each result 1x3x1, joined along _Z, then along _X
+    assertEquals(m.linesIterator.count(_.contains("-> tensor<1x3x1xi32>")), 4, m)
+    assertEquals(m.linesIterator.count(_.contains("{dimension = 0 : i64} : (tensor<1x3x1xi32>, tensor<1x3x1xi32>) -> tensor<2x3x1xi32>")), 2, m)
+    assert(m.contains("""%v1 = "stablehlo.concatenate"(%v1_part3, %v1_part6) {dimension = 2 : i64} : (tensor<2x3x1xi32>, tensor<2x3x1xi32>) -> tensor<2x3x2xi32>"""), m)
+
   test("windows that wrap around: one border, behind a barrier, and slices of it"):
     val m = moduleOf(Program("w")(Input[F32]("g", Shape(_X := 4, _Y := 3)))(_.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V), wrap = true)))
     assertEquals(m.linesIterator.count(_.contains("\"stablehlo.optimization_barrier\"")), 1, m)
