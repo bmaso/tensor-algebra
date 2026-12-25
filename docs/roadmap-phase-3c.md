@@ -110,6 +110,13 @@ grid staying empty, and Orbium keeping its mass and moving steadily over a thous
 *Done when:* Orbium glides on both executors, its drafts look right to the author, and the
 tests pass.
 
+*Settled in planning:* Orbium's video is a 256 × 256 torus at 4 pixels a cell, still 1024 ×
+1024 pixels, since at one pixel a cell a creature 20 cells across is a dot; the soup keeps one
+pixel a cell. Orbium's kernel is a 25 × 25 table, not 27 × 27: every cell at the radius or
+beyond is 0. Orbium's cells are Chan's, from `Python/animals.json` in his repository (MIT,
+copyright 2018 Bert Chan), decoded by `examples/tools/lenia-rle.py`, with the notice kept in
+both files.
+
 ### 3c.5 The soup, several channels, and the media
 
 A seeded random soup; several channels, with kernels between them and one growth function per
