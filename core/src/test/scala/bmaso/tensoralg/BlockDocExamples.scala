@@ -61,6 +61,9 @@ object BlockDocExamples:
     ("guide.md › Several results: a block", map(u4)(x => Block(_Y)(x * 2, x + 1)), List(10f, 12f, 14f, 16f, 6f, 7f, 8f, 9f)),
     ("guide.md › Several results: map2, below", map2(u4)(x => (x - 1, x + 1))._1, List(4f, 5f, 6f, 7f)),
     ("guide.md › Several results: map2, above", map2(u4)(x => (x - 1, x + 1))._2, List(6f, 7f, 8f, 9f)),
+    ("guide.md › Composites: crossCorrelate, wrapping",
+      f32(Shape(_X := 4))(1f, 2f, 3f, 4f).crossCorrelate(f32(Shape(_X := 3))(1f, 10f, 100f), wrap = true),
+      List(214f, 321f, 432f, 143f)),
     ("guide.md › Life with a window sum", lifeBySum, blinker),
     ("guide.md › Life with a block", lifeByBlock, blinker),
     // ones everywhere: 2 - 1 + 0.25 × (the Laplacian of a field of ones, zero outside): the

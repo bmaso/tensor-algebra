@@ -104,8 +104,8 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
   [Element types](docs/guide.md#element-types)
 - **Programs are data.** Operations build nodes of a graph (the core operations `translate`,
   `slice`, `broadcast`, `reshape`, `pivot`, `join`, `reduce`, `cast`, `gather`, `compare`,
-  `select` and `map`; the composites `reduceWindow` and `wrapped`, which executors implement directly; and the
-  helpers `windows`, `roll`, `matmul` and `crossCorrelate`), checked as they are
+  `select` and `map`; the composites `reduceWindow`, `wrapped` and `crossCorrelate`, which executors implement
+  directly; and the helpers `windows`, `roll` and `matmul`), checked as they are
   written. Building a program computes nothing.
 - **Formulas, once per element.** `map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)`
   writes element-wise arithmetic as a Scala lambda over symbolic scalars, which builds a

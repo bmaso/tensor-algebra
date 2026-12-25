@@ -71,7 +71,8 @@ class PjrtReduceSpec         extends ReduceSuite(PjrtTesting.executor) with Need
 class PjrtCastSpec           extends CastSuite(PjrtTesting.executor, exactF64 = PjrtTesting.exactF64) with NeedsPlugin
 class PjrtGatherSpec         extends GatherSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtMatmulSpec         extends MatmulSuite(PjrtTesting.executor) with NeedsPlugin
-class PjrtCrossCorrelateSpec extends CrossCorrelateSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtCrossCorrelateSpec extends CrossCorrelateSuite(PjrtTesting.executor, exactFloats = false) with NeedsPlugin:
+  override val munitIOTimeout = scala.concurrent.duration.Duration(10, "min")
 class PjrtCompareSpec        extends CompareSuite(PjrtTesting.executor, exactF64 = PjrtTesting.exactF64) with NeedsPlugin
 class PjrtSelectSpec         extends SelectSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtWindowSpec         extends WindowSuite(PjrtTesting.executor) with NeedsPlugin

@@ -1011,6 +1011,17 @@ compiled count on cpu
 Expanding is a way to test a direct implementation, and to measure whether it's faster on your
 platform; the [design principles](design-principles.md) explain why composites work this way.
 
+[`crossCorrelate`](operations.md#crosscorrelate) is a composite too, for large kernels such as
+Lenia's 27 × 27 rings. Its decomposition stacks one translation of the grid per kernel element,
+so the CPU executor instead sums the weighted translations straight into the result, and the
+PJRT executor writes a `convolution`, at the highest precision so that a TPU doesn't reduce it.
+With `wrap = true`, the grid wraps around its edges, as on a torus:
+
+```scala
+// v = [1, 2, 3, 4], k = [1, 10, 100]
+v.crossCorrelate(k, wrap = true)   // [214, 321, 432, 143]
+```
+
 ## Chunks and cancellation
 
 The CPU executor computes each node in chunks of about a million source elements, and yields

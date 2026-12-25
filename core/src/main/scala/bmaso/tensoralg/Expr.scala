@@ -755,6 +755,27 @@ private[tensoralg] final case class ReduceWindowParams(
   /** Whether any step is greater than 1. */
   def stepped: Boolean = step.support.nonEmpty
 
+/** [[Derived.crossCorrelate]]'s parameters.
+  *
+  * @param kernel the kernel's shape, whose support is the correlated dimensions
+  * @param offset where the kernel starts relative to each result index
+  * @param fill   the input's value beyond its edges, a valid host value; the zero with `wrap`
+  * @param wrap   whether the input wraps around its edges instead
+  */
+private[tensoralg] final case class CrossCorrelateParams(kernel: Shape, offset: Offset, fill: Any, wrap: Boolean)
+    extends CompositeParams:
+  val name = "crossCorrelate"
+
+  def describe: String =
+    s"kernel ${kernel.toExpr.render} offset ${offset.render} " + (if wrap then "wrap" else s"fill $fill")
+
+  /** The correlated dimensions: the kernel's, and any the offset moves along. */
+  def dims: List[Dim] = (kernel.support.toList ++ offset.support.toList).distinct.sortBy(_.ordinal)
+
+  /** The margins a wrapped border needs before and after each correlated dimension. */
+  def margins: (Offset, Offset) =
+    (Offset(dims.map(d => d := math.max(0L, -offset(d)))*), Offset(dims.map(d => d := math.max(0L, offset(d) + kernel(d) - 1))*))
+
 /** [[Derived.wrapped]]'s parameters: the margins at the start and end of each bordered
   * dimension, in ascending order.
   */

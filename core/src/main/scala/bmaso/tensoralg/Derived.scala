@@ -16,30 +16,38 @@ extension [E](m: Expr[E])
     * c(i) = Σ over kernel indices j:  this(i + offset + j) · kernel(j)
     * }}}
     *
-    * with this tensor taken as `fill` outside its bounds. The kernel is not flipped (that would
-    * be convolution), and the result has this tensor's shape. The correlated dimensions are the
-    * kernel's support, so a 1-D, 2-D or 3-D kernel works the same way; along other dimensions
-    * each slice of this tensor is correlated separately.
+    * with this tensor taken as `fill` outside its bounds, or, with `wrap`, wrapping around its
+    * edges as on a torus. The kernel is not flipped (that would be convolution), and the result
+    * has this tensor's shape. The correlated dimensions are the kernel's support, so a 1-D,
+    * 2-D or 3-D kernel works the same way; along other dimensions each slice of this tensor is
+    * correlated separately.
     *
-    * Elements are multiplied and summed in the element type, so integer results wrap around.
+    * Elements are multiplied and summed in the element type, so integer results wrap around;
+    * the sum is a left fold over the kernel's indices in layout order.
     *
-    * Built from `translate` (one translation of this tensor per kernel element, except the
-    * one at offset 0, which is this tensor itself), `join` along a scratch dimension, the kernel
+    * A composite. Its meaning, and the fallback of an executor that doesn't implement it, is
+    * built from `translate` (one translation of this tensor per kernel element, except the one
+    * at offset 0, which is this tensor itself), `join` along a scratch dimension, the kernel
     * reshaped along that dimension and broadcast, a second `join`, and `reduce` with `Product`
-    * and then `Sum`.
+    * and then `Sum`; with `wrap`, of this tensor [[wrapped]] by the kernel's reach, and sliced
+    * back to this tensor's shape.
     *
     * @param kernel its shape must be concrete; its values may be an [[Input]]'s, supplied
     *   when the program runs
     * @param offset where the kernel starts relative to each result index; by default centred,
     *   `-(size - 1) / 2`, which needs an odd size along every dimension
     * @param fill this tensor's value outside its bounds; the element type's zero by default
+    * @param wrap whether this tensor wraps around its edges instead, which needs its sizes
+    *   known and the kernel to reach at most the size beyond each edge
     * @throws IllegalArgumentException if the kernel's shape involves size variables, an even
-    *   size leaves no centre and no offset is given
+    *   size leaves no centre and no offset is given, or `wrap` is given with another fill, with
+    *   sizes not known, or with a kernel reaching too far
     */
   def crossCorrelate(using et: ElemType[E])(
       kernel: Expr[E],
       offset: Option[Offset] = None,
-      fill: et.Host = et.zero
+      fill: et.Host = et.zero,
+      wrap: Boolean = false
   ): Expr[E] =
     checkArg(
       kernel.shape.isConcrete,
@@ -52,17 +60,26 @@ extension [E](m: Expr[E])
       }
       Offset(ks.support.toList.map(d => d := -(ks(d) - 1) / 2)*)
     }
-    val List(stackDim, pairDim) = Derived.scratchDims(2, m, kernel): @unchecked
-
-    val dims  = ks.support.toList
-    val terms = ks.indices.toList.map { j =>
-      val shift = Offset((dims ++ at.support.toList).distinct.map(d => d := -(at(d) + j(d)))*)
-      if shift == Offset.zero then m else m.translate(shift, fill)
-    }
-    val stack  = terms.head.join(stackDim, terms.tail*)
-    val flat   = kernel.reshape(Shape(stackDim := terms.size.toLong))
-    val spread = if m.shape.entries.isEmpty then flat else flat.broadcast(Derived.targets(m.shape)*)
-    stack.join(pairDim, spread).reduce(pairDim)(Product).reduce(stackDim)(Sum)
+    checkArg(!wrap || fill == et.zero, "crossCorrelate wraps around or fills beyond the edges, not both")
+    val checked = et.check(fill)
+    val params  = CrossCorrelateParams(ks, at, checked, wrap)
+    val decomposition =
+      if !wrap then Derived.correlation(m, kernel, ks, at, checked)
+      else
+        m.shape.entries.collectFirst { case (d, SizeTerm.Variable(sz)) => (d, sz) }.foreach { (d, sz) =>
+          checkArg(false, s"crossCorrelate with wrap needs known sizes, but the tensor has size ${sz.name} along ${d.name}")
+        }
+        val full = Shape(m.shape.entries.collect { case (d, SizeTerm.Fixed(n)) => d := n }*)
+        val (before, after) = params.margins
+        for d <- params.dims do
+          val reach = math.max(before(d), after(d))
+          checkArg(
+            reach <= full(d),
+            s"a kernel that wraps around can reach at most the tensor's size beyond an edge, but along ${d.name} it reaches $reach cells and the size is ${full(d)}"
+          )
+        val inside = Derived.correlation(m.wrapped(before, after), kernel, ks, at, checked)
+        inside.slice(Index(params.dims.map(d => d := before(d))*), full)
+    new Composite[E](params, List(m, kernel), decomposition)
 
   /** This tensor's windows, each window's elements along new dimensions: each element's
     * neighbourhood, or each tile.
@@ -311,6 +328,20 @@ extension [E](m: Expr[E])
 end extension
 
 private[tensoralg] object Derived:
+
+  /** `crossCorrelate`'s expansion without wrapping: `m` correlated with `kernel`, of shape
+    * `ks`, starting at `at`, filled with `fill` beyond the edges. */
+  def correlation[E](m: Expr[E], kernel: Expr[E], ks: Shape, at: Offset, fill: Any): Expr[E] =
+    val List(stackDim, pairDim) = scratchDims(2, m, kernel): @unchecked
+    val dims  = ks.support.toList
+    val terms = ks.indices.toList.map { j =>
+      val shift = Offset((dims ++ at.support.toList).distinct.map(d => d := -(at(d) + j(d)))*)
+      if shift == Offset.zero then m else new Translate[E](m, shift, fill)
+    }
+    val stack  = terms.head.join(stackDim, terms.tail*)
+    val flat   = kernel.reshape(Shape(stackDim := terms.size.toLong))
+    val spread = if m.shape.entries.isEmpty then flat else flat.broadcast(targets(m.shape)*)
+    stack.join(pairDim, spread).reduce(pairDim)(Product).reduce(stackDim)(Sum)
 
   /** The lowest `n` dimensions that none of `operands` uses. */
   def scratchDims(n: Int, operands: Expr[?]*): List[Dim] =

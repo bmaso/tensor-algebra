@@ -16,9 +16,9 @@ Operations are of three kinds, as the [design principles](design-principles.md) 
   its shape rules, its errors, how the CPU executor stores it, what the PJRT executor translates
   it into, and an example with its result.
 - **Composites** are named compositions of core operations, which an executor may implement
-  directly: `reduceWindow` and `wrapped`. Each is described with its *decomposition*, which is its meaning,
+  directly: `reduceWindow`, `wrapped` and `crossCorrelate`. Each is described with its *decomposition*, which is its meaning,
   and how each executor implements it.
-- **Helpers**, `windows`, `roll`, `matmul` and `crossCorrelate`, are library functions built from core
+- **Helpers**, `windows`, `roll` and `matmul`, are library functions built from core
   operations. They add no kind of node: a program's `show` and an executor's `explain` print
   their expansion.
 
@@ -39,8 +39,8 @@ Contents: [Core operations](#core-operations): [`translate`](#translate) · [`sl
 [`reshape`](#reshape) · [`pivot`](#pivot) · [`join`](#join) · [`reduce`](#reduce) ·
 [`cast`](#cast) · [`gather`](#gather) · [`compare`](#compare) · [`select`](#select) ·
 [`map`](#map) ([blocks](#blocks), [positions](#positions), [the scalar-function language](#the-scalar-function-language)) ·
-[Composites](#composites): [`reduceWindow`](#reducewindow) · [`wrapped`](#wrapped) ·
-[Helpers](#helpers): [`windows`](#windows) · [`roll`](#roll) · [`matmul`](#matmul) · [`crossCorrelate`](#crosscorrelate) · [Patterns](#patterns)
+[Composites](#composites): [`reduceWindow`](#reducewindow) · [`wrapped`](#wrapped) · [`crossCorrelate`](#crosscorrelate) ·
+[Helpers](#helpers): [`windows`](#windows) · [`roll`](#roll) · [`matmul`](#matmul) · [Patterns](#patterns)
 
 ## Core operations
 
@@ -903,11 +903,87 @@ v.wrapped(Offset(_X := 1), Offset(_X := 2))   // [4, 1, 2, 3, 4, 1, 2]
 v.wrapped(Offset(_X := 1))                    // [4, 1, 2, 3, 4, 1]
 ```
 
+### `crossCorrelate`
+
+```scala
+def crossCorrelate(kernel: Expr[E], offset: Option[Offset] = None, fill: Host = zero, wrap: Boolean = false): Expr[E]
+```
+
+**Computes:** at every index `i` of the input `m`,
+
+    c(i) = Σ over kernel indices j:  m(i + offset + j) · kernel(j)
+
+with `m` taken as `fill` outside its bounds or, with `wrap`, wrapping around its edges as on a
+torus. The kernel is not flipped (that would be convolution). Products and sums are in the
+element type, and the sum is a left fold over the kernel's indices in layout order.
+
+**Shape:** the input's shape. The kernel's support decides which dimensions are correlated,
+so 1-D, 2-D and 3-D kernels work alike; along any other dimension each slice of the input is
+correlated separately. The kernel's shape must be concrete, but its values may be an
+`Input`'s; without `wrap`, the input may have size variables. `offset` is where the kernel
+starts relative to each result index: by default centred, `−(size − 1)/2`, which needs an odd
+size along every dimension. It may lie outside the kernel. With `wrap`, the input's sizes must
+be known, and the kernel may reach at most the input's size beyond each edge.
+
+**Errors**, when the node is built:
+
+- a kernel whose shape involves size variables:
+  `crossCorrelate needs a kernel of known size, but its shape is {_X: n}`;
+- an even-sized kernel with no offset:
+  `crossCorrelate needs an offset for a kernel of even size 2 along _X`;
+- `wrap` with a fill other than the zero: `crossCorrelate wraps around or fills beyond the edges, not both`;
+- `wrap` with size variables: `crossCorrelate with wrap needs known sizes, but the tensor has size n along _X`;
+- `wrap` with a kernel reaching too far:
+  `a kernel that wraps around can reach at most the tensor's size beyond an edge, but along _X it reaches 3 cells and the size is 2`.
+
+**Decomposition:** one translation of the input per kernel element (the term at offset 0, if
+any, is the input itself), joined along a scratch dimension; the kernel reshaped along that
+dimension and broadcast to the input's shape; the two joined along a second scratch dimension,
+multiplied by reducing it with `Product`, and summed. With `wrap`, the same of the input
+[`wrapped`](#wrapped) by the kernel's reach before and after each correlated dimension, sliced
+back to the input's shape. The decomposition's stack of products has the grid's size once per
+kernel element, so a large kernel's needs a lot of memory: 3 GB for a 27 × 27 kernel on a
+1024 × 1024 `F32` grid.
+
+**On the CPU:** implemented directly, for every element type, as a sum of weighted views: for
+each kernel element in layout order, the input translated (filled beyond the edges) or rolled
+(with `wrap`) by its offset, weighted by the kernel's value, read when the program runs, and
+added to the result, row by row. That is the decomposition's left fold, so the results are
+exactly the decomposition's, with no stack of products in memory.
+
+**On PJRT:** for `F32` and `F64`, a `stablehlo.convolution` at the highest precision of both
+operands (`precision_config = [#stablehlo<precision HIGHEST>, …]`, which keeps a TPU from
+reducing it): the input arranged with the dimensions the kernel lacks folded into the batch,
+the kernel's as the spatial dimensions and one feature; bordered by a `pad` with the fill, or
+with `wrap` by copies of its opposite edges behind an `optimization_barrier`; convolved with
+no padding of the convolution's own, then sliced where the offset puts the result, and
+arranged back. XLA sums in an order of its own, so results agree with the decomposition's to
+within rounding. Integer element types are expanded, so they wrap exactly as the
+decomposition does. On XLA's CPU plugin, the convolution was faster than the decomposition at
+every kernel size measured, from 3 × 3 to 27 × 27, by 7 to 12 times at 27 × 27.
+
+**Compared with `reduceWindow`:** `crossCorrelate` weights each window position by its
+kernel element and sums; [`reduceWindow`](#reducewindow) combines the window's elements without
+weights, with any reduction, `Max` and `Min` included. A 3×3 kernel of ones and a 3×3 `Sum`
+window give the same result.
+
+**Example:**
+
+```scala
+// [1, 2, 3, 4] with kernel [1, 10, 100]
+v.crossCorrelate(k)                              // [210, 321, 432, 43]
+v.crossCorrelate(k, offset = Some(Offset.zero))  // [321, 432, 43, 4]
+v.crossCorrelate(k, wrap = true)                 // [214, 321, 432, 143]
+
+// [[0, 1, 2], [3, 4, 5], [6, 7, 8]] with kernel [[0, 1, 2], [2, 1, 0], [0, 0, 1]]
+m.crossCorrelate(k)   // [[4, 6, 4], [12, 23, 15], [17, 33, 27]]
+```
+
 ## Helpers
 
 A helper builds several nodes of core operations, and the executors run those nodes as above:
-there is no `dot_general` or `convolution` in the PJRT executor's modules. (`matmul` and
-`crossCorrelate` become composites when examples need those native operations.) Where its expansion needs
+there is no `dot_general` in the PJRT executor's modules. (`matmul` becomes a composite when
+an example needs that native operation.) Where its expansion needs
 extra dimensions, it uses *scratch dimensions*: the lowest dimensions that none of its operands use (`_Z` and
 `_W` for operands along `_X` and `_Y`).
 
@@ -1036,56 +1112,6 @@ result are new tensors.
 ```scala
 // a = [[0, 1, 2], [3, 4, 5]], b = [[0, 1], [2, 3], [4, 5]]
 a.matmul(b)   // [[10, 13], [28, 40]]
-```
-
-### `crossCorrelate`
-
-```scala
-def crossCorrelate(kernel: Expr[E], offset: Option[Offset] = None, fill: Host = zero): Expr[E]
-```
-
-**Computes:** at every index `i` of the input `m`,
-
-    c(i) = Σ over kernel indices j:  m(i + offset + j) · kernel(j)
-
-with `m` taken as `fill` outside its bounds. The kernel is not flipped (that would be
-convolution). Products and sums are in the element type, and the sum is a left fold over the
-kernel's indices in layout order.
-
-**Shape:** the input's shape. The kernel's support decides which dimensions are correlated,
-so 1-D, 2-D and 3-D kernels work alike; along any other dimension each slice of the input is
-correlated separately. The kernel's shape must be concrete, but its values may be an
-`Input`'s; the input may have size variables. `offset` is where the kernel starts relative to
-each result index: by default centred, `−(size − 1)/2`, which needs an odd size along every
-dimension. It may lie outside the kernel.
-
-**Errors**, when the node is built:
-
-- a kernel whose shape involves size variables:
-  `crossCorrelate needs a kernel of known size, but its shape is {_X: n}`;
-- an even-sized kernel with no offset:
-  `crossCorrelate needs an offset for a kernel of even size 2 along _X`.
-
-**Expansion:** one translation of the input per kernel element (the term at offset 0, if any, is
-the input itself), joined along a scratch dimension; the kernel reshaped along that dimension and
-broadcast to the input's shape; the two joined along a second scratch dimension, multiplied by
-reducing it with `Product`, and summed. On the CPU the translations, joins, reshape and
-broadcast are views; the products and the result are new tensors.
-
-**Compared with `reduceWindow`:** `crossCorrelate` weights each window position by its
-kernel element and sums; [`reduceWindow`](#reducewindow) combines the window's elements without
-weights, with any reduction, `Max` and `Min` included. A 3×3 kernel of ones and a 3×3 `Sum`
-window give the same result.
-
-**Example:**
-
-```scala
-// [1, 2, 3, 4] with kernel [1, 10, 100]
-v.crossCorrelate(k)                              // [210, 321, 432, 43]
-v.crossCorrelate(k, offset = Some(Offset.zero))  // [321, 432, 43, 4]
-
-// [[0, 1, 2], [3, 4, 5], [6, 7, 8]] with kernel [[0, 1, 2], [2, 1, 0], [0, 0, 1]]
-m.crossCorrelate(k)   // [[4, 6, 4], [12, 23, 15], [17, 33, 27]]
 ```
 
 ## Loops

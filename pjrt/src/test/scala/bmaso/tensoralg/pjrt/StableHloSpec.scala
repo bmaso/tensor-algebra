@@ -257,6 +257,48 @@ class StableHloSpec extends FunSuite:
     assertEquals(m.linesIterator.count(_.contains("{dimension = 0 : i64} : (tensor<1x3x1xi32>, tensor<1x3x1xi32>) -> tensor<2x3x1xi32>")), 2, m)
     assert(m.contains("""%v1 = "stablehlo.concatenate"(%v1_part3, %v1_part6) {dimension = 2 : i64} : (tensor<2x3x1xi32>, tensor<2x3x1xi32>) -> tensor<2x3x2xi32>"""), m)
 
+  private val k3 = Const.fromArray[F32](Shape(_X := 3, _Y := 3))(Array.fill(9)(1f))
+
+  test("crossCorrelate: a pad with the fill, then a convolution at the highest precision, with no padding of its own"):
+    val m = moduleOf(Program("c")(Input[F32]("g", Shape(_X := 4, _Y := 3)))(_.crossCorrelate(k3)))
+    assert(m.contains("""%v2_pad = "stablehlo.pad"(%arg0, %v2_fill) {edge_padding_low = array<i64: 1, 1>, edge_padding_high = array<i64: 1, 1>"""), m)
+    assert(m.contains("""%v2_lhs = "stablehlo.reshape"(%v2_pad) : (tensor<5x6xf32>) -> tensor<1x5x6x1xf32>"""), m)
+    assert(m.contains("""%v2_rhs = "stablehlo.reshape"(%v1) : (tensor<3x3xf32>) -> tensor<3x3x1x1xf32>"""), m)
+    assert(m.contains("""dimension_numbers = #stablehlo.conv<[b, 0, 1, f]x[0, 1, i, o]->[b, 0, 1, f]>"""), m)
+    assert(m.contains("""padding = dense<0> : tensor<2x2xi64>"""), m)
+    assert(m.contains("""precision_config = [#stablehlo<precision HIGHEST>, #stablehlo<precision HIGHEST>]"""), m)
+    assert(m.contains("""-> tensor<1x3x4x1xf32>"""), m)
+    assert(!m.contains("stablehlo.slice"), m)
+
+  test("crossCorrelate: another fill pads with it; an offset off centre is a slice of the convolution"):
+    val k = Const.fromArray[F32](Shape(_X := 3))(Array(1f, 2f, 3f))
+    val filled = moduleOf(Program("c")(Input[F32]("g", Shape(_X := 4)))(_.crossCorrelate(k, fill = 2f)))
+    assert(filled.contains("""%v2_fill = "stablehlo.constant"() {value = dense<"0x00000040"> : tensor<f32>}"""), filled)
+    val off = moduleOf(Program("c")(Input[F32]("g", Shape(_X := 4)))(_.crossCorrelate(k, offset = Some(Offset(_X := 1)))))
+    // a reach of 0 before and 3 after: the convolution is 4 long, and the result starts at 1
+    assert(off.contains("""edge_padding_low = array<i64: 0>, edge_padding_high = array<i64: 3>"""), off)
+    assert(off.contains("""%v2_slice = "stablehlo.slice"(%v2_unfold) {start_indices = array<i64: 1>, limit_indices = array<i64: 5>"""), off)
+
+  test("crossCorrelate with wrap: the border behind a barrier, no pad"):
+    val m = moduleOf(Program("c")(Input[F32]("g", Shape(_X := 4, _Y := 3)))(_.crossCorrelate(k3, wrap = true)))
+    assertEquals(m.linesIterator.count(_.contains("\"stablehlo.optimization_barrier\"")), 1, m)
+    assert(m.contains("""%v2_lhs = "stablehlo.reshape"(%v2_barrier) : (tensor<5x6xf32>) -> tensor<1x5x6x1xf32>"""), m)
+    assert(!m.contains("stablehlo.pad"), m)
+
+  test("crossCorrelate: the dimensions the kernel lacks fold into the batch, transposed there and back"):
+    val k = Const.fromArray[F32](Shape(_Y := 3))(Array(1f, 2f, 3f))
+    val m = moduleOf(Program("c")(Input[F32]("g", Shape(_X := 4, _Y := 5)))(_.crossCorrelate(k)))
+    assert(m.contains("""%v2_t = "stablehlo.transpose"(%v2_pad) {permutation = array<i64: 1, 0>} : (tensor<7x4xf32>) -> tensor<4x7xf32>"""), m)
+    assert(m.contains("""-> tensor<4x7x1xf32>"""), m)
+    assert(m.contains("""dimension_numbers = #stablehlo.conv<[b, 0, f]x[0, i, o]->[b, 0, f]>"""), m)
+    assert(m.contains("""%v2_back = "stablehlo.transpose"(%v2_unfold) {permutation = array<i64: 1, 0>} : (tensor<4x5xf32>) -> tensor<5x4xf32>"""), m)
+
+  test("crossCorrelate of integers, and with a kernel of one element, is expanded"):
+    val ints = moduleOf(Program("c")(Input[I32]("g", Shape(_X := 4)))(_.crossCorrelate(Const.fromArray[I32](Shape(_X := 3))(Array(1, 2, 3)))))
+    assert(!ints.contains("convolution"), ints)
+    val one = moduleOf(Program("c")(Input[F32]("g", Shape(_X := 4)))(_.crossCorrelate(Const.fromArray[F32](Shape.scalar)(Array(2f)))))
+    assert(!one.contains("convolution"), one)
+
   test("windows that wrap around: one border, behind a barrier, and slices of it"):
     val m = moduleOf(Program("w")(Input[F32]("g", Shape(_X := 4, _Y := 3)))(_.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V), wrap = true)))
     assertEquals(m.linesIterator.count(_.contains("\"stablehlo.optimization_barrier\"")), 1, m)

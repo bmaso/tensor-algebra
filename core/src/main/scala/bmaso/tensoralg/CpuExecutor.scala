@@ -21,6 +21,19 @@ import java.util.Locale
   */
 object CpuExecutor:
 
+  /** `t`, of `shape`, rolled by `shift`: its element at `i` is `t`'s at `i - shift`, taken
+    * modulo the size along each dimension. Along each dimension, a join of two slices. */
+  private[tensoralg] def rolled(t: ViewTree, shape: Shape, shift: Offset): ViewTree =
+    shift.support.toList.foldLeft(t) { (tree, d) =>
+      val n = shape(d)
+      val r = Math.floorMod(shift(d), n)
+      if r == 0 then tree
+      else
+        def part(from: Long, count: Long) =
+          ViewTree.slice(tree, Index(d := from), Shape(shape.support.toList.map(e => e := (if e == d then count else shape(e)))*))
+        ViewTree.join(d, shape, List(part(n - r, r), part(0, n - r)))
+    }
+
   /** About how many source elements a kernel reads between yields to other work. */
   val ChunkElements: Long = 1L << 20
 
@@ -38,10 +51,13 @@ object CpuExecutor:
     Resource.eval(Async[F].delay(new CpuExecutor[F](policy, chunkElements)))
 
   /** The composites this executor implements directly: `reduceWindow`, folding views of its
-    * input's translations. It expands any other, such as `wrapped`, whose expansion is views. */
+    * input's translations, and `crossCorrelate`, summing weighted views of its input's
+    * translations or rolls, with no stack of products. It expands any other, such as
+    * `wrapped`, whose expansion is views. */
   def implementsDirectly(c: Composite[?]): Boolean = c.params match
-    case _: ReduceWindowParams => true
-    case _                     => false
+    case _: ReduceWindowParams   => true
+    case _: CrossCorrelateParams => true
+    case _                       => false
 
   /** How each node is stored, decided in dependency order from the concrete shapes. */
   private def plan(
@@ -187,6 +203,26 @@ private final class CpuCompiled[F[_], I, O](
         (c: Expr[?]) -> (ViewTree.join(scratch, joined, terms), scratch)
     }.toMap
 
+  /** Each cross-correlation implemented directly: a view of its input for each kernel
+    * element, in the kernel's layout order, translated (fill outside) or rolled (with `wrap`)
+    * so that its element at `i` is the input's at `i + offset + j`. */
+  private val correlations: Map[Expr[?], List[ViewTree]] =
+    program.nodes.iterator.collect { case c: Composite[?] if !program.expanded(c) => (c, c.params) }.collect {
+      case (c, p: CrossCorrelateParams) =>
+        val input = c.operands.head
+        val in    = shapes(input)
+        val fill  = FillValue.of(c.elemType, p.fill)
+        val terms = p.kernel.indices.toList.map { j =>
+          val dims  = (p.dims ++ p.offset.support.toList).distinct
+          val shift = Offset(dims.map(d => d := -(p.offset(d) + j(d)))*)
+          val tree  = placements(input).tree
+          if shift == Offset.zero then tree
+          else if p.wrap then CpuExecutor.rolled(tree, in, shift)
+          else ViewTree.translate(tree, in, shift, fill)
+        }
+        (c: Expr[?]) -> terms
+    }.toMap
+
   /** Each map's formula, compiled for evaluation. */
   private val evaluators: Map[Expr[?], MapEvaluator] =
     program.nodes.iterator.collect { case m: Mapped[?] =>
@@ -201,7 +237,8 @@ private final class CpuCompiled[F[_], I, O](
         case Storage.Materialized(view) => ViewTree.fills(view)
         case _                          => Nil
       ViewTree.fills(p.tree) ++ materialized
-    } ++ windows.values.toList.flatMap((tree, _) => ViewTree.fills(tree))).distinct
+    } ++ windows.values.toList.flatMap((tree, _) => ViewTree.fills(tree)) ++
+      correlations.values.toList.flatMap(_.flatMap(ViewTree.fills))).distinct
 
   def shapeOf(e: Expr[?]): Shape =
     shapes.getOrElse(e, throw new IllegalArgumentException(s"$e is not a node of program ${program.name}"))
@@ -335,6 +372,8 @@ private final class CpuCompiled[F[_], I, O](
               case w: ReduceWindowParams =>
                 val (tree, scratch) = windows(c)
                 computed(c)(dst => CpuKernels.reduce(tree, memory, dst, Set(scratch), w.op))
+              case _: CrossCorrelateParams =>
+                computed(c)(dst => CpuKernels.weightedSum(correlations(c), treeOf(c.operands(1)), memory, dst))
               case other =>
                 // implementsDirectly expands every other composite before it gets here
                 throw new IllegalStateException(s"the CPU executor doesn't implement ${other.name} directly")
@@ -392,6 +431,9 @@ private final class CpuCompiled[F[_], I, O](
           c.params match
             case w: ReduceWindowParams =>
               s"new tensor per run, ${size(e)} (implemented directly: a window of ${w.shifts.size} views of ${ref(c.operands.head)})"
+            case p: CrossCorrelateParams =>
+              val how = if p.wrap then "rolls" else "translations"
+              s"new tensor per run, ${size(e)} (implemented directly: a sum of ${p.kernel.elementCount} weighted $how of ${ref(c.operands.head)})"
             case other => s"new tensor per run, ${size(e)} (implemented directly: ${other.name})"
         case _                            => s"new tensor per run, ${size(e)}"
       val typed = s"${e.elemType.name}${shapes(e).toExpr.render}"

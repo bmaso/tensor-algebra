@@ -413,7 +413,7 @@ whose `window_strides` and `padding` attributes take the step, offset and fill d
 | `reduce`, `gather`, `map` (with blocks and `position`) | Core | |
 | Loops, inputs, constants | Core | |
 | `reduceWindow` | Composite | Section 4 |
-| `crossCorrelate` | Composite | Today a helper whose expansion takes a pass per kernel element. As a composite, PJRT can use `stablehlo.convolution`, which Lenia (3c) needs for large kernels; the decomposition becomes `windows`, a product with the kernel, and a `reduce`, or one `map` with `dot` |
+| `crossCorrelate` | Composite | Built in 3c.3, for Lenia's large kernels: `stablehlo.convolution` at the highest precision on PJRT, for floating point; a sum of weighted views on the CPU executor; with `wrap`, inside a `wrapped` border. Its decomposition is still the stack of translations, a product with the kernel and a `reduce`. On XLA's CPU plugin the convolution beat the decomposition at every size from 3 × 3, by 7 to 12 times at 27 × 27 (on 256² and 512² grids; at 1024² the decomposition ran out of memory); the CPU executor's sum took 1.2–1.3 s for 27 × 27 at 1024² |
 | `matmul` | Composite | Today a helper. As a composite, PJRT can use `stablehlo.dot_general`, which the linear algebra mini-phase needs |
 | `cast`, `compare`, `select` | Helpers | Each is a one-operation `map`, and no executor has anything faster. Making them helpers removes three kinds of node, with their kernels and translations, without changing any result |
 
