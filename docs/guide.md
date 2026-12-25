@@ -473,8 +473,9 @@ every few elements, also as a view.
 
 For a grid on a torus, where the cells along one edge are neighbours of those along the
 other, `wrap = true` takes each window's positions modulo the grid's size instead of filling
-beyond the edges. Each window element is then a [`roll`](operations.md#roll) of the tensor,
-a cyclic shift, also a view on the CPU:
+beyond the edges. The tensor is given a border, copied from its opposite edges, by the
+composite [`wrapped`](operations.md#wrapped), as wide as the windows reach, and each window
+element is a slice of it: views on the CPU, and one border per step on PJRT:
 
 ```scala
 // v = [1, 2, 3, 4]

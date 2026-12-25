@@ -61,9 +61,11 @@ private[pjrt] object StableHlo:
 
   /** The module for `program`, with each node's concrete shape in `shapes`. */
   /** The composites the PJRT executor implements directly: `reduceWindow`, as shifted copies
-    * or a `reduce_window`. It expands any other. */
+    * or a `reduce_window`, and `wrapped`, as concatenations behind an `optimization_barrier`.
+    * It expands any other. */
   def implementsDirectly(c: Composite[?]): Boolean = c.params match
     case _: ReduceWindowParams => true
+    case _: WrappedParams      => true
 
   def module(program: Program[?, ?], shapes: Map[Expr[?], Shape]): String =
     Emitter(program, shapes).emit()
@@ -450,6 +452,44 @@ private[pjrt] object StableHlo:
         val s2              = select(s"${name}_s2", big, hiValue, s1, target, sz)
         select(name, nan, zero, s2, target, sz)
 
+    /** `wrapped`: along each bordered dimension, the last `before` elements, the tensor and the
+      * first `after`, concatenated, and then an `optimization_barrier`. Without the barrier,
+      * XLA rewrites each slice of the bordered tensor into a concatenation of slices of its
+      * parts, and writes several full-size tensors where one would do; with it, the border is
+      * built once and the slices taken of it fuse into their users. */
+    private def wrapped(c: Composite[?], w: WrappedParams, name: String, kind: ElemKind): String =
+      val input   = c.operands.head
+      val in      = shapes(input)
+      val out     = shapes(c)
+      val outAxes = axes(out)
+      var sizes   = outAxes.map(in(_)).toArray
+      var current = reshaped(s"${name}_in", values(input), typeOf(input), tensorType(sizes.toList, kind))
+      w.dims.zipWithIndex.foreach { (d, k) =>
+        val axis  = outAxes.indexOf(d)
+        val n     = sizes(axis)
+        val curT  = tensorType(sizes.toList, kind)
+        def part(tag: String, from: Long, count: Long): (String, String) =
+          val t = tensorType(sizes.toList.updated(axis, count), kind)
+          val v = op(
+            s"${name}_${k}$tag",
+            "slice",
+            List((current, curT)),
+            s"start_indices = ${i64s(sizes.indices.toList.map(a => if a == axis then from else 0L))}, " +
+              s"limit_indices = ${i64s(sizes.indices.toList.map(a => if a == axis then from + count else sizes(a)))}, " +
+              s"strides = ${i64s(sizes.toList.map(_ => 1L))}",
+            t
+          )
+          (v, t)
+        val parts =
+          (if w.before(d) > 0 then List(part("b", n - w.before(d), w.before(d))) else Nil) ++ List((current, curT)) ++
+            (if w.after(d) > 0 then List(part("a", 0, w.after(d))) else Nil)
+        sizes = sizes.updated(axis, w.before(d) + n + w.after(d))
+        current = op(s"${name}_$k", "concatenate", parts, s"dimension = $axis : i64", tensorType(sizes.toList, kind))
+      }
+      val t = tensorType(sizes.toList, kind)
+      val barrier = op(s"${name}_barrier", "optimization_barrier", List((current, t)), "", t)
+      reshaped(name, barrier, t, typeOf(c))
+
     /** `reduceWindow`, implemented directly: on the axes of the input's support and the
       * window's dimensions, highest first (dimensions the input lacks get size-1 axes, which
       * come off again at the end). A small window is written as what it stands for, one copy
@@ -661,6 +701,7 @@ private[pjrt] object StableHlo:
         case c: Composite[?] =>
           c.params match
             case w: ReduceWindowParams => reduceWindow(c, w, name, kind)
+            case w: WrappedParams      => wrapped(c, w, name, kind)
 
         case c: Cast[?] =>
           castValue(name, values(c.input), c.input.elemType.kind, kind, sizes(out))

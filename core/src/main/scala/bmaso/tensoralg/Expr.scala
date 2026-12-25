@@ -755,6 +755,14 @@ private[tensoralg] final case class ReduceWindowParams(
   /** Whether any step is greater than 1. */
   def stepped: Boolean = step.support.nonEmpty
 
+/** [[Derived.wrapped]]'s parameters: the margins at the start and end of each bordered
+  * dimension, in ascending order.
+  */
+private[tensoralg] final case class WrappedParams(before: Offset, after: Offset, dims: List[Dim]) extends CompositeParams:
+  val name = "wrapped"
+
+  def describe: String = s"before ${before.render} after ${after.render}"
+
 /** A named composition of core operations: see the design principles. Its meaning is its
   * `decomposition`, an expression of core operations over its `operands`; an executor either
   * implements it directly, reading its `params`, or compiles the decomposition instead. Its

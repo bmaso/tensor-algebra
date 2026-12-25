@@ -185,6 +185,37 @@ abstract class BlocksSuite(executor: Resource[IO, Executor[IO]], bothWays: Boole
       assertEquals(vs, List(gridValues(5, 4).sum * 9))
     }
 
+  test("wrapped, along one and two dimensions, with every margin, agrees with the definition"):
+    val (w, h) = (5, 4)
+    val cases = for b <- List(0L, 1L, 5L); a <- List(0L, 2L); by <- List(0L, 4L) yield (b, a, by)
+    cases.traverse_ { (b, a, by) =>
+      val before = Offset(_X := b, _Y := by)
+      val after  = Offset(_X := a, _Y := 1)
+      val out    = Shape(_X := b + w + a, _Y := by + h + 1)
+      val expected = out.indices.toList.map { i =>
+        val x = Math.floorMod(i(_X) - b, w.toLong)
+        val y = Math.floorMod(i(_Y) - by, h.toLong)
+        (x + 10 * y).toFloat
+      }
+      values(grid(w, h).wrapped(before, after)).map(vs => assertEquals(vs, expected, s"before ($b, $by), after ($a, 1)"))
+    }
+
+  test("wrapped with one margin borders both ends; integers; dimensions it doesn't name are left alone"):
+    values(ints(4, 1).wrapped(Offset(_X := 1))).map(vs => assertEquals(vs, List(3, 0, 1, 2, 3, 0))) *>
+      values(ints(4, 1).wrapped(Offset(_X := 1), Offset(_X := 2))).map(vs => assertEquals(vs, List(3, 0, 1, 2, 3, 0, 1))) *>
+      values(grid(3, 2).wrapped(Offset(_Y := 1))).map(vs => assertEquals(vs, List(10f, 11f, 12f, 0f, 1f, 2f, 10f, 11f, 12f, 0f, 1f, 2f))) *>
+      values(grid(3, 2).wrapped(Offset.zero)).map(vs => assertEquals(vs, gridValues(3, 2).toList))
+
+  test("windows that wrap around, with an even window off centre, and a reach as wide as the grid"):
+    val (w, h) = (4, 3)
+    def check(size: Long, offset: Long) =
+      val win = grid(w, h).windows(Shape(_X := size), into = Map(_X -> _U), offset = Some(Offset(_X := offset)), wrap = true)
+      val expected = Shape(_X := w, _Y := h, _U := size).indices.toList.map { i =>
+        (Math.floorMod(i(_X) + offset + i(_U), w.toLong) + 10 * i(_Y)).toFloat
+      }
+      values(win).map(vs => assertEquals(vs, expected, s"size $size, offset $offset"))
+    check(2, 0) *> check(4, -1) *> check(5, -4) *> check(9, -4)
+
   test("roll's and wrapping windows' errors"):
     def message(f: => Any): String = intercept[IllegalArgumentException](f).getMessage
     val n = Size("n")
@@ -197,6 +228,19 @@ abstract class BlocksSuite(executor: Resource[IO, Executor[IO]], bothWays: Boole
     assertEquals(
       message(grid(4, 4).windows(Shape(_X := 3), into = Map(_X -> _U), fill = 1f, wrap = true)),
       "windows can't both wrap around and fill beyond the edges"
+    )
+    assertEquals(message(x.wrapped(Offset(_X := 1))), "wrapped needs known sizes, but the tensor has size n along _X")
+    assertEquals(
+      message(grid(4, 4).wrapped(Offset(_X := -1), Offset.zero)),
+      "wrapped needs margins of at least 0, but the margin before _X is -1"
+    )
+    assertEquals(
+      message(grid(4, 4).wrapped(Offset.zero, Offset(_X := 5))),
+      "wrapped's margins can be at most the size along each dimension, but the margin after _X is 5 and the size is 4"
+    )
+    assertEquals(
+      message(grid(4, 4).windows(Shape(_X := 11), into = Map(_X -> _U), wrap = true)),
+      "windows that wrap around can be at most as wide as the tensor, but along _X the window needs 5 cells beyond an edge and the size is 4"
     )
 
   // --- blocks ------------------------------------------------------------------------------

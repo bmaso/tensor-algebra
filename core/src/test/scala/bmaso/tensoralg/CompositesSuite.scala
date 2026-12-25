@@ -66,6 +66,15 @@ abstract class CompositesSuite(executor: Resource[IO, Executor[IO]]) extends mun
       p.show
     )
 
+  test("wrapped is a composite, printed with its margins, and the same as its expansion"):
+    val g = Input[F32]("g", Shape(_X := 4, _Y := 3))
+    val p = Program("p")(g)(_.wrapped(Offset(_X := 1, _Y := 1), Offset(_X := 2)))
+    assert(p.show.contains("%1 = wrapped %0 before {_X: 1, _Y: 1} after {_X: 2} : f32{_X: 7, _Y: 4}"), p.show)
+    val data = HostTensor.fromArray[IO, F32](Shape(_X := 4, _Y := 3))(Array.tabulate(12)(_.toFloat))
+    def run(q: Program[Input[F32], Expr[F32]]) =
+      executor.use(_.compile(q, Sizing.empty).flatMap(c => data.use(d => c.run(d).use(t => IO(t.toArray.toList)))))
+    (run(p), run(p.expandingComposites)).tupled.map((a, b) => assertEquals(a, b))
+
 end CompositesSuite
 
 object CompositesSuite:

@@ -83,11 +83,13 @@ extension [E](m: Expr[E])
     *           step = Shape(_X := 2, _Y := 2), offset = Some(Offset.zero))
     * }}}
     *
-    * Built from `translate` (one translation per window element, by `-(offset + j)`), or
-    * [[roll]] when wrapping, `slice` with a step where a step is greater than 1, and `join`
-    * along the `into` dimensions: all views on the CPU, and fused by XLA on PJRT. A slice of
-    * the result at one window element is that element's translation, so a [[Block]] of
-    * windows reads each element it uses once.
+    * Built from `translate` (one translation per window element, by `-(offset + j)`), `slice`
+    * with a step where a step is greater than 1, and `join` along the `into` dimensions: all
+    * views on the CPU, and fused by XLA on PJRT. When wrapping, the tensor is first given a
+    * border by [[wrapped]], as wide as the windows reach beyond each edge, and each window
+    * element is a `slice` of that one bordered tensor. A slice of the result at one window
+    * element is that element's translation or slice, so a [[Block]] of windows reads each
+    * element it uses once.
     *
     * @param size   the window's size along each windowed dimension (1 where not given)
     * @param into   each windowed dimension, and the new dimension its windows' elements go along
@@ -100,8 +102,9 @@ extension [E](m: Expr[E])
     * @throws IllegalArgumentException if `into` is empty, `size`, `step` or `offset` name a
     *   dimension `into` doesn't, an `into` dimension is one this tensor uses or another
     *   windowed or `into` dimension, a size is even and no offset is given, a step is
-    *   greater than 1 or `wrap` is set and this tensor has a size variable, or both `wrap`
-    *   and a `fill` other than zero are given
+    *   greater than 1 or `wrap` is set and this tensor has a size variable, both `wrap` and a
+    *   `fill` other than zero are given, or, wrapping, a window reaches further beyond an edge
+    *   than the tensor's size
     */
   def windows(using et: ElemType[E])(
       size: Shape,
@@ -145,13 +148,33 @@ extension [E](m: Expr[E])
             checkArg(false, s"windows with a step needs known sizes, but the tensor has size ${sz.name} along ${d.name}")
             d := 1L
         }*))
+    // wrapping: one border around the tensor, as wide as the windows reach beyond each edge,
+    // and each window element a slice of it
+    lazy val bordered: (Expr[E], Offset) =
+      val known = m.shape.entries.collect { case (d, SizeTerm.Fixed(n)) => d -> n }.toMap
+      val before = Offset(dims.map(d => d := math.max(0L, -start(d)))*)
+      val after  = Offset(dims.map(d => d := math.max(0L, start(d) + size(d) - 1))*)
+      dims.foreach { d =>
+        val reach = math.max(before(d), after(d))
+        val n     = known.getOrElse(d, 1L)
+        checkArg(
+          reach <= n,
+          s"windows that wrap around can be at most as wide as the tensor, but along ${d.name} the window needs $reach cells beyond an edge and the size is $n"
+        )
+      }
+      (m.wrapped(before, after), before)
     def element(j: Map[Dim, Long]): Expr[E] =
-      val shift      = Offset(dims.map(d => d := -(start(d) + j(d)))*)
-      val translated =
-        if shift == Offset.zero then m
-        else if wrap then m.roll(shift)
-        else m.translate(shift, fill)
-      full.fold(translated)(sz => translated.slice(Index.origin, sz, step))
+      if wrap then
+        val (b, before) = bordered
+        val origin = Index(dims.map(d => d := before(d) + start(d) + j(d))*)
+        val counts = Shape(m.shape.entries.collect { case (d, SizeTerm.Fixed(n)) =>
+          d := (if dims.contains(d) && step(d) > 1 then (n + step(d) - 1) / step(d) else n)
+        }*)
+        b.slice(origin, counts, step)
+      else
+        val shift      = Offset(dims.map(d => d := -(start(d) + j(d)))*)
+        val translated = if shift == Offset.zero then m else m.translate(shift, fill)
+        full.fold(translated)(sz => translated.slice(Index.origin, sz, step))
     def build(ds: List[Dim], j: Map[Dim, Long]): Expr[E] = ds match
       case Nil => element(j)
       case d :: rest =>
@@ -193,6 +216,68 @@ extension [E](m: Expr[E])
         val head = t.slice(Index.origin, Shape((full.support.toList.filter(_ != d).map(e => e := full(e)) :+ (d := n - s))*))
         tail.join(d, head)
     }
+
+  /** This tensor with a border copied from its opposite edges: along each dimension `d` that
+    * the margins name, `before(d)` more elements at the start and `after(d)` more at the end.
+    * Along `d`, for a size `n`, the result's element at `i` is this tensor's element at
+    * `(i − before(d)) mod n`, every other coordinate unchanged, so the border holds what lies
+    * beyond each edge on a torus.
+    *
+    * {{{
+    * // v = [1, 2, 3, 4]
+    * v.wrapped(Offset(_X := 1), Offset(_X := 2))   // [4, 1, 2, 3, 4, 1, 2]
+    * v.wrapped(Offset(_X := 1))                    // [4, 1, 2, 3, 4, 1]
+    * }}}
+    *
+    * Windows and convolutions inside the border then see the grid as a torus without wrapping
+    * each of their elements: `windows(wrap = true)` is built this way.
+    *
+    * A [[Composite]]: its meaning is its decomposition, three parts per bordered dimension
+    * joined along it, a `slice` of the last `before(d)` elements, the tensor, and a `slice` of
+    * the first `after(d)`, a margin of 0 leaving its part out. The CPU executor expands it, into
+    * views that cost no memory. The PJRT executor writes the concatenations and then an
+    * `optimization_barrier`, so that XLA builds the border once and fuses the slices taken of
+    * it into their users, rather than rewriting each slice into concatenations of its own.
+    *
+    * @param before the margin at the start of each dimension; a dimension it doesn't name has
+    *   none
+    * @param after  the margin at the end of each dimension, likewise
+    * @throws IllegalArgumentException if this tensor has a size variable, a margin is
+    *   negative, or a margin is larger than the size along its dimension
+    */
+  def wrapped(before: Offset, after: Offset): Expr[E] =
+    m.shape.entries.collectFirst { case (d, SizeTerm.Variable(sz)) => (d, sz) }.foreach { (d, sz) =>
+      checkArg(false, s"wrapped needs known sizes, but the tensor has size ${sz.name} along ${d.name}")
+    }
+    val dims = (before.support ++ after.support).toList.distinct.sortBy(_.ordinal)
+    val full = Shape(m.shape.entries.collect { case (d, SizeTerm.Fixed(n)) => d := n }*)
+    for d <- dims; (which, margin) <- List(("before", before(d)), ("after", after(d))) do
+      checkArg(margin >= 0, s"wrapped needs margins of at least 0, but the margin $which ${d.name} is $margin")
+      checkArg(
+        margin <= full(d),
+        s"wrapped's margins can be at most the size along each dimension, but the margin $which ${d.name} is $margin and the size is ${full(d)}"
+      )
+    val decomposition = dims.foldLeft((m, full)) { case ((t, sizes), d) =>
+      val n = sizes(d)
+      def part(from: Long, count: Long): Expr[E] =
+        t.slice(Index(d := from), Shape((sizes.support.toList.filter(_ != d).map(e => e := sizes(e)) :+ (d := count))*))
+      val parts =
+        (if before(d) > 0 then List(part(n - before(d), before(d))) else Nil) ++ List(t) ++
+          (if after(d) > 0 then List(part(0, after(d))) else Nil)
+      val grown = Shape((sizes.support.toList.filter(_ != d).map(e => e := sizes(e)) :+ (d := before(d) + n + after(d)))*)
+      (if parts.size == 1 then t else parts.head.join(d, parts.tail*), grown)
+    }._1
+    val bordered = dims.filter(d => before(d) > 0 || after(d) > 0)
+    if bordered.isEmpty then m
+    else new Composite[E](WrappedParams(before, after, bordered), List(m), decomposition)
+
+  /** This tensor with the same border copied from its opposite edges at both ends: `margin(d)`
+    * more elements at the start and at the end of each dimension `d` it names. See
+    * [[wrapped(before:bmaso\.tensoralg\.Offset,after:bmaso\.tensoralg\.Offset)* the two-margin form]].
+    *
+    * @throws IllegalArgumentException as the two-margin form does
+    */
+  def wrapped(margin: Offset): Expr[E] = wrapped(margin, margin)
 
   /** The matrix product of this tensor and `b`, with rows along `_Y` and columns along `_X`:
     * this tensor is K along `_X` and N along `_Y`, `b` is M along `_X` and K along `_Y`, and the

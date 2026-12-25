@@ -48,6 +48,8 @@ object BlockDocExamples:
       v4.windows(Shape(_X := 2), into = Map(_X -> _U), step = Shape(_X := 2), offset = Some(Offset.zero)), List(1, 3, 2, 4)),
     ("operations.md › windows: wrapping", v4.windows(Shape(_X := 3), into = Map(_X -> _U), wrap = true), List(4, 1, 2, 3, 1, 2, 3, 4, 2, 3, 4, 1)),
     ("guide.md › Windows: wrapping", v4.windows(Shape(_X := 3), into = Map(_X -> _U), wrap = true), List(4, 1, 2, 3, 1, 2, 3, 4, 2, 3, 4, 1)),
+    ("operations.md › wrapped", v4.wrapped(Offset(_X := 1), Offset(_X := 2)), List(4, 1, 2, 3, 4, 1, 2)),
+    ("operations.md › wrapped: one margin", v4.wrapped(Offset(_X := 1)), List(4, 1, 2, 3, 4, 1)),
     ("operations.md › roll", v4.roll(Offset(_X := 1)), List(4, 1, 2, 3)),
     ("operations.md › roll: backwards", v4.roll(Offset(_X := -1)), List(2, 3, 4, 1)),
     ("operations.md › roll: past the size", v4.roll(Offset(_X := 6)), List(3, 4, 1, 2)),

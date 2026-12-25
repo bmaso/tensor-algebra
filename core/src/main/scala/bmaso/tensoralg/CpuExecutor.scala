@@ -38,9 +38,10 @@ object CpuExecutor:
     Resource.eval(Async[F].delay(new CpuExecutor[F](policy, chunkElements)))
 
   /** The composites this executor implements directly: `reduceWindow`, folding views of its
-    * input's translations. It expands any other. */
+    * input's translations. It expands any other, such as `wrapped`, whose expansion is views. */
   def implementsDirectly(c: Composite[?]): Boolean = c.params match
     case _: ReduceWindowParams => true
+    case _                     => false
 
   /** How each node is stored, decided in dependency order from the concrete shapes. */
   private def plan(
@@ -334,6 +335,9 @@ private final class CpuCompiled[F[_], I, O](
               case w: ReduceWindowParams =>
                 val (tree, scratch) = windows(c)
                 computed(c)(dst => CpuKernels.reduce(tree, memory, dst, Set(scratch), w.op))
+              case other =>
+                // implementsDirectly expands every other composite before it gets here
+                throw new IllegalStateException(s"the CPU executor doesn't implement ${other.name} directly")
           case c: Compare[?] =>
             computed(c)(dst => CpuKernels.compare(treeOf(c.a), treeOf(c.b), memory, c.a.elemType, c.op, dst))
           case s: Select[?] =>
@@ -385,6 +389,7 @@ private final class CpuCompiled[F[_], I, O](
           c.params match
             case w: ReduceWindowParams =>
               s"new tensor per run, ${size(e)} (implemented directly: a window of ${w.shifts.size} views of ${ref(c.operands.head)})"
+            case other => s"new tensor per run, ${size(e)} (implemented directly: ${other.name})"
         case _                            => s"new tensor per run, ${size(e)}"
       val typed = s"${e.elemType.name}${shapes(e).toExpr.render}"
       (s"  ${ref(e)} = ${Program.describe(e, ref)} : $typed", note)

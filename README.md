@@ -9,7 +9,7 @@ inside cats-effect.
 first mini-phase, the wave example, is complete. There are two executors: a single-threaded
 CPU executor, the reference every other result is checked against, and a PJRT executor, which
 translates programs to StableHLO and runs them through XLA on CPUs, NVIDIA GPUs and Google
-TPUs. Twelve core operations, a composite and helpers, among them `map` for element-wise
+TPUs. Twelve core operations, composites and helpers, among them `map` for element-wise
 formulas, with windows and blocks for stencils; loops that keep their state on the device;
 and three [worked examples](docs/examples/README.md): Conway's Game of Life, waves on a pond,
 and reaction and diffusion.
@@ -104,7 +104,7 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
   [Element types](docs/guide.md#element-types)
 - **Programs are data.** Operations build nodes of a graph (the core operations `translate`,
   `slice`, `broadcast`, `reshape`, `pivot`, `join`, `reduce`, `cast`, `gather`, `compare`,
-  `select` and `map`; the composite `reduceWindow`, which executors implement directly; and the
+  `select` and `map`; the composites `reduceWindow` and `wrapped`, which executors implement directly; and the
   helpers `windows`, `roll`, `matmul` and `crossCorrelate`), checked as they are
   written. Building a program computes nothing.
 - **Formulas, once per element.** `map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)`

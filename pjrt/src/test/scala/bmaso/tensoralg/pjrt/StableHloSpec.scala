@@ -232,6 +232,19 @@ class StableHloSpec extends FunSuite:
     val all = moduleOf(Program("r")(Input[Bool]("v", Shape(_X := 3)))(_.reduce(_X)(Min)))
     assert(all.contains("\"stablehlo.and\"") && all.contains("dense<true> : tensor<i1>"), all)
 
+  test("wrapped: slices of the edges concatenated along each dimension, then an optimization_barrier"):
+    val m = moduleOf(Program("w")(Input[F32]("g", Shape(_X := 4, _Y := 3)))(_.wrapped(Offset(_X := 1, _Y := 1), Offset(_X := 2))))
+    assert(m.contains(""""stablehlo.slice"(%arg0) {start_indices = array<i64: 0, 3>, limit_indices = array<i64: 3, 4>"""), m)
+    assert(m.contains(""""stablehlo.slice"(%arg0) {start_indices = array<i64: 0, 0>, limit_indices = array<i64: 3, 2>"""), m)
+    assert(m.contains("""dimension = 1 : i64} : (tensor<3x1xf32>, tensor<3x4xf32>, tensor<3x2xf32>) -> tensor<3x7xf32>"""), m)
+    assert(m.contains("""dimension = 0 : i64} : (tensor<1x7xf32>, tensor<3x7xf32>) -> tensor<4x7xf32>"""), m)
+    assert(m.contains("""%v1_barrier = "stablehlo.optimization_barrier"(%v1_1) : (tensor<4x7xf32>) -> tensor<4x7xf32>"""), m)
+
+  test("windows that wrap around: one border, behind a barrier, and slices of it"):
+    val m = moduleOf(Program("w")(Input[F32]("g", Shape(_X := 4, _Y := 3)))(_.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V), wrap = true)))
+    assertEquals(m.linesIterator.count(_.contains("\"stablehlo.optimization_barrier\"")), 1, m)
+    assert(!m.contains("stablehlo.pad"), m)
+
   test("a small reduceWindow: shifted copies padded with the fill, stacked and reduced"):
     val m = moduleOf(Program("w")(Input[U8]("g", Shape(_X := 4, _Y := 3)))(_.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)))
     assert(!m.contains("reduce_window"), m)

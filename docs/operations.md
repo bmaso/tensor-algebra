@@ -16,7 +16,7 @@ Operations are of three kinds, as the [design principles](design-principles.md) 
   its shape rules, its errors, how the CPU executor stores it, what the PJRT executor translates
   it into, and an example with its result.
 - **Composites** are named compositions of core operations, which an executor may implement
-  directly: `reduceWindow`. Each is described with its *decomposition*, which is its meaning,
+  directly: `reduceWindow` and `wrapped`. Each is described with its *decomposition*, which is its meaning,
   and how each executor implements it.
 - **Helpers**, `windows`, `roll`, `matmul` and `crossCorrelate`, are library functions built from core
   operations. They add no kind of node: a program's `show` and an executor's `explain` print
@@ -39,7 +39,7 @@ Contents: [Core operations](#core-operations): [`translate`](#translate) · [`sl
 [`reshape`](#reshape) · [`pivot`](#pivot) · [`join`](#join) · [`reduce`](#reduce) ·
 [`cast`](#cast) · [`gather`](#gather) · [`compare`](#compare) · [`select`](#select) ·
 [`map`](#map) ([blocks](#blocks), [positions](#positions), [the scalar-function language](#the-scalar-function-language)) ·
-[Composites](#composites): [`reduceWindow`](#reducewindow) ·
+[Composites](#composites): [`reduceWindow`](#reducewindow) · [`wrapped`](#wrapped) ·
 [Helpers](#helpers): [`windows`](#windows) · [`roll`](#roll) · [`matmul`](#matmul) · [`crossCorrelate`](#crosscorrelate) · [Patterns](#patterns)
 
 ## Core operations
@@ -803,6 +803,51 @@ and the rule is `(s === 3).select(1, (s === 4).select(grid, 0))`:
 | dead | 4 | 4 | dead (the cell as it is) |
 | either | any other | anything else | dead |
 
+### `wrapped`
+
+```scala
+def wrapped(before: Offset, after: Offset): Expr[E]
+def wrapped(margin: Offset): Expr[E]   // the same margin at both ends
+```
+
+**Computes:** the input with a border copied from its opposite edges: along each dimension `d`
+that the margins name, `before(d)` more elements at the start and `after(d)` more at the end.
+Along `d`, for a size `n`, the result's element at `i` is the input's at `(i − before(d)) mod n`,
+every other coordinate unchanged: the border holds what lies beyond each edge on a torus.
+Windows and convolutions inside it then see the grid as a torus without wrapping each of their
+elements; [`windows`](#windows) with `wrap = true` is built on it.
+
+**Shape:** the input's, with `before(d) + n + after(d)` along each bordered dimension. The
+margins are `Offset`s, so a dimension they don't name has no margin.
+
+**Errors,** when the node is built:
+
+- a size variable: `wrapped needs known sizes, but the tensor has size n along _X`;
+- a negative margin: `wrapped needs margins of at least 0, but the margin before _X is -1`;
+- a margin larger than the size:
+  `wrapped's margins can be at most the size along each dimension, but the margin after _X is 5 and the size is 4`.
+
+**Decomposition:** for each bordered dimension in turn, three parts joined along it: a `slice`
+of the last `before(d)` elements, the tensor so far, and a `slice` of the first `after(d)`; a
+margin of 0 leaves its part out.
+
+**CPU executor:** expands it, into views that cost no memory.
+
+**PJRT executor:** the slices and concatenations, then an `optimization_barrier`, an operation
+that returns its operand unchanged but that XLA may not rewrite through. Without it, XLA
+rewrites each slice taken of the bordered tensor into a concatenation of slices of its own,
+writing several full-size tensors where one will do; with it, the border is built once, and
+the slices taken of it fuse into their users. In 3c.1, this took 3b's diffusion step on a torus
+from 3.6 times the cost of filling beyond the edges to 1.2 times, on XLA's CPU plugin.
+
+**Example:**
+
+```scala
+// v = [1, 2, 3, 4]
+v.wrapped(Offset(_X := 1), Offset(_X := 2))   // [4, 1, 2, 3, 4, 1, 2]
+v.wrapped(Offset(_X := 1))                    // [4, 1, 2, 3, 4, 1]
+```
+
 ## Helpers
 
 A helper builds several nodes of core operations, and the executors run those nodes as above:
@@ -850,12 +895,17 @@ dimension. A windowed dimension may be outside the input's support.
 - a step with size variables: `windows with a step needs known sizes, but the tensor has size n along _X`;
 - wrapping with size variables:
   `windows that wrap around need known sizes, but the tensor has size n along _X`;
-- wrapping with a fill other than zero: `windows can't both wrap around and fill beyond the edges`.
+- wrapping with a fill other than zero: `windows can't both wrap around and fill beyond the edges`;
+- wrapping, a window reaching further beyond an edge than the tensor's size:
+  `windows that wrap around can be at most as wide as the tensor, but along _X the window needs 5 cells beyond an edge and the size is 4`.
 
-**Expansion:** one translation of the input per window element, by `−(offset + j)`, or one
-[`roll`](#roll) when wrapping; a `slice` with the step, where a step is greater than 1; and `join`s along the `into` dimensions. On the
-CPU all of it is views, costing no memory; on PJRT, pads, slices and concatenations, which XLA
-fuses. As the operand of a [blocked `map`](#blocks), each element used is its own translation.
+**Expansion:** one translation of the input per window element, by `−(offset + j)`; a `slice`
+with the step, where a step is greater than 1; and `join`s along the `into` dimensions. When
+wrapping, the input is first given a border by [`wrapped`](#wrapped), as wide as the windows
+reach beyond each edge, and each window element is a `slice` of that one bordered input. On
+the CPU all of it is views, costing no memory; on PJRT, pads, slices and concatenations, which
+XLA fuses. As the operand of a [blocked `map`](#blocks), each element used is its own
+translation, or slice.
 
 **Example:**
 
