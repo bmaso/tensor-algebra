@@ -1,7 +1,7 @@
 package bmaso.tensoralg.examples.lenia
 
 import bmaso.tensoralg.*
-import bmaso.tensoralg.examples.video.{Frames, Png, Video}
+import bmaso.tensoralg.examples.video.{Colormap, Frames, Png, Rgb, Video}
 import bmaso.tensoralg.pjrt.PjrtExecutor
 import cats.effect.{ExitCode, IO, IOApp, Resource}
 import cats.syntax.all.*
@@ -19,11 +19,12 @@ import java.util.Locale
   * sbt "examples/runMain bmaso.tensoralg.examples.lenia.LeniaMain --scenario orbium --stills stills"
   * }}}
   *
-  * Options: `--scenario orbium`, required; `--size N`, the grid's width and height in cells,
-  * by default the scenario's; `--zoom K` (4), pixels per cell; `--seconds S` (20) and
+  * Options: `--scenario orbium|swarm|limus`, required; `--size N`, the grid's width and
+  * height in cells, by default the scenario's; `--zoom K`, pixels per cell, by default the
+  * scenario's; `--seconds S` (20) and
   * `--fps F` (30); `--steps-per-frame N`, by default the scenario's; `--executor cpu|pjrt`
   * (cpu); `--out FILE` (lenia-<scenario>.mp4); `--stills DIR`, to write a PNG of the frame at
-  * `--still-at S` seconds (by default the last), and one of the kernel; `--stats-every N`
+  * `--still-at S` seconds (by default the last), and one of the kernels; `--stats-every N`
   * frames (50).
   */
 object LeniaMain extends IOApp:
@@ -32,7 +33,7 @@ object LeniaMain extends IOApp:
   final case class Options(
       scenario: String = "",
       size: Option[Int] = None,
-      zoom: Int = 4,
+      zoom: Option[Int] = None,
       seconds: Int = 20,
       fps: Int = 30,
       stepsPerFrame: Option[Int] = None,
@@ -55,7 +56,7 @@ object LeniaMain extends IOApp:
     s"""usage: LeniaMain --scenario ${Scenarios.names.mkString("|")} [--size N] [--zoom K] [--seconds S]
        |                 [--fps F] [--steps-per-frame N] [--executor cpu|pjrt] [--out FILE]
        |                 [--stills DIR] [--still-at S] [--stats-every N]
-       |defaults: the scenario's grid at 4 pixels a cell, 20 seconds at 30 fps, the scenario's steps
+       |defaults: the scenario's grid and pixels a cell, 20 seconds at 30 fps, the scenario's steps
        |          per frame, the cpu executor, lenia-<scenario>.mp4, statistics every 50 frames""".stripMargin
 
   /** The options in `args`, or a message saying what's wrong with them. */
@@ -70,7 +71,7 @@ object LeniaMain extends IOApp:
             if Scenarios.names.contains(value) then Right(o.copy(scenario = value))
             else Left(s"--scenario must be one of ${Scenarios.names.mkString(", ")}, got $value")
           case "--size"            => number(flag, value, _.toIntOption, _ >= 32).map(n => o.copy(size = Some(n)))
-          case "--zoom"            => number(flag, value, _.toIntOption, _ >= 1).map(n => o.copy(zoom = n))
+          case "--zoom"            => number(flag, value, _.toIntOption, _ >= 1).map(n => o.copy(zoom = Some(n)))
           case "--seconds"         => number(flag, value, _.toIntOption, _ >= 1).map(n => o.copy(seconds = n))
           case "--fps"             => number(flag, value, _.toIntOption, _ >= 1).map(n => o.copy(fps = n))
           case "--steps-per-frame" => number(flag, value, _.toIntOption, _ >= 1).map(n => o.copy(stepsPerFrame = Some(n)))
@@ -86,7 +87,8 @@ object LeniaMain extends IOApp:
     loop(args, Options()).flatMap { o =>
       if o.scenario.isEmpty then Left("--scenario is required")
       else
-        val pixels = o.size.getOrElse(Scenarios.named(o.scenario, 256).size) * o.zoom
+        val base   = Scenarios.named(o.scenario, Scenarios.defaultSize(o.scenario))
+        val pixels = o.size.getOrElse(base.size) * o.zoom.getOrElse(base.zoom)
         if pixels % 2 != 0 then Left(s"the video must have an even size, but it is $pixels pixels") else Right(o)
     }
 
@@ -98,10 +100,9 @@ object LeniaMain extends IOApp:
         IO.println("--executor pjrt needs TENSORALG_PJRT_PLUGIN set to the path of a PJRT plugin").as(ExitCode(2))
       case Right(o) =>
         val executor: Resource[IO, Executor[IO]] = if o.executor == "pjrt" then PjrtExecutor.fromEnvironment[IO] else CpuExecutor.resource[IO]
-        val base     = Scenarios.named(o.scenario, 256)
-        val scenario = Scenarios.named(o.scenario, o.size.getOrElse(base.size))
+        val scenario = Scenarios.named(o.scenario, o.size.getOrElse(Scenarios.defaultSize(o.scenario)))
         val perFrame = o.stepsPerFrame.getOrElse(scenario.stepsPerFrame)
-        val pixels   = scenario.size * o.zoom
+        val pixels   = scenario.size * o.zoom.getOrElse(scenario.zoom)
         for
           _  <- IO.println(
                   s"lenia, ${o.scenario}: a ${scenario.size} × ${scenario.size} torus, $pixels × $pixels pixels, " +
@@ -117,16 +118,38 @@ object LeniaMain extends IOApp:
                ))
         yield ExitCode.Success
 
-  /** One line of statistics: the mass, the range of values, and the centre of mass. */
+  /** One line of statistics: the mass, the range of values, the centre of mass, and with
+    * several channels each one's mass. */
   def describe(stats: Array[Double], n: Int): String =
-    val (x, y) = LeniaModel.centre(stats, n)
-    String.format(Locale.ROOT, "mass %.3f [%.4f, %.4f], centre (%.2f, %.2f)", stats(0), stats(2), stats(3), x, y)
+    val (x, y)   = LeniaModel.centre(stats, n)
+    val channels = if stats.length > 9 then stats.drop(8).map(m => String.format(Locale.ROOT, "%.2f", m)).mkString(", channels ", ", ", "") else ""
+    String.format(Locale.ROOT, "mass %.3f [%.4f, %.4f], centre (%.2f, %.2f)", stats(0), stats(2), stats(3), x, y) + channels
 
-  /** The kernel as a picture: its values from 0 to its largest, each cell `zoom × zoom` pixels. */
-  def kernelPicture(scenario: Scenario, zoom: Int): Program[EmptyTuple, Expr[U8]] =
-    val k  = scenario.kernel
-    val hi = k.values.max
-    Program(s"kernel ${scenario.name}")(EmptyTuple)(_ => Frames.colored(Frames.upscale(k.asConst, zoom), scenario.colormap, 0, hi))
+  /** The scenario's kernels as a picture, made on the host: each kernel's values from 0 to its
+    * largest through `lagoon`, each cell `zoom × zoom` pixels, in a row of up to 5 per line in
+    * the rules' order, each in a square as wide as the largest, on the background. */
+  def kernelSheet(scenario: Scenario, zoom: Int): (Int, Int, Array[Byte]) =
+    val kernels = scenario.rules.map(_.kernel)
+    val cell    = kernels.map(_.side).max * zoom
+    val gap     = if kernels.size == 1 then 0 else zoom * 2
+    val across  = math.min(5, kernels.size)
+    val down    = (kernels.size + across - 1) / across
+    val (w, h)  = (across * cell + (across + 1) * gap, down * cell + (down + 1) * gap)
+    val image   = new Array[Byte](3 * w * h)
+    val colors  = Colormap.lagoon.colors
+    def put(x: Int, y: Int, c: Rgb): Unit =
+      val k = 3 * (x + w * y)
+      image(k) = c.r.toByte; image(k + 1) = c.g.toByte; image(k + 2) = c.b.toByte
+    for y <- 0 until h; x <- 0 until w do put(x, y, colors(0))
+    kernels.zipWithIndex.foreach { (k, i) =>
+      val hi = k.values.max
+      val x0 = gap + (i % across) * (cell + gap) + (cell - k.side * zoom) / 2
+      val y0 = gap + (i / across) * (cell + gap) + (cell - k.side * zoom) / 2
+      for py <- 0 until k.side * zoom; px <- 0 until k.side * zoom do
+        val v = k.values(px / zoom + k.side * (py / zoom))
+        put(x0 + px, y0 + py, colors(math.min(Colormap.Size - 1, (v / hi * Colormap.Size).toInt)))
+    }
+    (w, h, image)
 
   /** Makes the video of `scenario` on `ex`. */
   def make(ex: Executor[IO], o: Options, scenario: Scenario): IO[Unit] =
@@ -134,19 +157,21 @@ object LeniaMain extends IOApp:
     val n        = scenario.size
     val perFrame = o.stepsPerFrame.getOrElse(scenario.stepsPerFrame)
     val last     = o.frames - 1L
-    val a0       = scenario.start.array(n, n)
+    val a0       = scenario.start.array(n, n, scenario.channels)
+    val zoom     = o.zoom.getOrElse(scenario.zoom)
     val writeKernel = o.stills.fold(IO.unit) { dir =>
-      val path = dir.resolve(s"lenia-${o.scenario}-kernel.png")
-      ex.compile(kernelPicture(scenario, 16), Sizing.empty).flatMap(_.run(EmptyTuple).use { image =>
-        IO.blocking(Files.createDirectories(dir)) >> Png.write[IO](image, path) >> IO.println(s"  wrote $path")
-      })
+      val path            = dir.resolve(s"lenia-${o.scenario}-kernel.png")
+      val (w, h, image)   = kernelSheet(scenario, if scenario.rules.size == 1 then 16 else 4)
+      HostTensor.fromArray[IO, U8](Frames.shape(w, h))(image.map(_ & 0xff)).use { t =>
+        IO.blocking(Files.createDirectories(dir)) >> Png.write[IO](t, path) >> IO.println(s"  wrote $path")
+      }
     }
     for
       _     <- writeKernel
       loop  <- ex.compileLoop(model.loop, Sizing.empty)
       stats <- ex.compile(model.statistics, Sizing.empty)
-      frame <- ex.compile(model.frame(o.zoom), Sizing.empty)
-      start  = (HostTensor.fromArray[IO, F32](model.grid)(a0), HostTensor.fromArray[IO, I32](Shape.scalar)(Array(0))).tupled
+      frame <- ex.compile(model.frame(zoom), Sizing.empty)
+      start  = (HostTensor.fromArray[IO, F32](model.field)(a0), HostTensor.fromArray[IO, I32](Shape.scalar)(Array(0))).tupled
       _ <- start.use { s0 =>
         var previous: Option[((Double, Double), Long)] = None
         def report(k: Long, state: (HostTensor[F32], HostTensor[I32])): IO[Unit] =
@@ -174,7 +199,7 @@ object LeniaMain extends IOApp:
           .zipWithIndex
           .evalTap((snapshot, k) => report(k, snapshot.state))
           .flatMap((snapshot, k) => Stream.resource(frame.run(snapshot.state._1)).evalTap(still(k, _)))
-          .through(Video.sink[IO](o.output, n * o.zoom, n * o.zoom, Video.Settings(fps = o.fps)))
+          .through(Video.sink[IO](o.output, n * zoom, n * zoom, Video.Settings(fps = o.fps)))
           .compile
           .drain
       }

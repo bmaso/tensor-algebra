@@ -1,8 +1,9 @@
 package bmaso.tensoralg.examples.lenia
 
 /** Orbium unicaudatus, Lenia's best-known creature: a glider about 20 cells across, for a
-  * kernel of radius 13 with one ring, the bump core, and the Gaussian growth function with
-  * μ = 0.15 and σ = 0.015, stepped with dt = 0.1.
+  * kernel of radius 13 with one ring, and μ = 0.15 and σ = 0.015, stepped with dt = 0.1, with
+  * the polynomial kernel core and growth function that Chan's Python versions give its
+  * `kn = 1` and `gn = 1`.
   *
   * Its cells are copied from Bert Chan's Lenia, https://github.com/Chakazul/Lenia: the entry
   * "Orbium unicaudatus" of `Python/animals.json`, decoded from Chan's run-length encoding by

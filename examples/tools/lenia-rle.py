@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Decodes a 2-D pattern of Bert Chan's Lenia from its run-length encoding, as the function
 rle2arr of Chan's LeniaND.py does, and prints its cells as rows of integers from 0 to 255:
-how Orbium.scala's table was made.
+how Orbium.scala's and Limus.scala's tables were made.
 
     python3 examples/tools/lenia-rle.py Lenia/Python/animals.json "Orbium unicaudatus"
+    python3 examples/tools/lenia-rle.py Lenia/Python/found/233.json "**M limus"
+
+A file of found creatures, such as found/233.json, is a list of JSON values without the
+brackets around it; a creature of several channels has one run-length string per channel, and
+each is printed in turn, with its kernels' parameters first.
 
 The encoding and the decoding are Chan's, from https://github.com/Chakazul/Lenia, under this
 license:
@@ -66,13 +71,26 @@ def rle2rows(st):
     return [r + [0] * (width - len(r)) for r in rows]
 
 
+def load(path):
+    """The creatures in an animals file, or in a file of found creatures."""
+    text = open(path).read().strip()
+    if not text.startswith('['):
+        text = '[' + text.rstrip(',') + ']'
+    return [a for a in json.loads(text) if isinstance(a, dict)]
+
+
 def main():
     path, name = sys.argv[1], sys.argv[2]
-    animal = next(a for a in json.load(open(path)) if a['name'] == name)
-    rows = rle2rows(animal['cells'])
-    print(f"// {name}: {len(rows[0])} x {len(rows)}, params {json.dumps(animal['params'])}")
-    for r in rows:
-        print('    ' + ', '.join(f'{v:3d}' for v in r) + ',')
+    animal = next(a for a in load(path) if a['name'] == name)
+    cells = animal['cells'] if isinstance(animal['cells'], list) else [animal['cells']]
+    params = animal['params'] if isinstance(animal['params'], list) else [animal['params']]
+    for p in params:
+        print(f"// params {json.dumps(p)}")
+    for c, st in enumerate(cells):
+        rows = rle2rows(st)
+        print(f"// {name}, channel {c}: {len(rows[0])} x {len(rows)}")
+        for r in rows:
+            print('    ' + ', '.join(f'{v:3d}' for v in r) + ',')
 
 
 if __name__ == '__main__':

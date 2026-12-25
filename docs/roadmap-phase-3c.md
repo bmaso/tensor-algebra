@@ -127,6 +127,23 @@ script, `media.md` with captions and alt text, and the release `examples-lenia`.
 scenarios against the plain model, several outputs against separate `map`s, and seeded starts.
 *Done when:* the three videos look right to the author and are published, and the tests pass.
 
+*Settled in planning:*
+- **The soup became a swarm.** Orbium's rule, run on random patches, either dies out within
+  about 150 steps or explodes into the chaotic phase that fills the whole torus, more surely
+  the larger the grid: single-kernel Lenia sits right at that edge, and Chan's soups that sort
+  themselves into creatures come from rules of several kernels. So the scenario is a swarm of
+  Orbia at seeded random places and orientations, which glide and collide, most collisions
+  killing both: 32 on 1024 × 1024, since at twice that density one collision soon sets off the
+  chaos.
+- **Several channels:** Chan's M limus, from `Python/found/233.json` (MIT, as Orbium), stepped
+  with dt = 1, as his model takes the time step from the first kernel, whose `T` is 1, on
+  256 × 256 cells at 4 pixels a cell, its channels' colors mixed over navy.
+- **The kernel core and growth function are Chan's Python versions':** his `kn = 1` and
+  `gn = 1`, which Orbium and M limus both give, are the polynomial core `(4t(1 − t))⁴` and the
+  polynomial growth function, not the exponential and Gaussian ones 3c.4 first used (his
+  JavaScript version's and his paper's first). Orbium glides with either; with Chan's, as here,
+  its mass settles near 73.7 rather than 71.2.
+
 ### 3c.6 Measurements
 
 A harness entry `lenia`: each scenario's step at 8192 × 8192 on PJRT, and smaller runs on the
