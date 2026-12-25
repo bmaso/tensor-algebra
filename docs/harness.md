@@ -58,7 +58,7 @@ Each `env/` script:
 Options, for every script: `--quick` makes every entry's runs short, to check the harness
 itself in a few minutes; `--no-suites` skips the test suites, which the results then record
 as skipped, so that a quick run of the entries alone can come before the full run on a
-machine where the suites take long, such as a TPU VM's half an hour; `--entries life,wave,reaction` runs only the entries named, all of them by
+machine where the suites take long, such as a TPU VM's half an hour; `--entries life,wave,reaction,lenia` runs only the entries named, all of them by
 default, so that a session on a rented machine can skip what it doesn't need;
 `--name NAME` names the results; `--out DIR` is where they go (`./results` by default). The
 exit code is 1 if a suite or a run failed, or an entry's check found a problem.
@@ -131,6 +131,47 @@ executors of macOS and of an x86-64 Linux machine. Unlike the waves, pattern for
 so only the check, short enough that the patterns haven't diverged, is compared; the timed
 runs are only checked for staying physical. Quick mode uses 2048 × 2048 on PJRT and
 512 × 512 on the CPU executor, with a tenth of the steps, and the check is the same.
+
+**Lenia** runs `LeniaBench`, which times its loop the same way. Lenia's kernels are large,
+625 weights a cell for Orbium's rule and about 22,000 for M limus's 15 kernels, so its grids
+are smaller than the other entries', and each run also reports kernel weights applied a
+second: cells times the kernels' weights a cell, over the time per step.
+
+| Runs | PJRT | CPU executor |
+|---|---|---|
+| Orbium's rule, from a swarm as dense as the video's | 4096 × 4096, 5 steps of warm-up, 50 timed | 512 × 512, 1 and 5 |
+| M limus | 2048 × 2048, 3 and 20 | 256 × 256, 1 and 5 |
+| the kernel three ways | 1024 × 1024, 3 and 20 each | 256 × 256, 1 and 3 each |
+| wrapping three ways | 4096 × 4096, 3 and 20 each | 512 × 512, 1 and 3 each |
+| M limus's channels by one `map` or one each | 2048 × 2048, 3 and 20 each | 128 × 128, 1 and 3 each |
+| the check: Orbium, the swarm, M limus | 256 × 256, 512 × 512, 256 × 256, 10 and 40 each | the same |
+
+The variants are `LeniaVariants`, each measured against the real step it changes one thing
+of: the kernel by `crossCorrelate`'s composite, by its expansion (a translation of the field
+for every kernel weight) and by windows and a block's `dot`; wrapping by `wrapped`'s border,
+not at all (0 beyond the edges), and by the same border built from slices and joins without
+the barrier; and M limus's three channels written by one `map` or by one each. The expanded
+kernel needs about 3 GB at 1024 × 1024, so it may fail on a machine with less memory; the
+tables report it as skipped, and it isn't counted as a problem. Each run ends with the
+statistics of the channels' sum, its mass, mean, minimum and maximum and the sums from which
+the centre of mass on the torus comes, then each channel's mass, and records the start's too.
+The check:
+
+- every run stays physical: its statistics finite, and its values within [0, 1] in each
+  channel;
+- the check's statistics agree between the executors, scenario by scenario;
+- the check's statistics agree with the same run's on macOS, recorded in `LeniaEntry` from
+  its check runs.
+
+They agree within 1e-4 of the larger, or of 1 if both are smaller: the executors agree to
+about 1e-5 after 50 steps, where the swarm's collisions and M limus's steep growth functions
+have begun to amplify rounding. Quick mode makes every grid a quarter as wide, with a tenth
+of the steps, and the check is the same.
+
+On a TPU, `env/tpu.sh --precision-check DIR` runs Lenia's step briefly with XLA dumping its
+HLO, and writes to `DIR/precision.txt` each convolution's operand precision:
+`crossCorrelate` asks for the highest, and a TPU that honours it shows
+`operand_precision={highest,highest}`. The TPU session's script runs it after the harness.
 
 ## The results
 

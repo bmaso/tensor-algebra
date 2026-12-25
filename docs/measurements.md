@@ -892,3 +892,150 @@ To come: the run is planned for 2026-12-24.
 ### The reactions across the machines
 
 To come, once the RTX 5070 Ti's run is in.
+
+## The Lenia example
+
+The Lenia example's step (see `LeniaModel`): for each of a rule's kernels, a `crossCorrelate`
+that wraps around the torus, then one `map` that applies the growth functions and clips,
+writing every channel. The harness's lenia entry times it with `LeniaBench`, which keeps the
+state on the device and copies it to the host once, at the end:
+
+- **Orbium's rule,** from a swarm of Orbia as dense as the video's: one 25 × 25 kernel, 625
+  weights a cell; 4096 × 4096, 5 steps of warm-up and 50 timed, on PJRT, and 512 × 512 on the
+  CPU executor;
+- **M limus:** three channels and 15 kernels of up to 47 × 47, about 22,000 weights a cell;
+  2048 × 2048, 3 and 20, on PJRT, and 256 × 256 on the CPU executor;
+- **the variants** (`LeniaVariants`): the kernel three ways (the composite, its expansion,
+  and windows with a block's `dot`) at 1024 × 1024; wrapping three ways (`wrapped`'s border,
+  none, and the border without its barrier) at 4096 × 4096; and M limus's channels by one
+  `map` or one each at 2048 × 2048; on the CPU executor at 256 × 256, 512 × 512 and
+  128 × 128;
+- **the check:** Orbium at 256 × 256, the swarm at 512 × 512 and M limus at 256 × 256, 50
+  steps from each start, on both executors.
+
+Lenia's grids are smaller than the other examples' because its kernels are so much larger:
+**kernel weights a second**, cells times the kernels' weights a cell over the time per step,
+compares its rates with each other and across machines. Every run must stay physical, and the
+check's statistics must agree between the executors and with macOS's below within 1e-4 (see
+[harness](harness.md#the-entries)).
+
+### macOS, Apple M3 Max
+
+Recorded 2026-12-25 with the harness's lenia entry, built from the 3c.6 work before its
+commit, which holds the same code: 16 cores, 48 GiB, macOS 26.3.1, Oracle JDK 27.0.1, XLA's
+CPU plugin. The suites were skipped (they had just passed on the same tree), and the entry
+found no problems.
+
+| Executor | Run | Size | Compile | Warm-up, per step | Steady, per step | Cells a second | Kernel weights a second |
+|---|---|---|---|---|---|---|---|
+| PJRT (CPU plugin) | Orbium's rule, a swarm | 4096 × 4096 | 46.2 ms | 730.8 ms (5 steps) | 731.0 ms (50 steps) | 23.0 M | 14.3 G |
+| PJRT (CPU plugin) | M limus | 2048 × 2048 | 180.8 ms | 5,494 ms (3 steps) | 5,252 ms (20 steps) | 0.8 M | 16.1 G |
+| CPU executor | Orbium's rule, a swarm | 512 × 512 | 41.5 ms | 249.7 ms (1 step) | 162.3 ms (5 steps) | 1.6 M | 1.0 G |
+| CPU executor | M limus | 256 × 256 | 223.7 ms | 1,918 ms (1 step) | 1,850 ms (5 steps) | 0.04 M | 0.7 G |
+
+| Executor | Variant | Size | Steady, per step | Of its baseline | Kernel weights a second |
+|---|---|---|---|---|---|
+| PJRT (CPU plugin) | the kernel by crossCorrelate, the composite | 1024 × 1024 | 42.7 ms (20 steps) | 100% | 15.4 G |
+| PJRT (CPU plugin) | the kernel by crossCorrelate's expansion | 1024 × 1024 | 170.6 ms (20 steps) | 400% | 3.8 G |
+| PJRT (CPU plugin) | the kernel by windows and a block's dot | 1024 × 1024 | 50.3 ms (20 steps) | 118% | 13.0 G |
+| PJRT (CPU plugin) | wrapping, by wrapped's border | 4096 × 4096 | 692.8 ms (20 steps) | 100% | 15.1 G |
+| PJRT (CPU plugin) | no wrapping, 0 beyond the edges | 4096 × 4096 | 679.2 ms (20 steps) | 98% | 15.4 G |
+| PJRT (CPU plugin) | wrapping, by a border without the barrier | 4096 × 4096 | 691.4 ms (20 steps) | 100% | 15.2 G |
+| PJRT (CPU plugin) | one map writing three channels | 2048 × 2048 | 5,074 ms (20 steps) | 100% | 16.7 G |
+| PJRT (CPU plugin) | a map for each channel | 2048 × 2048 | 5,093 ms (20 steps) | 100% | 16.6 G |
+| CPU executor | the kernel by crossCorrelate, the composite | 256 × 256 | 65.7 ms (3 steps) | 100% | 0.6 G |
+| CPU executor | the kernel by crossCorrelate's expansion | 256 × 256 | 684.5 ms (3 steps) | 1042% | 0.1 G |
+| CPU executor | the kernel by windows and a block's dot | 256 × 256 | 161.4 ms (3 steps) | 246% | 0.3 G |
+| CPU executor | wrapping, by wrapped's border | 512 × 512 | 177.4 ms (3 steps) | 100% | 0.9 G |
+| CPU executor | no wrapping, 0 beyond the edges | 512 × 512 | 160.2 ms (3 steps) | 90% | 1.0 G |
+| CPU executor | wrapping, by a border without the barrier | 512 × 512 | 206.6 ms (3 steps) | 117% | 0.8 G |
+| CPU executor | one map writing three channels | 128 × 128 | 645.5 ms (3 steps) | 100% | 0.5 G |
+| CPU executor | a map for each channel | 128 × 128 | 666.7 ms (3 steps) | 103% | 0.5 G |
+
+| Check, 50 steps | Executor | Mass | Max | Σ a·cos θx | Σ a·sin θx | Channels' masses |
+|---|---|---|---|---|---|---|
+| orbium | PJRT (CPU plugin) | 73.418687 | 1.000000 | -69.926932 | -21.327227 | 73.4187 |
+| swarm | PJRT (CPU plugin) | 587.385257 | 1.000000 | 182.583223 | 328.357918 | 587.3853 |
+| limus | PJRT (CPU plugin) | 1352.034663 | 3.000000 | -881.071585 | 996.459477 | 463.0380, 332.2497, 556.7470 |
+| orbium | CPU executor | 73.418757 | 1.000000 | -69.927004 | -21.327230 | 73.4188 |
+| swarm | CPU executor | 587.385776 | 1.000000 | 182.583488 | 328.358112 | 587.3858 |
+| limus | CPU executor | 1352.033754 | 3.000000 | -881.070285 | 996.459465 | 463.0370, 332.2497, 556.7471 |
+
+**The rate depends on the work, not the scenario.** Orbium's rule and M limus run at 14 to 17
+billion kernel weights a second on PJRT, though M limus applies 35 times as many weights a
+cell: XLA's convolutions keep the M3 Max's cores busy either way. A step of Orbium's rule on
+16.8 million cells takes 0.73 s; one of M limus on 4.2 million cells, 5.3 s.
+
+**The composite is what makes Lenia practical.** On PJRT the expansion takes 4 times as long
+as the convolution, at 1024 × 1024, where its stack of products needs about 3 GB; on the CPU
+executor 10 times as long as the direct sum. Windows with a block's `dot`, as the earlier
+examples computed their neighbourhoods, come within 18% of the convolution on PJRT, where
+XLA fuses the 625-element `dot` into one loop, but take 2.5 times as long on the CPU executor.
+
+**Wrapping costs 2% on PJRT, and the barrier doesn't matter here.** The border adds 2% to
+the step against 0 beyond the edges, much less than the convolution itself. Without its
+barrier the border costs the same: XLA can't fold slices into a convolution's input as it
+can into an element-wise loop, so the barrier `wrapped` uses, which mattered for 3b's
+windows, makes no difference to a convolution's. On the CPU executor, the border by rolls
+adds 11%, and built from slices and joins 29%.
+
+**One `map` for three channels saves nothing measurable,** on PJRT or the CPU executor
+(0.4% and 3%): the step's time is the 15 convolutions', and the growth functions' pass is a
+small part of it.
+
+**PJRT is about 14 to 26 times faster than the CPU executor** in kernel weights a second:
+14 to 17 billion against 0.6 to 1.0 billion.
+
+**The executors agree:** in the check, every statistic within 1.4e-5 of the larger, or of 1,
+the largest difference in M limus's sum along `_Y`, whose curving path is the most sensitive;
+Orbium's and the swarm's within 1.6e-6. The CPU executor's statistics are the same to every
+digit in the development container, on x86-64 Linux, and its PJRT plugin's within 8e-7 of
+macOS's.
+
+### Lenia across the machines
+
+To come, once every machine has run the entry.
+
+## The reaction–diffusion example, again in 3c
+
+The harness's reaction entry, run again after 3c.1 rebuilt `windows(wrap = true)` on the
+`wrapped` border and 3c.2 added the step as one `map` with two results (the variant `one-map`).
+Its runs are as in [3b's section](#the-reactiondiffusion-example) above, with that variant
+added.
+
+### macOS, Apple M3 Max
+
+Recorded 2026-12-25 in the same run as Lenia's, above.
+
+| Executor | Run | Size | Compile | Warm-up, per step | Steady, per step | Cells a second | Nominal bandwidth |
+|---|---|---|---|---|---|---|---|
+| PJRT (CPU plugin) | coral | 8192 × 8192 | 38.9 ms | 30.5 ms (50 steps) | 26.9 ms (1000 steps) | 2,490 M | 39.85 GB/s |
+| PJRT (CPU plugin) | pearson-map | 8192 × 8192 | 38.2 ms | 28.9 ms (50 steps) | 27.7 ms (1000 steps) | 2,425 M | 38.79 GB/s |
+| PJRT (CPU plugin) | spirals | 8192 × 8192 | 36.1 ms | 23.4 ms (50 steps) | 21.9 ms (1000 steps) | 3,069 M | 49.10 GB/s |
+
+| Executor | Coral's step | Size | Steady, per step | Of the full step | Cells a second |
+|---|---|---|---|---|---|
+| PJRT (CPU plugin) | the full step, both maps | 8192 × 8192 | 27.1 ms (1000 steps) | 100% | 2,476 M |
+| PJRT (CPU plugin) | u's map alone | 8192 × 8192 | 12.3 ms (1000 steps) | 46% | 5,439 M |
+| PJRT (CPU plugin) | v's map alone | 8192 × 8192 | 12.6 ms (1000 steps) | 46% | 5,333 M |
+| PJRT (CPU plugin) | diffusion alone, wrapping around | 8192 × 8192 | 18.8 ms (1000 steps) | 69% | 3,575 M |
+| PJRT (CPU plugin) | diffusion alone, 0 beyond the edges | 8192 × 8192 | 20.2 ms (1000 steps) | 75% | 3,315 M |
+| PJRT (CPU plugin) | the full step, one map with two results | 8192 × 8192 | 25.2 ms (1000 steps) | 93% | 2,661 M |
+| CPU executor | the full step, both maps | 2048 × 2048 | 40.1 ms (20 steps) | 100% | 105 M |
+| CPU executor | u's map alone | 2048 × 2048 | 22.4 ms (20 steps) | 56% | 187 M |
+| CPU executor | v's map alone | 2048 × 2048 | 21.1 ms (20 steps) | 53% | 199 M |
+| CPU executor | diffusion alone, wrapping around | 2048 × 2048 | 30.7 ms (20 steps) | 77% | 136 M |
+| CPU executor | diffusion alone, 0 beyond the edges | 2048 × 2048 | 28.4 ms (20 steps) | 71% | 148 M |
+| CPU executor | the full step, one map with two results | 2048 × 2048 | 45.3 ms (20 steps) | 113% | 92.7 M |
+
+The check's statistics are the same as 3b's to every printed digit, so they aren't repeated.
+
+**Wrapping is now free on PJRT, and the step 1.7 times as fast.** Diffusion alone on the
+torus takes 18.8 ms against 20.2 ms with 0 beyond the edges, 0.93 times, where in 3b it took
+2.3 times as long (45.4 ms). With it, coral's step falls from 46.1 to 26.9 ms, and the
+spirals' from 51.5 to 21.9 ms: the wrapped windows' joins were most of 3b's step.
+
+**One `map` with two results saves 7% on PJRT, and costs 13% on the CPU executor.** On PJRT,
+XLA computes each result in a loop of its own, as 3c.2 found, so the saving is small; on the
+CPU executor the single pass writes its two results into one tensor along a new dimension,
+which on this machine is slower than two passes that each write their own.

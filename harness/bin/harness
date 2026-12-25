@@ -3,7 +3,7 @@
 # docs/harness.md). Needs a JDK 25 or later on the PATH and TENSORALG_PJRT_PLUGIN set: the
 # env/ scripts arrange both, then call this.
 #
-#   bin/harness [--quick] [--entries life,wave] [--name NAME] [--out DIR]
+#   bin/harness [--quick] [--entries life,wave,reaction,lenia] [--name NAME] [--out DIR]
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -43,6 +43,13 @@ final case class Scenario(
   require(channels >= 1 && rules.nonEmpty, s"a scenario needs a channel and a rule")
   require(rules.forall(r => r.source < channels && r.destination < channels), s"$name's rules name channels it doesn't have")
 
+  /** Rule `k`'s kernel. */
+  def kernelOf(k: Int): Kernel = rules(k).kernel
+
+  /** The kernels' weights per cell: the cells of all the rules' kernel tables, so that cells
+    * times this is the multiplications a step makes. */
+  def weightsPerCell: Long = rules.map(r => r.kernel.side.toLong * r.kernel.side).sum
+
   /** Each rule's weight among those writing its channel: Chan's weighted mean. */
   val weights: List[Double] = rules.map(r => r.weight / rules.filter(_.destination == r.destination).map(_.weight).sum)
 

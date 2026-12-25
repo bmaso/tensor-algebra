@@ -13,7 +13,7 @@ import FlatJson.Obj
   * file: the main of the harness bundle's `bin/harness` (see docs/harness.md).
   *
   * {{{
-  * bin/harness [--quick] [--no-suites] [--entries life,wave,reaction] [--name NAME] [--out DIR] [--bundle DIR]
+  * bin/harness [--quick] [--no-suites] [--entries life,wave,reaction,lenia] [--name NAME] [--out DIR] [--bundle DIR]
   * }}}
   *
   * With `--no-suites` the test suites are skipped and the results say so: for a quick run of
@@ -112,7 +112,7 @@ object Harness:
     parse(args.toList) match
       case Left(problem) =>
         System.err.println(problem)
-        System.err.println("usage: harness [--quick] [--no-suites] [--entries life,wave,reaction] [--name NAME] [--out DIR] [--bundle DIR]")
+        System.err.println("usage: harness [--quick] [--no-suites] [--entries life,wave,reaction,lenia] [--name NAME] [--out DIR] [--bundle DIR]")
         sys.exit(2)
       case Right(o) => sys.exit(run(o))
 
@@ -155,7 +155,7 @@ object Harness:
         val exit = child(entry.main, entry.arguments(r, json, out), log, entry.lineShown)
         Outcome(r, exit, readJson(json))
       }
-      val problems = entry.problems(outcomes, o.quick) ++ outcomes.filter(_.failed).map(x => s"${x.run.label}: the run failed")
+      val problems = entry.problems(outcomes, o.quick) ++ outcomes.filter(x => x.failed && !entry.mayFail(x.run)).map(x => s"${x.run.label}: the run failed")
       (entry, outcomes, problems.map(p => s"${entry.title}, $p"))
     }
     val suitesFailed = o.suites && (suitesExit != 0 || suites.isEmpty)
