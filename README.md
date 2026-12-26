@@ -11,14 +11,15 @@ CPU executor, the reference every other result is checked against, and a PJRT ex
 translates programs to StableHLO and runs them through XLA on CPUs, NVIDIA GPUs and Google
 TPUs. Twelve core operations, a composite and helpers, among them `map` for element-wise
 formulas, with windows and blocks for stencils; loops that keep their state on the device;
-and two [worked examples](docs/examples/README.md), Conway's Game of Life and waves on a pond.
+and three [worked examples](docs/examples/README.md): Conway's Game of Life, waves on a pond,
+and reaction and diffusion.
 
-| Platform | PJRT plugin | Tested | Life, loop version, 10,000 × 10,000 | Waves, double slit, 8192 × 8192 |
-|---|---|---|---|---|
-| macOS on Apple silicon | XLA's CPU plugin | every slice, by hand | 13.6 ms per generation (M3 Max) | 17.3 ms per step (M3 Max) |
-| Linux on x86-64 | XLA's CPU plugin | every push, in CI | 7.5 ms (EC2 c7i, Intel) | 29.0 ms (EC2 c7i, Intel) |
-| NVIDIA GPUs on Linux | JAX's CUDA plugin | by hand | 1.1 ms (RTX 5070 Ti), 3.5 ms (L4) | 3.01 ms (RTX 5070 Ti), 8.55 ms (L4) |
-| Google Cloud TPUs | Google's `libtpu` | by hand | 1.8 ms (TPU v5e) | 6.05 ms (TPU v5e) |
+| Platform | PJRT plugin | Tested | Life, loop version, 10,000 × 10,000 | Waves, double slit, 8192 × 8192 | Reaction, coral, 8192 × 8192 |
+|---|---|---|---|---|---|
+| macOS on Apple silicon | XLA's CPU plugin | every slice, by hand | 13.6 ms per generation (M3 Max) | 17.3 ms per step (M3 Max) | 46.1 ms per step (M3 Max) |
+| Linux on x86-64 | XLA's CPU plugin | every push, in CI | 7.5 ms (EC2 c7i, Intel) | 29.0 ms (EC2 c7i, Intel) | 146.7 ms (EC2 c7i, Intel) |
+| NVIDIA GPUs on Linux | JAX's CUDA plugin | by hand | 1.1 ms (RTX 5070 Ti), 3.5 ms (L4) | 3.01 ms (RTX 5070 Ti), 8.55 ms (L4) | 3.50 ms (RTX 5070 Ti), 9.70 ms (L4) |
+| Google Cloud TPUs | Google's `libtpu` | by hand | 1.8 ms (TPU v5e) | 6.05 ms (TPU v5e) | 22.4 ms (TPU v5e) |
 
 Every platform passes the whole test suite and computes the same results, with the few
 exceptions in [Differences between platforms](docs/guide.md#differences-between-platforms).
@@ -104,7 +105,7 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
 - **Programs are data.** Operations build nodes of a graph (the core operations `translate`,
   `slice`, `broadcast`, `reshape`, `pivot`, `join`, `reduce`, `cast`, `gather`, `compare`,
   `select` and `map`; the composite `reduceWindow`, which executors implement directly; and the
-  helpers `windows`, `matmul` and `crossCorrelate`), checked as they are
+  helpers `windows`, `roll`, `matmul` and `crossCorrelate`), checked as they are
   written. Building a program computes nothing.
 - **Formulas, once per element.** `map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)`
   writes element-wise arithmetic as a Scala lambda over symbolic scalars, which builds a

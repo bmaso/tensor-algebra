@@ -71,7 +71,9 @@ extension [E](m: Expr[E])
     * per window, `⌈n / step(d)⌉` of them for a size `n`; along `into(d)` it has the window's
     * `size(d)` elements. The element at position `p` along `d` and index `j` along `into(d)` is
     * this tensor's element at `p·step(d) + offset(d) + j` along `d`, every other coordinate
-    * unchanged, or `fill` where that lies outside this tensor.
+    * unchanged, or `fill` where that lies outside this tensor. With `wrap`, that position is
+    * taken modulo the size along `d` instead, so the windows at one edge reach around to the
+    * other, as on a torus.
     *
     * {{{
     * // each cell's 3 × 3 neighbourhood, centred, zero outside the grid
@@ -81,10 +83,11 @@ extension [E](m: Expr[E])
     *           step = Shape(_X := 2, _Y := 2), offset = Some(Offset.zero))
     * }}}
     *
-    * Built from `translate` (one translation per window element, by `-(offset + j)`), `slice`
-    * with a step where a step is greater than 1, and `join` along the `into` dimensions: all
-    * views on the CPU, and fused by XLA on PJRT. A slice of the result at one window element
-    * is that element's translation, so a [[Block]] of windows reads each element it uses once.
+    * Built from `translate` (one translation per window element, by `-(offset + j)`), or
+    * [[roll]] when wrapping, `slice` with a step where a step is greater than 1, and `join`
+    * along the `into` dimensions: all views on the CPU, and fused by XLA on PJRT. A slice of
+    * the result at one window element is that element's translation, so a [[Block]] of
+    * windows reads each element it uses once.
     *
     * @param size   the window's size along each windowed dimension (1 where not given)
     * @param into   each windowed dimension, and the new dimension its windows' elements go along
@@ -92,19 +95,28 @@ extension [E](m: Expr[E])
     * @param offset where each window starts relative to its position; by default centred,
     *   `-(size - 1) / 2`, which needs an odd size along every windowed dimension
     * @param fill   the value outside this tensor; the element type's zero by default
+    * @param wrap   whether windows wrap around at the edges instead of reaching beyond them;
+    *   false by default
     * @throws IllegalArgumentException if `into` is empty, `size`, `step` or `offset` name a
     *   dimension `into` doesn't, an `into` dimension is one this tensor uses or another
-    *   windowed or `into` dimension, a size is even and no offset is given, or a step is
-    *   greater than 1 and this tensor has a size variable
+    *   windowed or `into` dimension, a size is even and no offset is given, a step is
+    *   greater than 1 or `wrap` is set and this tensor has a size variable, or both `wrap`
+    *   and a `fill` other than zero are given
     */
   def windows(using et: ElemType[E])(
       size: Shape,
       into: Map[Dim, Dim],
       step: Shape = Shape.ones,
       offset: Option[Offset] = None,
-      fill: et.Host = et.zero
+      fill: et.Host = et.zero,
+      wrap: Boolean = false
   ): Expr[E] =
     checkArg(into.nonEmpty, "windows needs at least one windowed dimension in into")
+    checkArg(!wrap || fill == et.zero, "windows can't both wrap around and fill beyond the edges")
+    if wrap then
+      m.shape.entries.collectFirst { case (d, SizeTerm.Variable(sz)) => (d, sz) }.foreach { (d, sz) =>
+        checkArg(false, s"windows that wrap around need known sizes, but the tensor has size ${sz.name} along ${d.name}")
+      }
     val dims = into.keys.toList.sortBy(_.ordinal)
     val named = List(("size", size.support.toList), ("step", step.support.toList)) ++
       offset.toList.map(o => ("offset", o.support.toList))
@@ -135,7 +147,10 @@ extension [E](m: Expr[E])
         }*))
     def element(j: Map[Dim, Long]): Expr[E] =
       val shift      = Offset(dims.map(d => d := -(start(d) + j(d)))*)
-      val translated = if shift == Offset.zero then m else m.translate(shift, fill)
+      val translated =
+        if shift == Offset.zero then m
+        else if wrap then m.roll(shift)
+        else m.translate(shift, fill)
       full.fold(translated)(sz => translated.slice(Index.origin, sz, step))
     def build(ds: List[Dim], j: Map[Dim, Long]): Expr[E] = ds match
       case Nil => element(j)
@@ -143,6 +158,41 @@ extension [E](m: Expr[E])
         val parts = (0L until size(d)).toList.map(k => build(rest, j + (d -> k)))
         parts.head.join(into(d), parts.tail*)
     build(dims, Map.empty)
+
+  /** This tensor shifted cyclically by `offset`: the element at `i` is this tensor's element
+    * at `(i − offset) mod n` along each dimension the offset names, for a size `n` along it.
+    * What is shifted off one end comes back at the other, as on a torus.
+    *
+    * {{{
+    * // v = [1, 2, 3, 4]
+    * v.roll(Offset(_X := 1))    // [4, 1, 2, 3]
+    * v.roll(Offset(_X := -1))   // [2, 3, 4, 1]
+    * }}}
+    *
+    * Offsets may be negative or larger than the size: they are taken modulo it, so a multiple
+    * of the size, like 0, leaves this tensor unchanged. A dimension outside this tensor's
+    * support has size 1, so shifting along it changes nothing.
+    *
+    * Built from two `slice`s per shifted dimension, swapped and joined back along it: views on
+    * the CPU, and a slice and a concatenation on PJRT, which XLA fuses.
+    *
+    * @throws IllegalArgumentException if this tensor has a size variable
+    */
+  def roll(offset: Offset): Expr[E] =
+    m.shape.entries.collectFirst { case (d, SizeTerm.Variable(sz)) => (d, sz) }.foreach { (d, sz) =>
+      checkArg(false, s"roll needs known sizes, but the tensor has size ${sz.name} along ${d.name}")
+    }
+    val full = Shape(m.shape.entries.collect { case (d, SizeTerm.Fixed(n)) => d := n }*)
+    offset.support.toList.sortBy(_.ordinal).foldLeft(m) { (t, d) =>
+      val n = full(d)
+      val s = Math.floorMod(offset(d), n)
+      if s == 0 then t
+      else
+        // the last s elements along d, then the first n − s
+        val tail = t.slice(Index(d := n - s), Shape((full.support.toList.filter(_ != d).map(e => e := full(e)) :+ (d := s))*))
+        val head = t.slice(Index.origin, Shape((full.support.toList.filter(_ != d).map(e => e := full(e)) :+ (d := n - s))*))
+        tail.join(d, head)
+    }
 
   /** The matrix product of this tensor and `b`, with rows along `_Y` and columns along `_X`:
     * this tensor is K along `_X` and N along `_Y`, `b` is M along `_X` and K along `_Y`, and the

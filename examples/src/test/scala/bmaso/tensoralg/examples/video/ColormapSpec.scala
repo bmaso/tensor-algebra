@@ -36,6 +36,45 @@ class ColormapSpec extends munit.FunSuite:
     assert((0 until 127).forall(k => brightness(k) + 0.5 >= brightness(k + 1)), "troughs brighten towards the bottom")
     assert(!m.colors.contains(m.nan) && !m.colors.contains(Colormap.Wall), "NaN and walls stand out")
 
+  private def luminance(c: Rgb): Double = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+
+  test("lagoon: none exactly navy, the most cream, brightness never falling, NaN magenta"):
+    val m = Colormap.lagoon
+    assertEquals(m.colors.length, 256)
+    assertEquals(m.colors.head, Colormap.Navy)
+    assertEquals(m.colors.last, Rgb(250, 238, 200))
+    assertEquals(m.nan, Colormap.Magenta)
+    val l = m.colors.map(luminance)
+    assert(l.zip(l.tail).forall(_ <= _), "brightness never falls")
+    assert(l.last - l.head > 200, "from dark to bright")
+    assert(!m.colors.contains(m.nan), "NaN stands out")
+
+  test("a blend's table: its corners exactly its colors, one field alone a straight ramp"):
+    val b = Blend("test", Rgb(0, 0, 0), Rgb(200, 0, 0), Rgb(0, 100, 0), Rgb(250, 250, 250), Colormap.Magenta)
+    val t = b.table(5)
+    assertEquals(t.length, 25)
+    assertEquals(List(t(0), t(4), t(20), t(24)), List(b.base, b.first, b.second, b.both))
+    assertEquals((0 until 5).map(i => t(i).r).toList, List(0, 50, 100, 150, 200))   // first alone, second at 0
+    assertEquals((0 until 5).map(j => t(j * 5).g).toList, List(0, 25, 50, 75, 100)) // second alone
+    assertEquals(t(12), Rgb(113, 88, 63))                                           // the middle: a quarter of each corner
+    intercept[IllegalArgumentException](b.table(1))
+
+  test("swapping a blend's fields swaps its first and second colors"):
+    val p       = Blend.pursuit
+    val swapped = p.copy(first = p.second, second = p.first).table()
+    val t       = p.table()
+    val n       = Blend.Levels
+    assert((0 until n * n).forall(k => t(k) == swapped((k % n) * n + k / n)))
+
+  test("pursuit: navy, teal prey, orange predators, cream where both are dense"):
+    val p = Blend.pursuit
+    assertEquals(p.base, Colormap.Navy)
+    assertEquals(p.second, Rgb(243, 143, 47))
+    val t = p.table()
+    assertEquals(t.length, 256 * 256)
+    assertEquals(List(t(0), t(255), t(255 * 256), t(256 * 256 - 1)), List(p.base, p.first, p.second, p.both))
+    assert(!t.contains(p.nan), "NaN stands out")
+
   test("bad control points and colors are rejected"):
     intercept[IllegalArgumentException](Colormap.fromPoints("x", 0.0 -> Rgb(0, 0, 0)))
     intercept[IllegalArgumentException](Colormap.fromPoints("x", 0.1 -> Rgb(0, 0, 0), 1.0 -> Rgb(0, 0, 0)))

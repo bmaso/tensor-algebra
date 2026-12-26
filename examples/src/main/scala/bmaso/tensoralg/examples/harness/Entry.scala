@@ -61,7 +61,7 @@ end Entry
 object Entry:
 
   /** The entries, in the order they run. */
-  val all: List[Entry] = List(LifeEntry, WaveEntry)
+  val all: List[Entry] = List(LifeEntry, WaveEntry, ReactionEntry)
 
   /** A time in milliseconds: `1,108 ms`, `13.6 ms`, or `–` for none; with `fine`, two
     * decimals under 10 ms, `1.44 ms`. */

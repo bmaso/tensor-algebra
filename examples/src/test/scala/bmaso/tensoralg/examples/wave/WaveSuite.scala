@@ -1,6 +1,7 @@
 package bmaso.tensoralg.examples.wave
 
 import bmaso.tensoralg.*
+import bmaso.tensoralg.examples.Laplacian
 import bmaso.tensoralg.pjrt.{NeedsPlugin, PjrtTesting}
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
@@ -32,7 +33,7 @@ abstract class WaveSuite(executor: Resource[IO, Executor[IO]], compareWithCpu: B
 
   test("the Laplacian's weights cancel: on a flat surface, away from the edges, it is exactly 0"):
     val flat = Const.tabulate[F32](Shape(_X := 8, _Y := 8))(_ => 0.37f)
-    val lap  = map(WaveModel.neighbourhood(flat).over(_X, _Y))(_.dot(WaveModel.Laplacian))
+    val lap  = map(Laplacian.neighbourhood(flat).over(_X, _Y))(_.dot(Laplacian.weights))
     executor.use(_.compile(Program("flat")(EmptyTuple)(_ => lap), Sizing.empty).flatMap(c => c.run(EmptyTuple).use(t => IO(t.toArray)))).map { vs =>
       val inside = for y <- 1 until 7; x <- 1 until 7 yield vs(x + 8 * y)
       assertEquals(inside.distinct.toList, List(0f))

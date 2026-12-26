@@ -141,14 +141,14 @@ heights and the step number; each iteration returns the next state:
 <!-- from: examples/src/main/scala/bmaso/tensoralg/examples/wave/WaveModel.scala -->
 ```scala
 Loop(s"wave ${scenario.name}")(state) { (u, prev, step) =>
-  val near = WaveModel.neighbourhood(u)
+  val near = Laplacian.neighbourhood(u)
   val next = map(near.over(_X, _Y), prev, step) { (near, prev, step) =>
     val x     = position(_X)
     val y     = position(_Y)
     val here  = near(_U := 1, _V := 1)
     val keep  = pond.dampingAt(x, y) * -1 + 1
     val src   = scenario.sources.map(_.height(pond)(x, y, step)).reduceOption(_ + _).getOrElse(here * 0)
-    val moved = here + (here - prev) * keep + near.dot(WaveModel.Laplacian) * (pond.c2 / WaveModel.LaplacianDivisor) + src
+    val moved = here + (here - prev) * keep + near.dot(Laplacian.weights) * (pond.c2 / Laplacian.Divisor) + src
     pond.inWall(x, y).select[F32](0f, moved)
   }
   (next, u, map(step)(_ + 1))
@@ -158,22 +158,23 @@ Loop(s"wave ${scenario.name}")(state) { (u, prev, step) =>
 Line by line, it is the formula above. `map` takes three operands: the neighbourhoods,
 iterated over `_X` and `_Y` so that the formula gets each cell's 3 × 3 `Block`; the previous
 heights; and the step number, a scalar. `near(_U := 1, _V := 1)` is the cell itself, the
-block's centre. `near.dot(WaveModel.Laplacian)` weights the nine neighbours and sums them.
+block's centre. `near.dot(Laplacian.weights)` weights the nine neighbours and sums them.
 Damping, sources and walls are formulas of the cell's position `x` and `y`. A cell inside a
 wall is held at 0, which is what makes waves reflect from it. The new state shifts the
 heights along: `next` becomes the current heights, and `u` the previous ones.
 
-The neighbourhoods and the weights are defined once:
+The neighbourhoods and the weights are defined once, in an object `Laplacian` that the
+examples share:
 
-<!-- from: examples/src/main/scala/bmaso/tensoralg/examples/wave/WaveModel.scala -->
+<!-- from: examples/src/main/scala/bmaso/tensoralg/examples/Laplacian.scala -->
 ```scala
-def neighbourhood(u: Expr[F32]): Expr[F32] =
-  u.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V))
+def neighbourhood(u: Expr[F32], wrap: Boolean = false): Expr[F32] =
+  u.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V), wrap = wrap)
 ```
 
-<!-- from: examples/src/main/scala/bmaso/tensoralg/examples/wave/WaveModel.scala -->
+<!-- from: examples/src/main/scala/bmaso/tensoralg/examples/Laplacian.scala -->
 ```scala
-val Laplacian: Const[F32] = Const.tabulate[F32](Shape(_U := 3, _V := 3)) { i =>
+val weights: Const[F32] = Const.tabulate[F32](Shape(_U := 3, _V := 3)) { i =>
   (i(_U) == 1, i(_V) == 1) match
     case (true, true)                  => -20f
     case (true, false) | (false, true) => 4f
@@ -181,7 +182,8 @@ val Laplacian: Const[F32] = Const.tabulate[F32](Shape(_U := 3, _V := 3)) { i =>
 }
 ```
 
-`windows` reads 0 beyond the grid's edges, so the pond's own edges are fixed banks.
+`windows` reads 0 beyond the grid's edges, so the pond's own edges are fixed banks. (The
+reaction–diffusion example wraps around instead.)
 
 ### The pond and its sources
 
@@ -262,8 +264,8 @@ val kinetic = map(u, prev) { (a, b) =>
   val d = a.cast[F64] - b.cast[F64]
   d * d
 }.reduce(_X, _Y)(Reduction.Sum)
-val potential = map(neighbourhood(prev).over(_X, _Y), u) { (near, a) =>
-  a.cast[F64] * near.dot(Laplacian).cast[F64]
+val potential = map(Laplacian.neighbourhood(prev).over(_X, _Y), u) { (near, a) =>
+  a.cast[F64] * near.dot(Laplacian.weights).cast[F64]
 }.reduce(_X, _Y)(Reduction.Sum)
 ```
 

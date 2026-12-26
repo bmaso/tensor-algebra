@@ -471,6 +471,17 @@ Windows are translations of the tensor, joined along the new dimensions, so on t
 are views and cost no memory. A step uses [`slice`](operations.md#slice)'s step, which takes
 every few elements, also as a view.
 
+For a grid on a torus, where the cells along one edge are neighbours of those along the
+other, `wrap = true` takes each window's positions modulo the grid's size instead of filling
+beyond the edges. Each window element is then a [`roll`](operations.md#roll) of the tensor,
+a cyclic shift, also a view on the CPU:
+
+```scala
+// v = [1, 2, 3, 4]
+v.windows(Shape(_X := 3), into = Map(_X -> _U), wrap = true)
+// [[4, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 1]]
+```
+
 ### Blocks in formulas
 
 An operand `x.over(_X, _Y)` is *blocked*: the `map` runs once for each position along `_X` and

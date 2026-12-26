@@ -29,16 +29,50 @@ object Frames:
     */
   def colored(field: Expr[F32], colormap: Colormap, lo: Double, hi: Double, overlay: Option[(Expr[Bool], Rgb)] = None): Expr[U8] =
     require(lo < hi, s"a colormap's range must run upwards, but it is $lo to $hi")
-    val (w, h)  = sizes(field, "colored")
-    val buckets = Colormap.Size.toDouble / (hi - lo)
-    def bucket(v: Scalar[F32]): Scalar[I32] =
-      (v =!= v).select[I32](Colormap.Size, ((v - lo) * buckets).floor.max(0.0).min(Colormap.Size - 1.0).cast[I32])
+    val (w, h) = sizes(field, "colored")
+    def bucket(v: Scalar[F32]): Scalar[I32] = (v =!= v).select[I32](Colormap.Size, level(v, lo, hi, Colormap.Size))
     overlay match
       case None => channels(map(field)(bucket), colormap.colors :+ colormap.nan, w, h)
       case Some((mask, color)) =>
         // masked cells take the entry after NaN's
         val index = map(field, mask)((v, m) => m.select[I32](Colormap.Size + 1, bucket(v)))
         channels(index, colormap.colors :+ colormap.nan :+ color, w, h)
+
+  /** Two fields colored together by `blend`, as a frame: each field's range is divided into
+    * 256 equal levels, as [[colored]] divides one, values outside it taking the first or last,
+    * and the pair of levels picks a color from [[Blend.table]]. Where either field is NaN, the
+    * blend's NaN color. With an `overlay`, a mask of the fields' shape and a color, every cell
+    * where the mask is true takes that color instead.
+    *
+    * @throws IllegalArgumentException if either range doesn't run upwards, the fields' shapes
+    *   differ, the mask's shape isn't theirs, or they aren't 2-D fields with numeric sizes
+    */
+  def blended(
+      first: Expr[F32],
+      second: Expr[F32],
+      blend: Blend,
+      firstRange: (Double, Double),
+      secondRange: (Double, Double),
+      overlay: Option[(Expr[Bool], Rgb)] = None
+  ): Expr[U8] =
+    val ((lo1, hi1), (lo2, hi2)) = (firstRange, secondRange)
+    require(lo1 < hi1, s"the first field's range must run upwards, but it is $lo1 to $hi1")
+    require(lo2 < hi2, s"the second field's range must run upwards, but it is $lo2 to $hi2")
+    val (w, h) = sizes(first, "blended")
+    require(second.shape == first.shape, s"blended needs two fields of one shape, but they are ${first.shape.render} and ${second.shape.render}")
+    overlay.foreach((mask, _) =>
+      require(mask.shape == first.shape, s"blended needs a mask of the fields' shape, ${first.shape.render}, but it is ${mask.shape.render}")
+    )
+    val n      = Blend.Levels
+    val nanAt  = n * n
+    val colors = blend.table(n) :+ blend.nan
+    def index(a: Scalar[F32], b: Scalar[F32]): Scalar[I32] =
+      (a =!= a || b =!= b).select[I32](nanAt, level(b, lo2, hi2, n) * n + level(a, lo1, hi1, n))
+    overlay match
+      case None => channels(map(first, second)(index), colors, w, h)
+      case Some((mask, color)) =>
+        // masked cells take the entry after NaN's
+        channels(map(first, second, mask)((a, b, m) => m.select[I32](nanAt + 1, index(a, b))), colors :+ color, w, h)
 
   /** `cells` colored by their values, as a frame: value `k` takes `colors(k)`, and a value past
     * the last color takes the last, as Life's 0s and 1s take [[Colormap.twoColor]]'s.
@@ -77,6 +111,11 @@ object Frames:
     else
       // the field along _Y and _W, repeated along _X and _Z: each cell's copies are a block
       field.reshape(Shape(_Y := w, _W := h)).broadcast(_X := k, _Z := k).reshape(Shape(_X := w * k, _Y := h * k))
+
+  /** `v`'s level among `levels` equal parts of the range `lo` to `hi`: below it the first,
+    * above it the last. (NaN's level is meaningless; callers test for it first.) */
+  private def level(v: Scalar[F32], lo: Double, hi: Double, levels: Int): Scalar[I32] =
+    ((v - lo) * (levels / (hi - lo))).floor.max(0.0).min(levels - 1.0).cast[I32]
 
   /** The frame of `indices` looked up in `colors`, one table per channel. */
   private def channels[I](indices: Expr[I], colors: IArray[Rgb], w: Long, h: Long)(using IndexType[I]): Expr[U8] =

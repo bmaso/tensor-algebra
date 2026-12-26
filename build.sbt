@@ -35,7 +35,7 @@ val testDependencies = Seq(
 )
 
 // Suites that read the repository's own files, which the harness bundle doesn't carry.
-val SourceSuites = Set("bmaso.tensoralg.examples.wave.WaveDocSpec")
+val SourceSuites = Set("bmaso.tensoralg.examples.wave.WaveDocSpec", "bmaso.tensoralg.examples.reaction.ReactionDocSpec")
 
 // Builds the harness bundle (see docs/harness.md): everything the test suites and the examples'
 // entries need, for a machine with just a JDK.

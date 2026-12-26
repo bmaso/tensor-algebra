@@ -2,7 +2,7 @@
 # The harness on Linux x86-64, with the PJRT CPU plugin (see docs/harness.md): installs a JDK
 # if there isn't one, fetches and checks the plugin, then runs bin/harness.
 #
-#   env/linux-cpu.sh [--quick] [--entries life,wave] [--name NAME] [--out DIR]
+#   env/linux-cpu.sh [--quick] [--no-suites] [--entries life,wave,reaction] [--name NAME] [--out DIR]
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
