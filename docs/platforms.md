@@ -18,7 +18,8 @@ with its SHA-256, and checked against it when it is fetched.
 
 Results are the same on all of them, with the exceptions in the guide's
 [Differences between platforms](guide.md#differences-between-platforms). Each platform's
-timings are in [Measurements](measurements.md).
+timings are in [Measurements](measurements.md), and what the executor writes for each in
+[Lowering for the device](#lowering-for-the-device).
 
 To run the whole test suite and the Life measurements on a new machine, use the
 [harness](harness.md): its scripts do everything below for you. This page is for using the
@@ -26,7 +27,7 @@ executor in your own programs, and for when something goes wrong.
 
 Contents: [macOS](#macos-on-apple-silicon) · [Linux](#linux-on-x86-64) ·
 [NVIDIA GPUs](#nvidia-gpus-on-linux) · [Google Cloud TPUs](#google-cloud-tpus) ·
-[Troubleshooting](#troubleshooting)
+[Lowering for the device](#lowering-for-the-device) · [Troubleshooting](#troubleshooting)
 
 ## macOS on Apple silicon
 
@@ -132,6 +133,34 @@ Two things differ on a TPU:
 - **Compiling is slow:** a second or more per program, against milliseconds on a CPU or GPU.
   The test suite, which compiles hundreds of small programs, takes about half an hour on a
   v5e. A TPU pays off for programs compiled once and run many times.
+
+## Lowering for the device
+
+XLA, behind each plugin, optimizes the StableHLO it's given for its hardware, but some choices
+in the StableHLO itself it can't undo, and the best of them differs between platforms. The PJRT
+executor makes them by a `Lowering`, its platform's unless another is given (see the guide's
+[Choosing the device, and the lowering](guide.md#choosing-the-device-and-the-lowering)), and
+`explain` names it, as in `compiled step, on PJRT (cuda, NVIDIA L4, lowering gpu)`.
+
+| Choice | `cpu` | `gpu` | `tpu` |
+|---|---|---|---|
+| A wrapped border behind an `optimization_barrier` | yes | no | yes |
+| A floating-point `crossCorrelate` | a `convolution` | a `convolution` | a `convolution` |
+| The convolution's precision | highest | highest | highest |
+
+`Lowering.forPlatform` gives `gpu` for the CUDA and ROCm plugins, `tpu` for `libtpu`, and `cpu`
+for XLA's CPU plugin and anything else.
+
+- **The barrier** keeps XLA's CPU plugin from rebuilding a wrapped border, from
+  [`wrapped`](operations.md#wrapped) or a `crossCorrelate` that wraps around, inside every
+  reader: with it, 3b's diffusion on a torus went from 3.6 times the cost of filling beyond
+  the edges to 1.2 times. On a GPU it stops XLA fusing the border into the `map`s that read it:
+  reaction–diffusion's step took 43% to 46% longer with it, on an L4 and an RTX 5070 Ti
+  ([Measurements](measurements/reaction.md#again-in-3c)).
+- **The convolution** is the fastest way to compute Lenia's 25 × 25 kernel on the CPUs and
+  close on the GPUs, but on a TPU v5e it is fifty times slower than the same sums written out
+  ([Measurements](measurements/lenia.md#lenia-across-the-machines)). For now every platform
+  keeps the convolution.
 
 ## Troubleshooting
 

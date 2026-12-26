@@ -39,7 +39,7 @@ class PjrtDocExamplesSpec extends CatsEffectSuite with NeedsPlugin:
     PjrtExecutor.fromEnvironment[IO].use(_.compile(pairs, Sizing(N := 4))).map { compiled =>
       val lines = compiled.explain.linesIterator.toList
       assert(lines.head.startsWith("compiled pairs for n = 4, on PJRT ("), lines.head)
-      if PjrtTesting.platform == "cpu" then assertEquals(lines.head, "compiled pairs for n = 4, on PJRT (cpu)")
+      if PjrtTesting.platform == "cpu" then assertEquals(lines.head, "compiled pairs for n = 4, on PJRT (cpu, lowering cpu)")
       assertEquals(
         lines.last.trim,
         "device memory per run: 4 B for inputs, 0 B for constants, 4 B for outputs; XLA decides how intermediates are stored"

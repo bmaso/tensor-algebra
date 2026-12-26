@@ -8,9 +8,9 @@ import bmaso.tensoralg.*
 class StableHloSpec extends FunSuite:
 
   // as the executor prepares it: composites expanded or not
-  private def moduleOf(program: Program[?, ?]): String =
-    val prepared = program.prepared(StableHlo.implementsDirectly)
-    StableHlo.module(prepared, Checks.bindShapes(prepared, Sizing.empty))
+  private def moduleOf(program: Program[?, ?], lowering: Lowering = Lowering.cpu): String =
+    val prepared = program.prepared(StableHlo.implementsDirectly(lowering))
+    StableHlo.module(prepared, Checks.bindShapes(prepared, Sizing.empty), lowering)
 
   private def expect(program: Program[?, ?], body: String): Unit =
     assertEquals(moduleOf(program), body.stripMargin + "\n")
@@ -303,6 +303,24 @@ class StableHloSpec extends FunSuite:
     val m = moduleOf(Program("w")(Input[F32]("g", Shape(_X := 4, _Y := 3)))(_.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V), wrap = true)))
     assertEquals(m.linesIterator.count(_.contains("\"stablehlo.optimization_barrier\"")), 1, m)
     assert(!m.contains("stablehlo.pad"), m)
+
+  test("the lowering decides the barrier: cpu's and tpu's border is behind one, gpu's isn't"):
+    val programs = List(
+      Program("w")(Input[F32]("g", Shape(_X := 4, _Y := 3)))(_.wrapped(Offset(_X := 1, _Y := 1), Offset(_X := 2))),
+      Program("c")(Input[F32]("g", Shape(_X := 4, _Y := 3)))(_.crossCorrelate(k3, wrap = true)),
+      Program("v")(Input[F32]("g", Shape(_X := 4, _Y := 3)))(_.windows(Shape(_X := 3, _Y := 3), into = Map(_X -> _U, _Y -> _V), wrap = true))
+    )
+    programs.foreach { p =>
+      assert(moduleOf(p, Lowering.cpu).contains("optimization_barrier"), p.name)
+      assert(moduleOf(p, Lowering.tpu).contains("optimization_barrier"), p.name)
+      val gpu = moduleOf(p, Lowering.gpu)
+      assert(!gpu.contains("optimization_barrier"), gpu)
+      assert(gpu.contains("\"stablehlo.concatenate\""), gpu)
+    }
+
+  test("without the barrier, the border feeds its readers directly"):
+    val m = moduleOf(Program("c")(Input[F32]("g", Shape(_X := 4, _Y := 3)))(_.crossCorrelate(k3, wrap = true)), Lowering.gpu)
+    assert(m.contains("""%v2_lhs = "stablehlo.reshape"(%v2_w1) : (tensor<5x6xf32>) -> tensor<1x5x6x1xf32>"""), m)
 
   test("a small reduceWindow: shifted copies padded with the fill, stacked and reduced"):
     val m = moduleOf(Program("w")(Input[U8]("g", Shape(_X := 4, _Y := 3)))(_.reduceWindow(Shape(_X := 3, _Y := 3))(Sum)))

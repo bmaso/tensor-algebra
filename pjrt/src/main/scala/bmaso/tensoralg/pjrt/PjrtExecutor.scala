@@ -23,9 +23,11 @@ import bmaso.tensoralg.*
   * }
   * }}}
   *
-  * The executor runs on its plugin's first device. Each program is compiled into one
-  * StableHLO module, shown by `explain`; XLA, behind the plugin, decides how the module's
-  * intermediate values are stored and computed.
+  * The executor runs on one of its plugin's devices, the first unless another is chosen (see
+  * [[PjrtExecutor.devices]]). Each program is compiled into one StableHLO module, shown by
+  * `explain`, written with the [[Lowering]] for the device's platform unless another is given;
+  * XLA, behind the plugin, decides how the module's intermediate values are stored and
+  * computed.
   *
   * Results are the CPU executor's, exactly, except for floating-point sums and products, whose
   * elements XLA may combine in a different order: they can differ in the last bits.
@@ -39,8 +41,12 @@ object PjrtExecutor:
     * @note raises `IllegalArgumentException` if there is no usable plugin at `plugin`, or the
     *   options variable is malformed
     */
-  def resource[F[_]: Async](plugin: Path): Resource[F, Executor[F]] =
-    Plugin.load[F](plugin).flatMap(build[F])
+  def resource[F[_]: Async](
+      plugin: Path,
+      device: PjrtDevice => Boolean = _ => true,
+      lowering: Option[Lowering] = None
+  ): Resource[F, Executor[F]] =
+    Plugin.load[F](plugin).flatMap(build[F](_, device, lowering))
 
   /** A PJRT executor using the plugin library named by the `TENSORALG_PJRT_PLUGIN`
     * environment variable.
@@ -48,30 +54,76 @@ object PjrtExecutor:
     * @note raises `IllegalStateException` if the variable isn't set, and
     *   `IllegalArgumentException` if there is no usable plugin at its path
     */
-  def fromEnvironment[F[_]: Async]: Resource[F, Executor[F]] =
-    Plugin.fromEnvironment[F].flatMap(build[F])
+  def fromEnvironment[F[_]: Async]: Resource[F, Executor[F]] = fromEnvironmentWith[F]()
 
-  private def build[F[_]](plugin: Plugin)(using F: Async[F]): Resource[F, Executor[F]] =
+  /** A PJRT executor using the plugin named by `TENSORALG_PJRT_PLUGIN`, on the first of its
+    * devices `device` accepts, lowering with `lowering` rather than its platform's, if given.
+    *
+    * @note raises `IllegalArgumentException` if `device` accepts none of the plugin's devices
+    */
+  def fromEnvironmentWith[F[_]: Async](
+      device: PjrtDevice => Boolean = _ => true,
+      lowering: Option[Lowering] = None
+  ): Resource[F, Executor[F]] =
+    Plugin.fromEnvironment[F].flatMap(build[F](_, device, lowering))
+
+  /** The devices of the PJRT plugin at `plugin`, as its client sees them, for choosing one
+    * with `resource`'s `device`.
+    *
+    * @note raises `IllegalArgumentException` if there is no usable plugin at `plugin`
+    */
+  def devices[F[_]: Async](plugin: Path): F[List[PjrtDevice]] =
+    Plugin.load[F](plugin).flatMap(clientOf[F]).use(c => Async[F].delay(describe(c)))
+
+  /** The devices of the PJRT plugin named by `TENSORALG_PJRT_PLUGIN`. */
+  def devicesFromEnvironment[F[_]: Async]: F[List[PjrtDevice]] =
+    Plugin.fromEnvironment[F].flatMap(clientOf[F]).use(c => Async[F].delay(describe(c)))
+
+  private def clientOf[F[_]](plugin: Plugin)(using F: Async[F]): Resource[F, Client] =
+    Resource.eval(F.delay(ClientOptions.fromEnvironment)).flatMap(plugin.client[F](_))
+
+  private def describe(client: Client): List[PjrtDevice] =
+    client.devices.toList.map(d => PjrtDevice(d.id, d.kind, client.platformName))
+
+  private def build[F[_]](plugin: Plugin, chosen: PjrtDevice => Boolean, lowering: Option[Lowering])(using
+      F: Async[F]
+  ): Resource[F, Executor[F]] =
     for
-      options <- Resource.eval(F.delay(ClientOptions.fromEnvironment))
-      client  <- plugin.client[F](options)
-      device <- Resource.eval(F.delay(client.devices.headOption.getOrElse(
-        throw new IllegalStateException(s"the PJRT plugin at ${plugin.path} has no devices")
-      )))
-      executor <- Resource.make(F.delay(new PjrtExecutor[F](client, device)))(_.close)
+      client <- clientOf[F](plugin)
+      device <- Resource.eval(F.delay {
+        val all = client.devices.toList.zip(describe(client))
+        if all.isEmpty then throw new IllegalStateException(s"the PJRT plugin at ${plugin.path} has no devices")
+        all.collectFirst { case (d, description) if chosen(description) => d }.getOrElse(
+          throw new IllegalArgumentException(
+            s"no device of the PJRT plugin at ${plugin.path} was chosen; it has ${all.map(_._2).mkString(", ")}"
+          )
+        )
+      })
+      executor <- Resource.make(F.delay(
+        new PjrtExecutor[F](client, device, lowering.getOrElse(Lowering.forPlatform(client.platformName)))
+      ))(_.close)
     yield executor
+
+  /** The platform, the device's kind when it says more than the platform, and the lowering,
+    * as `explain`'s header and `toString` show them: `cuda, NVIDIA L4, lowering gpu`. */
+  private[pjrt] def target(client: Client, device: Device, lowering: Lowering): String =
+    val platform = client.platformName
+    val kind     = if device.kind.equalsIgnoreCase(platform) then "" else s", ${device.kind}"
+    s"$platform$kind, lowering ${Lowering.describe(lowering, platform)}"
 
 end PjrtExecutor
 
 
 /** A PJRT executor, on one device of one client. */
-private[pjrt] final class PjrtExecutor[F[_]](val client: Client, val device: Device)(using F: Async[F])
+private[pjrt] final class PjrtExecutor[F[_]](val client: Client, val device: Device, val lowering: Lowering)(using
+    F: Async[F]
+)
     extends Executor[F]:
 
   private val alive      = AtomicBoolean(true)
   private val finalizers = ConcurrentLinkedDeque[F[Unit]]()
 
-  override def toString: String = s"PJRT executor (${client.platformName})"
+  override def toString: String = s"PJRT executor (${PjrtExecutor.target(client, device, lowering)})"
 
   def isAlive: Boolean = alive.get
 
@@ -93,18 +145,19 @@ private[pjrt] final class PjrtExecutor[F[_]](val client: Client, val device: Dev
   // --- compiling ----------------------------------------------------------------------------
 
   def compileLoop[S](source: Loop[S], sizing: Sizing): F[CompiledLoop[F, S]] =
-    val loop = source.prepared(StableHlo.implementsDirectly)
+    val loop = source.prepared(StableHlo.implementsDirectly(lowering))
     F.delay {
       checkAlive(new CompileException(_))
       val bodyShapes      = Checks.bindShapes(loop.body, sizing)
       val conditionShapes = loop.condition.fold(Map.empty[Expr[?], Shape])(Checks.bindShapes(_, sizing))
       Loops.checkShapes(loop, bodyShapes)
-      (bodyShapes, StableHlo.loopModule(loop, bodyShapes, conditionShapes))
+      (bodyShapes, StableHlo.loopModule(loop, bodyShapes, conditionShapes, lowering))
     }.flatMap { (bodyShapes, module) =>
       load(module, s"loop ${loop.name}", loop.state.size + 2).map { executable =>
         val stateShapes = loop.state.map(bodyShapes)
         val header =
-          s"compiled loop ${loop.name}${Loops.boundSizes(sizing)}, on PJRT (${client.platformName}): " +
+          s"compiled loop ${loop.name}${Loops.boundSizes(sizing)}, " +
+            s"on PJRT (${PjrtExecutor.target(client, device, lowering)}): " +
             "each chunk of iterations between snapshots runs as one execution of @main"
         val explain = (header :: StableHlo.abbreviated(module).linesIterator.map("  " + _).toList).mkString("\n")
         new SteppedCompiledLoop[F, S](this, loop, sizing, stateShapes, new PjrtLoopStepper[F](this, loop, stateShapes, executable), explain)
@@ -112,11 +165,11 @@ private[pjrt] final class PjrtExecutor[F[_]](val client: Client, val device: Dev
     }
 
   def compile[I, O](source: Program[I, O], sizing: Sizing): F[Compiled[F, I, O]] =
-    val program = source.prepared(StableHlo.implementsDirectly)
+    val program = source.prepared(StableHlo.implementsDirectly(lowering))
     F.delay {
       checkAlive(new CompileException(_))
       val shapes = Checks.bindShapes(program, sizing)
-      (shapes, StableHlo.module(program, shapes))
+      (shapes, StableHlo.module(program, shapes, lowering))
     }.flatMap { (shapes, module) =>
       load(module, program.name, program.outputs.size).map { executable =>
         new PjrtCompiled[F, I, O](this, program, sizing, shapes, executable, module)
@@ -272,7 +325,7 @@ private[pjrt] final class PjrtCompiled[F[_], I, O](
     }
 
   def explain: String =
-    val platform = executor.client.platformName
+    val platform = PjrtExecutor.target(executor.client, executor.device, executor.lowering)
     val header =
       if sizing.values.isEmpty then s"compiled ${program.name} on PJRT ($platform)"
       else

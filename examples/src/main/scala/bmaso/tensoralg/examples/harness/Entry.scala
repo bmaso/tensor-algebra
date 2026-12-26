@@ -79,11 +79,33 @@ object Entry:
   private val executorNames = Map("pjrt" -> "PJRT (CPU plugin)", "cpu" -> "CPU executor")
 
   /** The executor's name in tables: the plugin's platform for PJRT, from the executor's
-    * description such as `PJRT executor (cuda)`. */
+    * description such as `PJRT executor (cuda, NVIDIA L4, lowering gpu)`. */
   def executorName(executor: String, description: Option[String]): String =
-    val platform = description.collect { case s"PJRT executor ($p)" => p }
+    val platform = description.collect { case s"PJRT executor ($p)" => p.takeWhile(_ != ',') }
     if executor == "pjrt" then platform.fold(executorNames("pjrt"))(p => s"PJRT (${p.toUpperCase} plugin)")
     else executorNames.getOrElse(executor, executor)
+
+  /** A row of a table of a step lowered as each platform lowers it: the executor, the
+    * lowering, the size, the steady time, its share of `own`, the time lowered as the device's
+    * platform lowers it, and `rate`. */
+  def loweringRow(o: Outcome, own: Option[Double], rate: String): String =
+    val share = (o.number("steady_ms_per_step"), own) match
+      case (Some(t), Some(b)) if b > 0 => String.format(Locale.ROOT, "%.0f%%", 100 * t / b)
+      case _                           => "–"
+    if o.failed then
+      row(List(executorName(o.run.executor, o.field("executor_description")), o.run.program.stripPrefix("lowering-"),
+        s"${o.run.size} × ${o.run.size}", "skipped: the run failed (see its log)", "–", "–"))
+    else
+      row(
+        List(
+          executorName(o.run.executor, o.field("executor_description")),
+          o.run.program.stripPrefix("lowering-"),
+          s"${o.run.size} × ${o.run.size}",
+          s"${millis(o.number("steady_ms_per_step"), fine = true)} (${o.run.steps} steps)",
+          share,
+          rate
+        )
+      )
 
   /** A row of a Markdown table. */
   def row(cells: List[String]): String = cells.mkString("| ", " | ", " |")

@@ -75,6 +75,14 @@ class HarnessSpec extends FunSuite:
   test("a PJRT row names the plugin's platform, from the executor's description"):
     assertEquals(Entry.executorName("pjrt", Some("PJRT executor (cuda)")), "PJRT (CUDA plugin)")
     assertEquals(Entry.executorName("pjrt", Some("PJRT executor (cpu)")), "PJRT (CPU plugin)")
+    assertEquals(Entry.executorName("pjrt", Some("PJRT executor (cuda, NVIDIA L4, lowering gpu)")), "PJRT (CUDA plugin)")
+    assertEquals(Entry.executorName("pjrt", Some("PJRT executor (cpu, lowering cpu)")), "PJRT (CPU plugin)")
+    assertEquals(
+      bmaso.tensoralg.examples.Executors.deviceAndLowering("PJRT executor (cuda, NVIDIA L4, lowering gpu)"),
+      ("NVIDIA L4", "gpu")
+    )
+    assertEquals(bmaso.tensoralg.examples.Executors.deviceAndLowering("PJRT executor (cpu, lowering cpu)"), ("cpu", "cpu"))
+    assertEquals(bmaso.tensoralg.examples.Executors.deviceAndLowering("CPU executor"), ("", ""))
     assertEquals(Entry.executorName("pjrt", None), "PJRT (CPU plugin)")
     assertEquals(Entry.executorName("cpu", Some("CPU executor")), "CPU executor")
     assert(

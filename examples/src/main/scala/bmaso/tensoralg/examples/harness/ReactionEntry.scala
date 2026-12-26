@@ -1,6 +1,7 @@
 package bmaso.tensoralg.examples.harness
 
 import bmaso.tensoralg.examples.reaction.{ReactionBench, ReactionVariants}
+import bmaso.tensoralg.pjrt.Lowering
 
 import java.nio.file.Path
 import java.util.Locale
@@ -11,6 +12,9 @@ import java.util.Locale
   *  - **the variants:** coral's step taken apart by
   *    [[bmaso.tensoralg.examples.reaction.ReactionVariants]], on PJRT at 8192 × 8192 and on
   *    the CPU executor at 2048 × 2048, to show what the two `map`s and wrapping around cost;
+  *  - **the lowerings:** coral's full step on PJRT, at 8192 × 8192, lowered as each platform
+  *    lowers it (see [[bmaso.tensoralg.pjrt.Lowering]]), to show what each would gain or lose
+  *    on this device;
   *  - **the check:** every scenario at 512 × 512, 500 steps from its seeded start, on both
   *    executors, whose statistics must agree with each other and with macOS's.
   *
@@ -40,14 +44,16 @@ object ReactionEntry extends Entry:
     val timed =
       scenarios.map(s => Run("pjrt", s, big, pjrt._1, pjrt._2)) ++
         variants.map(v => Run("pjrt", v, big, pjrt._1, pjrt._2)) ++
+        Lowering.names.map(l => Run("pjrt", s"lowering-$l", big, pjrt._1, pjrt._2)) ++
         variants.map(v => Run("cpu", v, cpuSize, cpu._1, cpu._2))
     timed ++ checkRuns
 
   def arguments(r: Run, json: Path, out: Path): List[String] =
     val what = r.program match
-      case s"variant-$v" => List("--variant", v)
-      case s"check-$s"   => List("--scenario", s)
-      case s             => List("--scenario", s)
+      case s"variant-$v"  => List("--variant", v)
+      case s"lowering-$l" => List("--variant", "full", "--lowering", l)
+      case s"check-$s"    => List("--scenario", s)
+      case s              => List("--scenario", s)
     what ++ List(
       "--size", r.size.toString, "--executor", r.executor, "--warmup", r.warmup.toString, "--steps", r.steps.toString,
       "--json", json.toString
@@ -151,8 +157,9 @@ object ReactionEntry extends Entry:
 
   /** The run's description in the tables. */
   def describe(r: Run): String = r.program match
-    case s"variant-$v" => s"coral: ${ReactionVariants.descriptions.getOrElse(v, v)}"
-    case s"check-$s"   => s"check: $s"
+    case s"variant-$v"  => s"coral: ${ReactionVariants.descriptions.getOrElse(v, v)}"
+    case s"lowering-$l" => s"coral, lowered as for $l"
+    case s"check-$s"    => s"check: $s"
     case s             => s
 
   /** `1 step`, `50 steps`. */
@@ -210,13 +217,18 @@ object ReactionEntry extends Entry:
 
   def tables(outcomes: List[Outcome]): List[String] =
     val (check, rest)      = outcomes.partition(_.run.program.startsWith("check-"))
-    val (variants, timed)  = rest.partition(_.run.program.startsWith("variant-"))
+    val (lowerings, rest2) = rest.partition(_.run.program.startsWith("lowering-"))
+    val (variants, timed)  = rest2.partition(_.run.program.startsWith("variant-"))
     def full(executor: String) =
       variants.find(o => o.run.executor == executor && o.run.program == "variant-full").flatMap(_.number("steady_ms_per_step"))
     Entry.header("Executor", "Run", "Size", "Compile", "Warm-up, per step", "Steady, per step", "Cells a second", "Nominal bandwidth") ++
       timed.map(timedRow) ++ List("") ++
       Entry.header("Executor", "Coral's step", "Size", "Steady, per step", "Of the full step", "Cells a second") ++
       variants.map(o => variantRow(o, full(o.run.executor))) ++ List("") ++
+      (if lowerings.isEmpty then Nil
+       else
+         Entry.header("Executor", "Coral's full step, lowered as for", "Size", "Steady, per step", "Of the device's own", "Cells a second") ++
+           lowerings.map(o => Entry.loweringRow(o, full("pjrt"), cells(o))) ++ List("")) ++
       Entry.header("Check, 512 × 512, 500 steps", "Executor", "u mean", "u variance", "v mean", "v variance", "v max") ++
       check.map(checkRow)
 

@@ -2,7 +2,8 @@ package bmaso.tensoralg.examples.reaction
 
 import bmaso.tensoralg.*
 import bmaso.tensoralg.examples.harness.FlatJson
-import bmaso.tensoralg.pjrt.PjrtExecutor
+import bmaso.tensoralg.examples.Executors
+import bmaso.tensoralg.pjrt.Lowering
 import cats.effect.{ExitCode, IO, IOApp, Resource}
 import cats.syntax.all.*
 import fs2.Stream
@@ -30,7 +31,8 @@ import scala.concurrent.duration.*
   * Options: `--scenario coral|pearson-map|spirals` or `--variant
   * full|only-u|only-v|diffusion-wrapped|diffusion-filled|one-map`, one of them required; `--size N`
   * (2048); `--executor cpu|pjrt` (cpu); `--warmup N` (10) and `--steps N` (100), each at least
-  * 1; `--json FILE`.
+  * 1; `--json FILE`; with `--executor pjrt`, `--lowering cpu|gpu|tpu`, to lower as that
+  * platform does (the device's own platform's by default).
   */
 object ReactionBench extends IOApp:
 
@@ -42,14 +44,15 @@ object ReactionBench extends IOApp:
       executor: String = "cpu",
       warmup: Int = 10,
       steps: Int = 100,
-      json: Option[Path] = None
+      json: Option[Path] = None,
+      lowering: Option[String] = None
   ):
     /** What runs: the scenario's name, or `variant-` and the variant's. */
     def program: String = scenario.orElse(variant.map(v => s"variant-$v")).getOrElse("")
 
   val usage: String =
     """usage: ReactionBench (--scenario coral|pearson-map|spirals | --variant full|only-u|only-v|diffusion-wrapped|diffusion-filled|one-map)
-      |                     [--size N] [--executor cpu|pjrt] [--warmup N] [--steps N] [--json FILE]
+      |                     [--size N] [--executor cpu|pjrt] [--warmup N] [--steps N] [--json FILE] [--lowering cpu|gpu|tpu]
       |defaults: 2048 × 2048, the cpu executor, 10 warm-up steps, 100 timed steps""".stripMargin
 
   /** The options in `args`, or a message saying what's wrong with them. */
@@ -69,11 +72,13 @@ object ReactionBench extends IOApp:
           case "--warmup"   => number(flag, value, 1).map(n => o.copy(warmup = n))
           case "--steps"    => number(flag, value, 1).map(n => o.copy(steps = n))
           case "--json"     => Right(o.copy(json = Some(Path.of(value))))
+          case "--lowering" => one(flag, value, Lowering.names).map(v => o.copy(lowering = Some(v)))
           case _            => Left(s"unknown option $flag")
         next.flatMap(loop(tail, _))
       case flag :: Nil => Left(s"$flag needs a value")
     loop(args, Options()).flatMap { o =>
       if o.scenario.isDefined == o.variant.isDefined then Left("give one of --scenario and --variant")
+      else if o.lowering.isDefined && o.executor != "pjrt" then Left("--lowering needs --executor pjrt")
       else Right(o)
     }
 
@@ -103,6 +108,8 @@ object ReactionBench extends IOApp:
     val fields = List[(String, Any)](
       "executor"              -> o.executor,
       "executor_description"  -> r.executor,
+      "device_kind"           -> Executors.deviceAndLowering(r.executor)._1,
+      "lowering"              -> Executors.deviceAndLowering(r.executor)._2,
       "program"               -> o.program,
       "size"                  -> o.size,
       "warmup"                -> o.warmup,
@@ -123,7 +130,7 @@ object ReactionBench extends IOApp:
       case Right(o) if o.executor == "pjrt" && sys.env.get("TENSORALG_PJRT_PLUGIN").forall(_.trim.isEmpty) =>
         IO.println("--executor pjrt needs TENSORALG_PJRT_PLUGIN set to the path of a PJRT plugin").as(ExitCode(2))
       case Right(o) =>
-        val executor: Resource[IO, Executor[IO]] = if o.executor == "pjrt" then PjrtExecutor.fromEnvironment[IO] else CpuExecutor.resource[IO]
+        val executor: Resource[IO, Executor[IO]] = Executors.named(o.executor, o.lowering)
         for
           _ <- IO.println(s"reaction, ${o.program}: ${o.size} × ${o.size} on the ${o.executor} executor, ${o.warmup} warm-up steps, ${o.steps} timed")
           r <- executor.use(bench(_, o))

@@ -70,11 +70,14 @@ abstract class LeniaVariantsSuite(executor: Resource[IO, Executor[IO]], exact: B
     assertEquals(LeniaBench.parse(List("--scenario", "orbium-rule", "--variant", "wrap-filled")), Left("give one of --scenario and --variant"))
     assertEquals(LeniaBench.parse(List("--scenario", "soup")), Left("--scenario must be one of orbium-rule, orbium, swarm, limus, got soup"))
     assertEquals(LeniaBench.parse(List("--scenario", "orbium", "--size", "8")), Left("--size needs a whole number of at least 64, got \"8\""))
+    assertEquals(LeniaBench.parse(List("--variant", "wrap-wrapped", "--executor", "pjrt", "--lowering", "tpu")).map(_.lowering), Right(Some("tpu")))
+    assertEquals(LeniaBench.parse(List("--variant", "wrap-wrapped", "--lowering", "tpu")), Left("--lowering needs --executor pjrt"))
 
   test("the JSON of a known result: kernel weights a second are cells times the kernels' weights a cell"):
     val o = LeniaBench.Options(scenario = Some("limus"), size = 1000, executor = "pjrt", warmup = 2, steps = 10)
-    val r = LeniaBench.Result(1.second, 20.millis, 100.millis, List.tabulate(11)(_ * 0.5), List.tabulate(11)(_ * 0.25), "PJRT executor (cpu)")
+    val r = LeniaBench.Result(1.second, 20.millis, 100.millis, List.tabulate(11)(_ * 0.5), List.tabulate(11)(_ * 0.25), "PJRT executor (tpu, TPU v5 lite, lowering tpu)")
     val f = FlatJson.read(LeniaBench.json(o, r))
+    assertEquals((f("device_kind"), f("lowering")), (Some("TPU v5 lite"), Some("tpu")))
     val weights = Scenarios.limus(1000).weightsPerCell
     assertEquals(f("channels"), Some("3"))
     assertEquals(f("weights_per_cell").flatMap(_.toLongOption), Some(weights))

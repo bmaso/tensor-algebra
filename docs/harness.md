@@ -107,12 +107,16 @@ scenario's seeded start:
 |---|---|---|
 | each scenario's step: coral, Pearson's map, spirals | 8192 × 8192, 50 steps of warm-up, 1,000 timed | – |
 | coral's step taken apart, six ways | 8192 × 8192, 50 and 1,000 each | 2048 × 2048, 2 and 20 each |
+| coral's full step, lowered as for each platform | 8192 × 8192, 50 and 1,000 each | – |
 | the check: every scenario | 512 × 512, 100 and 400 each | the same |
 
 The six ways are `ReactionVariants`: the full step; each field's `map` alone, with the other
 field passed through; diffusion alone, with windows that wrap around and with 0 beyond the
 edges; and the full step as one `map` with two results, by `map2` (added in 3c.2). Beside the
 full step, they show what its two `map`s cost, what wrapping costs, and what one pass saves.
+The full step is also lowered as each platform would lower it, `cpu`, `gpu` and `tpu`
+([Lowering for the device](platforms.md#lowering-for-the-device)), whatever the device, so that
+one run shows what each lowering gains or loses on it, against the device's own.
 They run from the uniform state `u = 1`, `v = 0`, since with one field held fixed coral's
 patches would grow without bound, and a step's cost doesn't depend on the values.
 Each run ends with eight statistics of its final state, each field's mean, variance, minimum
@@ -144,13 +148,15 @@ second: cells times the kernels' weights a cell, over the time per step.
 | the kernel three ways | 1024 × 1024, 3 and 20 each | 256 × 256, 1 and 3 each |
 | wrapping three ways | 4096 × 4096, 3 and 20 each | 512 × 512, 1 and 3 each |
 | M limus's channels by one `map` or one each | 2048 × 2048, 3 and 20 each | 128 × 128, 1 and 3 each |
+| Orbium's real step, lowered as for each platform | 4096 × 4096, 3 and 20 each | – |
 | the check: Orbium, the swarm, M limus | 256 × 256, 512 × 512, 256 × 256, 10 and 40 each | the same |
 
 The variants are `LeniaVariants`, each measured against the real step it changes one thing
 of: the kernel by `crossCorrelate`'s composite, by its expansion (a translation of the field
 for every kernel weight) and by windows and a block's `dot`; wrapping by `wrapped`'s border,
 not at all (0 beyond the edges), and by the same border built from slices and joins without
-the barrier; and M limus's three channels written by one `map` or by one each. The expanded
+the barrier; and M limus's three channels written by one `map` or by one each. As for the
+reaction, Orbium's real step is also lowered as each platform would lower it. The expanded
 kernel needs about 3 GB at 1024 × 1024, so it may fail on a machine with less memory; the
 tables report it as skipped, and it isn't counted as a problem. Each run ends with the
 statistics of the channels' sum, its mass, mean, minimum and maximum and the sums from which
@@ -183,7 +189,9 @@ In the `--out` directory:
   [Measurements](measurements.md), the floating-point lines and any problems;
 - `suites.log` and `<entry>-<executor>-<program>.log`, such as `life-pjrt-loop.log` and
   `wave-cpu-double-slit.log`: everything each JVM printed;
-- `runs/`: each run's JSON file, named the same way;
+- `runs/`: each run's JSON file, named the same way. A PJRT run's records its executor's
+  description, such as `PJRT executor (cuda, NVIDIA L4, lowering gpu)`, and from it the
+  device's kind and the lowering, as `device_kind` and `lowering`;
 - `snapshots/`: the runs' first and last grids, as PBM images, about 12 MB each at full
   size. They needn't be copied back.
 

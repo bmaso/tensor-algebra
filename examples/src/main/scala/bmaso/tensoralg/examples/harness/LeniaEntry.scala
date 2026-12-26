@@ -1,6 +1,7 @@
 package bmaso.tensoralg.examples.harness
 
 import bmaso.tensoralg.examples.lenia.{LeniaBench, LeniaVariants}
+import bmaso.tensoralg.pjrt.Lowering
 
 import java.nio.file.Path
 import java.util.Locale
@@ -15,7 +16,10 @@ import java.util.Locale
   *  - **the variants,** by [[bmaso.tensoralg.examples.lenia.LeniaVariants]]: the kernel three
   *    ways at 1024 × 1024, wrapping three ways at 4096 × 4096, and M limus's channels written
   *    by one `map` or by one each at 2048 × 2048, on PJRT; at 256 × 256, 512 × 512 and
-  *    128 × 128 on the CPU executor. The expanded kernel needs about 3 GB at 1024 × 1024, so it may fail on
+  *    128 × 128 on the CPU executor;
+  *  - **the lowerings:** Orbium's real step on PJRT, at 4096 × 4096, lowered as each platform
+  *    lowers it (see [[bmaso.tensoralg.pjrt.Lowering]]), to show what each would gain or lose on
+  *    this device. The expanded kernel needs about 3 GB at 1024 × 1024, so it may fail on
   *    a machine with less memory, which the tables report as skipped;
   *  - **the check:** Orbium at 256 × 256, the swarm at 512 × 512 and M limus at 256 × 256, 50
   *    steps from each start, on both executors, whose statistics must agree with each other and
@@ -60,15 +64,17 @@ object LeniaEntry extends Entry:
     val variants = for executor <- List("pjrt", "cpu"); v <- LeniaVariants.names yield
       val cpu = executor == "cpu"
       run(executor, s"variant-$v", variantSize(v, cpu), if cpu then 1 else 3, if cpu then 3 else 20)
-    timed ++ variants ++ checkRuns
+    val lowerings = Lowering.names.map(l => run("pjrt", s"lowering-$l", variantSize("wrap-wrapped", cpu = false), 3, 20))
+    timed ++ variants ++ lowerings ++ checkRuns
 
   override def mayFail(run: Run): Boolean = run.program == "variant-kernel-expanded"
 
   def arguments(r: Run, json: Path, out: Path): List[String] =
     val what = r.program match
-      case s"variant-$v" => List("--variant", v)
-      case s"check-$s"   => List("--scenario", s)
-      case s             => List("--scenario", s)
+      case s"variant-$v"  => List("--variant", v)
+      case s"lowering-$l" => List("--variant", "wrap-wrapped", "--lowering", l)
+      case s"check-$s"    => List("--scenario", s)
+      case s              => List("--scenario", s)
     what ++ List(
       "--size", r.size.toString, "--executor", r.executor, "--warmup", r.warmup.toString, "--steps", r.steps.toString,
       "--json", json.toString
@@ -152,6 +158,7 @@ object LeniaEntry extends Entry:
   /** The run's description in the tables. */
   def describe(r: Run): String = r.program match
     case s"variant-$v"  => LeniaVariants.descriptions.getOrElse(v, v)
+    case s"lowering-$l" => s"Orbium's step, lowered as for $l"
     case s"check-$s"    => s"check: $s"
     case "orbium-rule"  => "Orbium's rule, a swarm"
     case "limus"        => "M limus"
@@ -223,7 +230,8 @@ object LeniaEntry extends Entry:
 
   def tables(outcomes: List[Outcome]): List[String] =
     val (check, rest)     = outcomes.partition(_.run.program.startsWith("check-"))
-    val (variants, timed) = rest.partition(_.run.program.startsWith("variant-"))
+    val (lowerings, rest2) = rest.partition(_.run.program.startsWith("lowering-"))
+    val (variants, timed)  = rest2.partition(_.run.program.startsWith("variant-"))
     def base(o: Outcome) =
       val b = s"variant-${baseline(o.run.program.stripPrefix("variant-"))}"
       variants.find(x => x.run.executor == o.run.executor && x.run.program == b).flatMap(_.number("steady_ms_per_step"))
@@ -231,6 +239,11 @@ object LeniaEntry extends Entry:
       timed.map(timedRow) ++ List("") ++
       Entry.header("Executor", "Variant", "Size", "Steady, per step", "Of its baseline", "Kernel weights a second") ++
       variants.map(o => variantRow(o, base(o))) ++ List("") ++
+      (if lowerings.isEmpty then Nil
+       else
+         val own = variants.find(x => x.run.executor == "pjrt" && x.run.program == "variant-wrap-wrapped").flatMap(_.number("steady_ms_per_step"))
+         Entry.header("Executor", "Orbium's step, lowered as for", "Size", "Steady, per step", "Of the device's own", "Kernel weights a second") ++
+           lowerings.map(o => Entry.loweringRow(o, own, rate(o, "weights_per_second", 1e9, "G"))) ++ List("")) ++
       Entry.header("Check, 50 steps", "Executor", "Mass", "Max", "Σ a·cos θx", "Σ a·sin θx", "Channels' masses") ++
       check.map(checkRow)
 

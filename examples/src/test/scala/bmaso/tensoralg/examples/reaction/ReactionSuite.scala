@@ -1,7 +1,7 @@
 package bmaso.tensoralg.examples.reaction
 
 import bmaso.tensoralg.*
-import bmaso.tensoralg.pjrt.{NeedsPlugin, PjrtTesting}
+import bmaso.tensoralg.pjrt.{Lowering, NeedsPlugin, PjrtTesting}
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import munit.CatsEffectSuite
@@ -144,3 +144,4 @@ end ReactionSuite
 
 class ReactionSpec     extends ReactionSuite(CpuExecutor.resource[IO])
 class PjrtReactionSpec extends ReactionSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtGpuLoweringReactionSpec extends ReactionSuite(PjrtTesting.executor(Lowering.gpu)) with NeedsPlugin

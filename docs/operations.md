@@ -893,7 +893,10 @@ that returns its operand unchanged but that XLA may not rewrite through. Without
 rewrites each slice taken of the bordered tensor into a concatenation of slices of its own,
 writing several full-size tensors where one will do; with it, the border is built once, and
 the slices taken of it fuse into their users. In 3c.1, this took 3b's diffusion step on a torus
-from 3.6 times the cost of filling beyond the edges to 1.2 times, on XLA's CPU plugin.
+from 3.6 times the cost of filling beyond the edges to 1.2 times, on XLA's CPU plugin. A GPU
+fuses the border into its readers well without the barrier, and the barrier only stops that, so
+on a GPU the executor leaves it out: which it does depends on its
+[lowering](platforms.md#lowering-for-the-device).
 
 **Example:**
 

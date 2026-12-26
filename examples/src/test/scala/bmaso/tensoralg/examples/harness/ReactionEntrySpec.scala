@@ -10,23 +10,28 @@ class ReactionEntrySpec extends FunSuite:
 
   private val variants = List("full", "only-u", "only-v", "diffusion-wrapped", "diffusion-filled", "one-map").map("variant-" + _)
 
-  test("the full runs: the scenarios and the variants on PJRT, the variants on the CPU executor, then the check"):
+  private val lowerings = List("lowering-cpu", "lowering-gpu", "lowering-tpu")
+
+  test("the full runs: the scenarios, the variants and the lowerings on PJRT, the variants on the CPU executor, then the check"):
     val runs = ReactionEntry.runs(quick = false)
     assertEquals(
       runs.map(_.label),
-      List("pjrt-coral", "pjrt-pearson-map", "pjrt-spirals") ++ variants.map("pjrt-" + _) ++ variants.map("cpu-" + _) ++
+      List("pjrt-coral", "pjrt-pearson-map", "pjrt-spirals") ++ variants.map("pjrt-" + _) ++ lowerings.map("pjrt-" + _) ++
+        variants.map("cpu-" + _) ++
         List("pjrt-check-coral", "pjrt-check-pearson-map", "pjrt-check-spirals", "cpu-check-coral", "cpu-check-pearson-map", "cpu-check-spirals")
     )
     assertEquals(runs.head, Run("pjrt", "coral", 8192, 50, 1000))
     assertEquals(runs(3), Run("pjrt", "variant-full", 8192, 50, 1000))
-    assertEquals(runs(9), Run("cpu", "variant-full", 2048, 2, 20))
+    assertEquals(runs(9), Run("pjrt", "lowering-cpu", 8192, 50, 1000))
+    assertEquals(runs(12), Run("cpu", "variant-full", 2048, 2, 20))
     assertEquals(runs.last, Run("cpu", "check-spirals", 512, 100, 400))
 
   test("quick runs are smaller, and the check is the same"):
     val quick = ReactionEntry.runs(quick = true)
     assertEquals(quick.head, Run("pjrt", "coral", 2048, 5, 100))
-    assertEquals(quick(9), Run("cpu", "variant-full", 512, 1, 5))
-    assertEquals(quick.drop(15), ReactionEntry.runs(quick = false).drop(15))
+    assertEquals(quick(10), Run("pjrt", "lowering-gpu", 2048, 5, 100))
+    assertEquals(quick(12), Run("cpu", "variant-full", 512, 1, 5))
+    assertEquals(quick.drop(18), ReactionEntry.runs(quick = false).drop(18))
 
   test("each run's arguments for ReactionBench"):
     val json = Path.of("r/runs/reaction-x.json")
@@ -35,6 +40,10 @@ class ReactionEntrySpec extends FunSuite:
       List("--variant", "only-u", "--size", "8192", "--executor", "pjrt", "--warmup", "50", "--steps", "1000", "--json", json.toString)
     )
     assertEquals(ReactionEntry.arguments(Run("cpu", "check-spirals", 512, 100, 400), json, Path.of("r")).take(2), List("--scenario", "spirals"))
+    assertEquals(
+      ReactionEntry.arguments(Run("pjrt", "lowering-gpu", 8192, 50, 1000), json, Path.of("r")).take(4),
+      List("--variant", "full", "--lowering", "gpu")
+    )
     assertEquals(ReactionEntry.arguments(Run("pjrt", "pearson-map", 8192, 50, 1000), json, Path.of("r")).take(2), List("--scenario", "pearson-map"))
 
   private val s = List(0.82, 0.075, 0.146, 1.0, 0.076, 0.018, 3e-37, 0.548)

@@ -67,19 +67,23 @@ private[pjrt] object StableHlo:
   val ConvolutionThreshold: Long = 0L
 
   /** The composites the PJRT executor implements directly: `reduceWindow`, as shifted copies
-    * or a `reduce_window`; `wrapped`, as concatenations behind an `optimization_barrier`; and
+    * or a `reduce_window`; `wrapped`, as concatenations, behind an `optimization_barrier` if the [[Lowering]] asks for one; and
     * `crossCorrelate` of floating-point tensors with kernels of more than
     * [[ConvolutionThreshold]] elements, as a `convolution` at the highest precision. It
     * expands any other. */
-  def implementsDirectly(c: Composite[?]): Boolean = c.params match
+  def implementsDirectly(c: Composite[?]): Boolean = implementsDirectly(Lowering.cpu)(c)
+
+  /** The composites the PJRT executor implements directly under `lowering`: as
+    * [[implementsDirectly]], for every lowering so far. */
+  def implementsDirectly(@annotation.unused lowering: Lowering)(c: Composite[?]): Boolean = c.params match
     case _: ReduceWindowParams => true
     case _: WrappedParams      => true
     case p: CrossCorrelateParams =>
       val kind = c.elemType.kind
       (kind == ElemKind.F32 || kind == ElemKind.F64) && p.dims.nonEmpty && p.kernel.elementCount > ConvolutionThreshold
 
-  def module(program: Program[?, ?], shapes: Map[Expr[?], Shape]): String =
-    Emitter(program, shapes).emit()
+  def module(program: Program[?, ?], shapes: Map[Expr[?], Shape], lowering: Lowering = Lowering.cpu): String =
+    Emitter(program, shapes, lowering).emit()
 
   /** The module running a chunk of `loop`'s iterations as one `while`, with each node's
     * concrete shape in `bodyShapes` and `conditionShapes`.
@@ -90,7 +94,9 @@ private[pjrt] object StableHlo:
     * holds for the new state. The body and the condition are private functions, called from
     * the `while`'s regions; with no condition, a constant `false` takes its place.
     */
-  def loopModule(loop: Loop[?], bodyShapes: Map[Expr[?], Shape], conditionShapes: Map[Expr[?], Shape]): String =
+  def loopModule(
+      loop: Loop[?], bodyShapes: Map[Expr[?], Shape], conditionShapes: Map[Expr[?], Shape], lowering: Lowering = Lowering.cpu
+  ): String =
     val state   = loop.state.map(in => tensorType(bodyShapes(in), in.elemType.kind))
     val n       = state.size
     val i64     = "tensor<i64>"
@@ -112,8 +118,9 @@ private[pjrt] object StableHlo:
     val block  = s"^bb0(%k: $i64, %n: $i64, %h: $i1, ${sArgs.zip(state).map((a, t) => s"$a: $t").mkString(", ")}):"
     val results = (3 until 3 + n).map(k => s"%loop#$k").toList ++ List("%loop#0", "%loop#2")
 
-    val body = Emitter(loop.body, bodyShapes).function("body", isPrivate = true)
-    val condition = loop.condition.toList.flatMap(c => Emitter(c, conditionShapes).function("condition", isPrivate = true))
+    val body = Emitter(loop.body, bodyShapes, lowering).function("body", isPrivate = true)
+    val condition =
+      loop.condition.toList.flatMap(c => Emitter(c, conditionShapes, lowering).function("condition", isPrivate = true))
     val main = List(
       s"  func.func @main(${args.zip(state).map((a, t) => s"$a: $t").mkString(", ")}, %steps: $i64) -> ${tuple(state ++ List(i64, i1))} {",
       s"""    %zero = "stablehlo.constant"() {value = dense<0> : $i64} : () -> $i64""",
@@ -216,7 +223,7 @@ private[pjrt] object StableHlo:
   private def i64s(values: Seq[Long]): String = s"array<i64${if values.isEmpty then "" else values.mkString(": ", ", ", "")}>"
 
   /** Writes one module. */
-  private final class Emitter(program: Program[?, ?], shapes: Map[Expr[?], Shape]):
+  private final class Emitter(program: Program[?, ?], shapes: Map[Expr[?], Shape], lowering: Lowering):
 
     private val lines  = mutable.ArrayBuffer.empty[String]
     private val values = mutable.HashMap.empty[Expr[?], String]
@@ -490,10 +497,12 @@ private[pjrt] object StableHlo:
         select(name, nan, zero, s2, target, sz)
 
     /** `wrapped`: along each bordered dimension, the last `before` elements, the tensor and the
-      * first `after`, concatenated, and then an `optimization_barrier`. Without the barrier,
-      * XLA rewrites each slice of the bordered tensor into a concatenation of slices of its
-      * parts, and writes several full-size tensors where one would do; with it, the border is
-      * built once and the slices taken of it fuse into their users. */
+      * first `after`, concatenated, and then, if the lowering's `wrappedBarrier` holds, an
+      * `optimization_barrier`. Without the barrier, XLA's CPU plugin rewrites each slice of the
+      * bordered tensor into a concatenation of slices of its parts, and writes several
+      * full-size tensors where one would do; with it, the border is built once and the slices
+      * taken of it fuse into their users. A GPU fuses the border into its readers well without
+      * it, and the barrier only stops that (see [[Lowering]]). */
     private def wrapped(c: Composite[?], w: WrappedParams, name: String, kind: ElemKind): String =
       val input   = c.operands.head
       val in      = shapes(input)
@@ -524,11 +533,19 @@ private[pjrt] object StableHlo:
         current = op(s"${name}_$k", "concatenate", parts, s"dimension = $axis : i64", tensorType(sizes.toList, kind))
       }
       val t = tensorType(sizes.toList, kind)
-      val barrier = op(s"${name}_barrier", "optimization_barrier", List((current, t)), "", t)
-      reshaped(name, barrier, t, typeOf(c))
+      reshaped(name, pinned(name, current, t), t, typeOf(c))
+
+    /** `x`, of type `t`, behind an `optimization_barrier` if the lowering asks for one. */
+    // The lowering's precision for a `convolution`, as StableHLO names it.
+    private def precision: String = lowering.precision match
+      case Lowering.Precision.Highest => "HIGHEST"
+
+    private def pinned(name: String, x: String, t: String): String =
+      if lowering.wrappedBarrier then op(s"${name}_barrier", "optimization_barrier", List((x, t)), "", t) else x
 
     /** `x`, with axes `axes` and `sizes`, grown along each of `dims` by `before` cells copied
-      * from its far end and `after` from its near end, as `wrapped` is, behind a barrier. */
+      * from its far end and `after` from its near end, as `wrapped` is, behind a barrier if the
+      * lowering asks for one. */
     private def bordered(
         name: String, x: String, axes: List[Dim], sizes0: List[Long], dims: List[Dim],
         before: Offset, after: Offset, kind: ElemKind
@@ -560,7 +577,7 @@ private[pjrt] object StableHlo:
       if current == x then (x, sizes0)
       else
         val t = tensorType(sizes.toList, kind)
-        (op(s"${name}_barrier", "optimization_barrier", List((current, t)), "", t), sizes.toList)
+        (pinned(name, current, t), sizes.toList)
 
     /** `crossCorrelate`, implemented directly, as a `convolution`, StableHLO's
       * cross-correlation, at the highest precision of both operands. The input is arranged as
@@ -619,7 +636,7 @@ private[pjrt] object StableHlo:
         List((lhs, lhsT), (rhs, rhsT)),
         s"batch_group_count = 1 : i64, dimension_numbers = $numbers, feature_group_count = 1 : i64, " +
           s"lhs_dilation = $ones, padding = $padding, " +
-          "precision_config = [#stablehlo<precision HIGHEST>, #stablehlo<precision HIGHEST>], " +
+          s"precision_config = [#stablehlo<precision $precision>, #stablehlo<precision $precision>], " +
           s"rhs_dilation = $ones, window_strides = $ones",
         convT
       )

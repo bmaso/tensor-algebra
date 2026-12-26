@@ -2,7 +2,7 @@ package bmaso.tensoralg.examples.lenia
 
 import bmaso.tensoralg.*
 import bmaso.tensoralg.examples.video.{Png, VideoTesting}
-import bmaso.tensoralg.pjrt.{NeedsPlugin, PjrtTesting}
+import bmaso.tensoralg.pjrt.{Lowering, NeedsPlugin, PjrtTesting}
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import munit.CatsEffectSuite
@@ -10,8 +10,9 @@ import munit.CatsEffectSuite
 import java.nio.file.Files
 
 /** The Lenia example's programs on an executor: against the plain model, and what Orbium must
-  * do: keep its mass, and glide steadily. */
-abstract class LeniaSuite(executor: Resource[IO, Executor[IO]]) extends CatsEffectSuite:
+  * do: keep its mass, and glide steadily. `tolerance` is how far its field may be from the CPU
+  * executor's after 50 steps, which Lenia's growth amplifies from rounding. */
+abstract class LeniaSuite(executor: Resource[IO, Executor[IO]], tolerance: Double = 1e-4) extends CatsEffectSuite:
 
   override val munitIOTimeout = scala.concurrent.duration.Duration(10, "min")
 
@@ -70,7 +71,7 @@ abstract class LeniaSuite(executor: Resource[IO, Executor[IO]]) extends CatsEffe
     })
     (run(LeniaModel(s), a0, 50, 1), cpu).tupled.map { (here, there) =>
       val worst = here.last._1.indices.map(i => math.abs(here.last._1(i) - there(i))).max
-      assert(worst <= 1e-4, s"largest difference $worst")
+      assert(worst <= tolerance, s"largest difference $worst")
     }
 
   /** The field after one step of `step`, a function of the field, from `a0`, on the executor. */
@@ -152,5 +153,10 @@ end LeniaSuite
 object LeniaSuite:
   val cpu: Resource[IO, Executor[IO]] = CpuExecutor.resource[IO]
 
+  /** On PJRT: 1e-4 on the CPU plugin and GPUs, which agree within 1.6e-6, and 1e-3 on TPUs,
+    * whose sums round differently and measured 1.36e-4 (3c.6). */
+  val pjrtTolerance: Double = if PjrtTesting.platform == "tpu" then 1e-3 else 1e-4
+
 class LeniaSpec     extends LeniaSuite(LeniaSuite.cpu)
-class PjrtLeniaSpec extends LeniaSuite(PjrtTesting.executor) with NeedsPlugin
+class PjrtLeniaSpec extends LeniaSuite(PjrtTesting.executor, LeniaSuite.pjrtTolerance) with NeedsPlugin
+class PjrtGpuLoweringLeniaSpec extends LeniaSuite(PjrtTesting.executor(Lowering.gpu), LeniaSuite.pjrtTolerance) with NeedsPlugin

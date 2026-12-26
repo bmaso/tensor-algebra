@@ -693,9 +693,37 @@ PjrtExecutor.resource[IO](Path.of("/opt/pjrt/pjrt_c_api_cpu_plugin.so"))
 
 Acquiring it raises an `IllegalStateException` if the variable isn't set, and an
 `IllegalArgumentException` if there is no usable plugin at the path: no file, a different
-major version of the PJRT C API, or a plugin lacking a function the executor calls. The
-executor uses the plugin's first device. Releasing it releases everything it compiled; device
-tensors it made must be released first.
+major version of the PJRT C API, or a plugin lacking a function the executor calls. Releasing
+it releases everything it compiled; device tensors it made must be released first.
+
+### Choosing the device, and the lowering
+
+The executor runs on the plugin's first device unless you choose another. `devices` lists them,
+each with its id, its kind and its platform, and `device` chooses the first it accepts:
+
+```scala
+import bmaso.tensoralg.pjrt.{Lowering, PjrtDevice}
+
+val plugin = Path.of("/opt/pjrt/xla_cuda_plugin.so")
+PjrtExecutor.devices[IO](plugin)                              // List(device 0 (NVIDIA L4), device 1 (NVIDIA L4))
+PjrtExecutor.resource[IO](plugin, device = PjrtDevice.withId(1))
+PjrtExecutor.resource[IO](plugin, device = PjrtDevice.ofKind("5070"))
+PjrtExecutor.fromEnvironmentWith[IO](device = _.id == 1)      // the plugin TENSORALG_PJRT_PLUGIN names
+```
+
+Choosing none of them raises an `IllegalArgumentException` that lists the devices there are.
+
+The executor writes StableHLO for the device's platform: a few choices in it are faster on
+some platforms than on others, and XLA can't undo them. These choices are a `Lowering`, and
+each platform has its own, `Lowering.cpu`, `Lowering.gpu` and `Lowering.tpu`, chosen by
+`Lowering.forPlatform`; [Platforms](platforms.md#lowering-for-the-device) says what each
+chooses and why. Another can be given, to compare them or to test one on another device:
+
+```scala
+PjrtExecutor.resource[IO](plugin, lowering = Some(Lowering.gpu))
+```
+
+Every lowering gives the same results on every device: they differ only in speed.
 
 ### The same program on either executor
 
@@ -723,8 +751,10 @@ pairsOn(PjrtExecutor.fromEnvironment[IO])   // List(1, 3, 5, 7)
 
 - **XLA plans the work.** The executor hands XLA the whole program as one module, and XLA
   decides what to fuse and how to store intermediate results; there are no views. `explain`
-  shows the module, between the sizes and platform, such as
-  `compiled pairs for n = 4, on PJRT (cpu)`, and the device memory a run needs for its inputs,
+  shows the module, between the sizes, platform and lowering, such as
+  `compiled pairs for n = 4, on PJRT (cpu, lowering cpu)`, with the device's kind after the
+  platform when it says more, as in `on PJRT (cuda, NVIDIA L4, lowering gpu)`, and the device
+  memory a run needs for its inputs,
   constants and outputs, such as
   `device memory per run: 4 B for inputs, 0 B for constants, 4 B for outputs; XLA decides how intermediates are stored`.
 - **Compiling costs more:** tens to hundreds of milliseconds on a CPU or GPU, and a second or

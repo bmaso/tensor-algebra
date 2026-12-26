@@ -4,8 +4,15 @@ import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 
 
-/** The crossCorrelate tests every executor must pass; the CPU executor's also run its own tests. */
-abstract class CrossCorrelateSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean = false, exactFloats: Boolean = true)
+/** The crossCorrelate tests every executor must pass; the CPU executor's also run its own tests.
+  * With `sampled`, the 1-D test runs every third of its cases, for executors whose compiles are
+  * slow, such as a TPU's. */
+abstract class CrossCorrelateSuite(
+    executor: Resource[IO, Executor[IO]],
+    bothWays: Boolean = false,
+    exactFloats: Boolean = true,
+    sampled: Boolean = false
+)
     extends OperationSuite(executor, bothWays):
 
   private val sq3           = Shape(_X := 3, _Y := 3)
@@ -253,7 +260,8 @@ abstract class CrossCorrelateSuite(executor: Resource[IO, Executor[IO]], bothWay
       if !(wrap && fill != 0)
       if !wrap || off.forall(o => math.max(-o(_X), o(_X) + n - 1) <= 7)
     yield Case(x7, Shape(_X := n.toLong), off, fill, wrap)
-    cases.traverse_(check)
+    // Sampled, every third case, where each compile is slow: 38 of the 114, every size among them.
+    (if sampled then cases.zipWithIndex.collect { case (c, i) if i % 3 == 0 => c } else cases).traverse_(check)
 
   test("2-D and 3-D kernels, odd and even, centred and not, filled and wrapped"):
     val cases = List(

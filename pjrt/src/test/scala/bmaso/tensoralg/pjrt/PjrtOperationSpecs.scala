@@ -34,6 +34,10 @@ object PjrtTesting:
   /** A PJRT executor on the configured plugin. */
   def executor: Resource[IO, Executor[IO]] = PjrtExecutor.fromEnvironment[IO]
 
+  /** A PJRT executor on the configured plugin, lowering with `lowering` whatever the platform,
+    * to test every lowering on any device. */
+  def executor(lowering: Lowering): Resource[IO, Executor[IO]] = PjrtExecutor.fromEnvironmentWith[IO](lowering = Some(lowering))
+
   /** The configured plugin's platform, from its file's name: `tpu` for libtpu, `cuda` for a CUDA
     * plugin, `cpu` otherwise, and empty with no plugin. Worked out without opening a client: a
     * TPU allows only one at a time, and the tests open plenty of their own. */
@@ -71,7 +75,8 @@ class PjrtReduceSpec         extends ReduceSuite(PjrtTesting.executor) with Need
 class PjrtCastSpec           extends CastSuite(PjrtTesting.executor, exactF64 = PjrtTesting.exactF64) with NeedsPlugin
 class PjrtGatherSpec         extends GatherSuite(PjrtTesting.executor) with NeedsPlugin
 class PjrtMatmulSpec         extends MatmulSuite(PjrtTesting.executor) with NeedsPlugin
-class PjrtCrossCorrelateSpec extends CrossCorrelateSuite(PjrtTesting.executor, exactFloats = false) with NeedsPlugin:
+class PjrtCrossCorrelateSpec
+    extends CrossCorrelateSuite(PjrtTesting.executor, exactFloats = false, sampled = PjrtTesting.platform == "tpu") with NeedsPlugin:
   override val munitIOTimeout = scala.concurrent.duration.Duration(10, "min")
 class PjrtCompareSpec        extends CompareSuite(PjrtTesting.executor, exactF64 = PjrtTesting.exactF64) with NeedsPlugin
 class PjrtSelectSpec         extends SelectSuite(PjrtTesting.executor) with NeedsPlugin
@@ -82,4 +87,12 @@ class PjrtMapSpec            extends MapSuite(PjrtTesting.executor, rules = Pjrt
 class PjrtBlocksSpec extends BlocksSuite(PjrtTesting.executor) with NeedsPlugin:
   override val munitIOTimeout = scala.concurrent.duration.Duration(10, "min")
 class PjrtCompositesSpec extends CompositesSuite(PjrtTesting.executor) with NeedsPlugin:
+  override val munitIOTimeout = scala.concurrent.duration.Duration(10, "min")
+
+// Every lowering on whatever device the plugin drives: here, gpu's, whose wrapped borders have no barrier.
+class PjrtGpuLoweringCompositesSpec extends CompositesSuite(PjrtTesting.executor(Lowering.gpu)) with NeedsPlugin:
+  override val munitIOTimeout = scala.concurrent.duration.Duration(10, "min")
+class PjrtGpuLoweringCrossCorrelateSpec
+    extends CrossCorrelateSuite(PjrtTesting.executor(Lowering.gpu), exactFloats = false, sampled = PjrtTesting.platform == "tpu")
+    with NeedsPlugin:
   override val munitIOTimeout = scala.concurrent.duration.Duration(10, "min")

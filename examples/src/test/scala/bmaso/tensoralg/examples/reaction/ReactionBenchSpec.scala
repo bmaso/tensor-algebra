@@ -99,11 +99,16 @@ class ReactionBenchSpec extends munit.FunSuite:
       Left("--variant must be one of full, only-u, only-v, diffusion-wrapped, diffusion-filled, one-map, got half"))
     assertEquals(ReactionBench.parse(List("--scenario", "coral", "--size", "8")), Left("--size needs a whole number of at least 64, got \"8\""))
     assertEquals(ReactionBench.parse(List("--scenario", "coral", "--steps")), Left("--steps needs a value"))
+    assertEquals(ReactionBench.parse(List("--variant", "full", "--executor", "pjrt", "--lowering", "gpu")).map(_.lowering), Right(Some("gpu")))
+    assertEquals(ReactionBench.parse(List("--variant", "full", "--lowering", "gpu")), Left("--lowering needs --executor pjrt"))
+    assertEquals(ReactionBench.parse(List("--variant", "full", "--executor", "pjrt", "--lowering", "npu")),
+      Left("--lowering must be one of cpu, gpu, tpu, got npu"))
 
   test("the JSON of a known result"):
     val o = ReactionBench.Options(variant = Some("only-v"), size = 1000, executor = "pjrt", warmup = 2, steps = 10)
-    val r = ReactionBench.Result(1.second, 20.millis, 100.millis, List.tabulate(8)(_ * 0.5), List.tabulate(8)(_ * 0.25), "PJRT executor (cpu)")
+    val r = ReactionBench.Result(1.second, 20.millis, 100.millis, List.tabulate(8)(_ * 0.5), List.tabulate(8)(_ * 0.25), "PJRT executor (cuda, NVIDIA L4, lowering gpu)")
     val f = FlatJson.read(ReactionBench.json(o, r))
+    assertEquals((f("device_kind"), f("lowering")), (Some("NVIDIA L4"), Some("gpu")))
     assertEquals(f("program"), Some("variant-only-v"))
     assertEquals(f("steady_ms_per_step").flatMap(_.toDoubleOption), Some(10.0))
     assertEquals(f("cells_per_second").flatMap(_.toDoubleOption), Some(1e8))

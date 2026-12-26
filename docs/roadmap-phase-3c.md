@@ -188,12 +188,28 @@ devices and chooses one (today the executor takes the first); a lowering profile
 the device's platform and kind and overridable, reaches the StableHLO emitter and `explain`;
 and the choices 3c measured become the profile's: `wrapped`'s barrier off on GPUs,
 `crossCorrelate` as windows and a `dot` on TPUs, and the precision measured there. Every
-lowering can be forced on the CPU plugin, so all are tested without renting a machine.
-*Done when:* the harness's runs show the gains where 3c.6's numbers predict them: coral's step
-on the GPUs back to 3b's time or better, Lenia on the TPU near the windows variant's speed,
-and nothing slower on the CPU plugin. TPU runs use `--no-suites` to avoid most of the
-compiling; a compilation cache waits for a later phase. Its goals and slices are drafted and
-approved first, as for every slice.
+lowering can be forced on the CPU plugin, so all are tested without renting a machine. It is
+3c's main technical improvement, the one Lenia's measurements called for. One executor with a
+`Lowering` value, not a subclass for each platform: the choices are deep in the StableHLO
+emitter, not in the executor, and as data they can be mixed, forced anywhere for testing, and
+printed. TPU runs use `--no-suites` to avoid most of the compiling; a compilation cache waits
+for a later phase. In two slices:
+
+**3c-post-dev.1 Choosing the device, and the barrier.** `PjrtExecutor.devices` and a `device`
+choice when building an executor; `Lowering`, with `cpu`, `gpu`, `tpu` and `forPlatform`,
+overridable; the emitter and `explain` take it; `gpu` leaves out `wrapped`'s barrier. Every
+lowering's suites on the CPU plugin; the TPU test fixes from 3c.6 (a TPU tolerance for Lenia's
+comparison of the executors, and a sample of the 1-D `crossCorrelate` cases); the harness's
+runs of each lowering, and `device_kind` and `lowering` in every run's record.
+*Done when:* coral's step on both GPUs is back at 3b's time or better (3.50 ms on the RTX
+5070 Ti, 9.70 ms on the L4), macOS is unchanged, and every lowering passes the suites.
+
+**3c-post-dev.2 `crossCorrelate` and precision on TPUs.** `Lowering.Correlation.Windows`, the
+composite rewritten into wrapping windows and a `dot`, with a size limit that keeps very large
+kernels as convolutions; `Lowering.Precision` HIGH and DEFAULT for the convolution, HIGHEST
+staying the default; `tpu` switching to the windows; a HIGH-precision variant and compile
+times on the TPU. *Done when:* Orbium's rule on the TPU runs near the windows variant's speed,
+M limus compiles in reasonable time, and nothing is slower on the GPUs or macOS.
 
 ### 3c.7 The page and the post kit
 

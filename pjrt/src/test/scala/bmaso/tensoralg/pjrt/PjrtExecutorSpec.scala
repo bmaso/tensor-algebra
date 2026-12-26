@@ -13,6 +13,43 @@ class PjrtExecutorSpec extends CatsEffectSuite with NeedsPlugin:
   test("the executor names its platform"):
     PjrtTesting.executor.use(ex => IO(assert(ex.toString.startsWith("PJRT executor ("), ex.toString)))
 
+  test("the plugin's devices are listed, each with its kind and platform"):
+    PjrtExecutor.devicesFromEnvironment[IO].map { devices =>
+      assert(devices.nonEmpty, "no devices")
+      assertEquals(devices.map(_.id).distinct.size, devices.size, devices)
+      if PjrtTesting.platform == "cpu" then assertEquals(devices.map(d => (d.kind, d.platform)).distinct, List(("cpu", "cpu")))
+    }
+
+  test("an executor runs on the device chosen, by id or by kind"):
+    PjrtExecutor.devicesFromEnvironment[IO].flatMap { devices =>
+      val last = devices.last
+      PjrtExecutor.fromEnvironmentWith[IO](device = PjrtDevice.withId(last.id)).use(ex =>
+        IO(assert(ex.toString.contains(last.platform), ex.toString))
+      ) *>
+        PjrtExecutor.fromEnvironmentWith[IO](device = PjrtDevice.ofKind(last.kind)).use(_ => IO.unit)
+    }
+
+  test("choosing no device is an error that lists the devices there are"):
+    PjrtExecutor.fromEnvironmentWith[IO](device = _ => false).use(_ => IO.unit).attempt.map {
+      case Left(e: IllegalArgumentException) =>
+        assert(e.getMessage.contains("no device"), e.getMessage)
+        assert(e.getMessage.contains("device 0"), e.getMessage)
+      case other => fail(s"expected an IllegalArgumentException, got $other")
+    }
+
+  test("the platform's lowering unless another is given, named in explain's header"):
+    val p   = Program("w")(Input[F32]("g", Shape(_X := 4, _Y := 3)))(_.wrapped(Offset(_X := 1), Offset(_X := 1)))
+    val own = Lowering.describe(Lowering.forPlatform(PjrtTesting.platform), PjrtTesting.platform)
+    for
+      chosen <- PjrtTesting.executor.use(_.compile(p, Sizing.empty).map(_.explain))
+      gpu    <- PjrtTesting.executor(Lowering.gpu).use(_.compile(p, Sizing.empty).map(_.explain))
+      cpu    <- PjrtTesting.executor(Lowering.cpu).use(_.compile(p, Sizing.empty).map(_.explain))
+    yield
+      assert(chosen.linesIterator.next().endsWith(s", lowering $own)"), chosen)
+      assert(gpu.linesIterator.next().endsWith(", lowering gpu)"), gpu)
+      assert(!gpu.contains("optimization_barrier"), gpu)
+      assert(cpu.contains("optimization_barrier"), cpu)
+
   test("explain shows the sizes, the platform, the module and the device memory"):
     val H = Size("h")
     val p = Program("grow")(Input[U8]("v", ShapeExpr(_X := H)))(_.broadcast(_Y := 2))
