@@ -57,7 +57,7 @@ trait Entry:
   def problems(outcomes: List[Outcome], quick: Boolean): List[String]
 
   /** The entry's tables in `results.md`, as Markdown lines, in the format of
-    * docs/measurements.md. */
+    * the pages under docs/measurements/. */
   def tables(outcomes: List[Outcome]): List[String]
 
 end Entry

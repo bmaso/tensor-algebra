@@ -7,7 +7,7 @@ which nearly every later example needs; and, following the
 as [designed](design-map-windows.md) during 3a.
 
 **Status:** complete. The example is written up in [Waves on a pond](examples/wave.md), and
-measured on six machines in [Measurements](measurements.md#the-wave-example).
+measured on six machines in [Measurements](measurements/waves.md).
 
 ## The example
 

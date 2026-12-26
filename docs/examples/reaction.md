@@ -206,7 +206,7 @@ that each variant changes only what it should.
 
 Each scenario's step at 8192 × 8192 cells (67 million) on PJRT, with the state on the device,
 and how much longer diffusion takes wrapping around than with 0 beyond the edges
-([all the numbers](../measurements.md#the-reactiondiffusion-example)):
+([all the numbers](../measurements/reaction.md)):
 
 | Machine | Plugin | Coral | Pearson's map | Spirals | Wrapping's cost |
 |---|---|---|---|---|---|

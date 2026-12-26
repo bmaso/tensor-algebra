@@ -68,7 +68,7 @@ scripts set unless it is already set; warnings and errors still reach the logs.
 
 ## The entries
 
-**Life** runs the four runs of [Measurements](measurements.md), with `LifeMain`: both
+**Life** runs the four runs of [Measurements](measurements/life.md), with `LifeMain`: both
 programs on the PJRT executor (10,000 × 10,000, 10 generations of warm-up and 100 timed),
 then on the CPU executor (2 and 20). Its check: within each executor both programs end with
 the same grid, and it is the grid the macOS runs ended with. Quick mode uses a 1,000 × 1,000
@@ -91,7 +91,7 @@ the largest height. The check:
 - the check's statistics agree between the executors, scenario by scenario;
 - on each executor, the other two stencils' statistics agree with the block's;
 - every run's statistics agree with the same run's on macOS, recorded in `WaveEntry` from
-  the runs in [Measurements](measurements.md#macos-apple-m3-max-1).
+  the runs in [Measurements](measurements/waves.md#macos-apple-m3-max).
 
 They agree within 1e-3 of the larger for the energy and the peak, and 1e-2 for the sum,
 which is a small remainder of large waves up and down. The scheme is linear and stable, so

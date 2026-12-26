@@ -292,7 +292,7 @@ cost more than the classic version's two. On a GPU or a TPU, where the loop vers
 grid in the device's memory and the classic version copies it there and back every
 generation, the loop version is 10 to 17 times faster: 1.1 ms per generation on an NVIDIA
 RTX 5070 Ti, and 1.8 ms on a TPU v5e.
-Every machine's numbers, and why, are in [Measurements](../measurements.md).
+Every machine's numbers, and why, are in [Measurements](../measurements/life.md).
 
 ## Other automata
 

@@ -140,8 +140,8 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
   what it needs.
 - [Making videos](docs/video.md): coloring a simulation's grids with tensor programs, and
   writing them as an MP4 with `ffmpeg`.
-- [Measurements](docs/measurements.md): Life's and the waves' timings on each executor and
-  machine, and [the harness](docs/harness.md) that takes them on a new machine.
+- [Measurements](docs/measurements.md): every example's timings on each executor and
+  machine, a page each, and [the harness](docs/harness.md) that takes them on a new machine.
 - [Design principles](docs/design-principles.md): how the API is designed, above all a small
   core that defines meaning, and named composites that executors may implement directly.
 - Roadmaps for [phase 1](docs/roadmap-phase-1.md), [phase 2](docs/roadmap-phase-2.md) and

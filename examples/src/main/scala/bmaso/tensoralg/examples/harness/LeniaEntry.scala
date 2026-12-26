@@ -191,7 +191,7 @@ object LeniaEntry extends Entry:
     val v = o.run.program.stripPrefix("variant-")
     if o.failed then
       Entry.row(List(Entry.executorName(o.run.executor, o.field("executor_description")), LeniaVariants.descriptions.getOrElse(v, v),
-        s"${o.run.size} × ${o.run.size}", "skipped: the run failed, probably for memory", "–", "–"))
+        s"${o.run.size} × ${o.run.size}", "skipped: the run failed (see its log)", "–", "–"))
     else
       val share = (o.number("steady_ms_per_step"), base) match
         case (Some(t), Some(b)) if b > 0 => String.format(Locale.ROOT, "%.0f%%", 100 * t / b)

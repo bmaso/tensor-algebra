@@ -155,6 +155,46 @@ entry again, so that 3b's wrapping variant shows the border's gain everywhere.
 *Done when:* every machine has run the entry, and the numbers, with the gains from wrapping
 and several outputs, are recorded.
 
+*Found in the runs* (2026-12-25; the numbers in [measurements](measurements/lenia.md#lenia-across-the-machines)):
+- **The best lowering of the kernel depends on the device.** `convolution` is right on the
+  M3 Max and the c7a and close on the GPUs, where windows with a block's `dot` are 17% to 19%
+  faster; on the TPU it is 50 times slower than the `dot`, so Lenia runs there at 2.3 billion
+  kernel weights a second against the L4's 561 billion. The TPU's matrix units suit
+  convolutions with many channels, and Lenia's has one in and one out, at the highest
+  precision, which the precision check confirmed the TPU keeps.
+- **Wrapping is free for Lenia everywhere,** within 4% of 0 beyond the edges. For the
+  reaction, 3c's border makes the step 1.4 to 1.7 times as fast on the CPUs and the TPU.
+- **But the border's barrier costs the GPUs.** Coral's step got 1.4 to 1.5 times slower on
+  the L4 and the RTX 5070 Ti, whose 3b run, on 2026-12-25, found wrapping costing 1.59 times
+  filled diffusion, as on the L4: in 3b XLA fused the wrapping windows into the `map`s, and the
+  `optimization_barrier` seems to stop it. One `map` with two results, or Lenia's border
+  without the barrier, gets the time back.
+- **One `map` for several channels saves nothing for Lenia,** whose step is its convolutions,
+  and 5% to 33% for the reaction.
+- **XLA's CPU plugin crashes at 4096 × 4096 on the c7a and the c7i,** with `std::bad_alloc`
+  in every PJRT Lenia run at that size, though the runs need under 3 GB of their 31 GiB and
+  succeed on a 2-core x86 machine with 7 GB; rerun by hand at 2048 × 2048. To report to XLA.
+- **On the TPU, two tests failed for its sake, not ours:** Lenia's fields after 50 steps
+  differ from the CPU executor's by 1.36e-4 in a cell, over a tolerance of 1e-4 chosen from
+  the CPUs, and the 1-D `crossCorrelate` test's 684 compiles passed the 10-minute limit. Both
+  are for 3c.7: a TPU tolerance, and a sample of the cases on slow-compiling executors.
+
+### 3c-post-dev: lowering for the device
+
+Decided after 3c.6, as a development interlude before 3c.7, so that the page and the article
+can show the result: the PJRT executor learns which device it runs on and chooses its
+lowerings for it, rather than one StableHLO for every device. Client code lists a plugin's
+devices and chooses one (today the executor takes the first); a lowering profile, chosen from
+the device's platform and kind and overridable, reaches the StableHLO emitter and `explain`;
+and the choices 3c measured become the profile's: `wrapped`'s barrier off on GPUs,
+`crossCorrelate` as windows and a `dot` on TPUs, and the precision measured there. Every
+lowering can be forced on the CPU plugin, so all are tested without renting a machine.
+*Done when:* the harness's runs show the gains where 3c.6's numbers predict them: coral's step
+on the GPUs back to 3b's time or better, Lenia on the TPU near the windows variant's speed,
+and nothing slower on the CPU plugin. TPU runs use `--no-suites` to avoid most of the
+compiling; a compilation cache waits for a later phase. Its goals and slices are drafted and
+approved first, as for every slice.
+
 ### 3c.7 The page and the post kit
 
 `docs/examples/lenia.md`, technical, with checked code fragments and the numbers; the
@@ -166,5 +206,5 @@ request is merged.
 
 Each slice's goals and plan are drafted and approved before it is implemented; each ends with
 the tests run on both executors and the author's Mac, and a commit. Phase 3b's RTX 5070 Ti run
-fits between any two slices: `phase-3b` is merged into `phase-3c` after it, and 3c.6 adds its
-wrapping ratio to 3c's notes.
+was taken on 2026-12-25, beside 3c's; `phase-3b` is merged into `phase-3c` once 3b's pull
+request is merged.

@@ -251,6 +251,44 @@ counts; it tests irregular access harder than anything before it.
 - Whether examples whose interesting part is the same as an earlier one's (3k after 3g, 3w after
   3v) are worth a mini-phase each, or fold into their neighbour's.
 
+## Work for a later phase
+
+Lowering for the device, which 3c.6's measurements called for, isn't here: it became
+[3c-post-dev](roadmap-phase-3c.md#3c-post-dev-lowering-for-the-device), between 3c.6 and
+3c.7. Its TPU runs skip the suites with `--no-suites`, and the compilation cache below waits.
+
+### Compiling less on a TPU
+
+On a TPU, compiling is most of a run's time. The test suites took 56 minutes on 3b's v5e
+against 4 on the L4, and 3c's took longer. One of `crossCorrelate`'s combinatorial tests
+compiles 684 small programs and hit the 10-minute test limit, so a small program takes about
+a second to compile. The harness's Lenia runs took about 3 minutes each, most of it compiling
+before a few seconds of running. The compiler is part of `libtpu` and runs on the TPU VM's
+host CPU, which is modest on a single-chip v5e; the TPU only runs the result. Three steps, in
+order of payoff for the effort:
+
+1. **Fewer compiles in the suites.** On executors that compile slowly, the combinatorial tests
+   run a sample of their cases, and the CPU executor, which needs milliseconds a case, keeps the
+   full set. A test-suite change only.
+2. **A persistent compilation cache.** PJRT can serialize a compiled executable to bytes and
+   load it back (`PJRT_Executable_Serialize`, and loading through the client), as JAX's
+   persistent compilation cache does. The key is a hash of the StableHLO text, the compile
+   options, the plugin's version and the device kind. Before compiling, the PJRT executor
+   looks for the key in a cache folder and loads the executable in milliseconds if it's there;
+   otherwise it compiles and saves it. This helps within one run too, since the suites compile
+   the same programs many times. The harness reports a cached load apart from a compile, so
+   published compile times stay honest.
+3. **Compiling ahead of time, elsewhere.** XLA can compile for a TPU with none attached, against
+   a description of the target (a v5e, one chip): PJRT's C API has topology descriptions and
+   compiling against them, and JAX uses this for TPUs. The cache's entries could then be made
+   on a faster machine and shipped in the harness's bundle. The constraints:
+   - `libtpu` runs only on Linux, so not on macOS directly; a Linux x86-64 machine with more
+     CPU than the TPU VM's would do, such as a cloud VM or WSL on the 5070 Ti's machine.
+   - An executable loads only into the same `libtpu` version on the same chip generation, so
+     the version is pinned, as the plugin fetch already does.
+   - The binding hasn't used PJRT's topology or serialization functions yet. Checking that
+     they're reachable through the plugin's C API is the first step.
+
 ## Out of scope for phase 3
 
 - Features no example needs.
