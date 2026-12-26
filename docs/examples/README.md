@@ -16,3 +16,11 @@ keeps the grid on the device. Phase 2's example, and the first measured on every
 simulated with the wave equation and turned into videos. Each step is one `map` of a 3 × 3
 block, with walls and sources computed from positions, and runs unchanged on CPUs, GPUs and a
 TPU. Mini-phase 3a's example.
+
+[![Reaction and diffusion](reaction/reaction-spirals.png)](reaction.md)
+
+**[Reaction and diffusion](reaction.md).** Two substances reacting and spreading on a grid that
+wraps around: Gray–Scott chemistry growing coral, the same chemistry with its rates varied
+across the grid to show all its patterns, and predators chasing prey in spirals. One engine,
+with each reaction a pair of formulas plugged in, and each step two `map`s. Mini-phase 3b's
+example.

@@ -90,6 +90,21 @@ object Colormap:
       1.0         -> Rgb(250, 225, 90)
     ).withNaN(Rgb(0, 255, 80))
 
+  /** Sequential colors from the author's header image, for one non-negative field such as a
+    * chemical's concentration: [[Navy]] for none (entry 0 exactly, the wave videos' calm water),
+    * through deep teal, the header's teal ([[Wall]]) and aqua, to cream for the most.
+    * Brightness never falls from one entry to the next, so the image also reads correctly in
+    * gray. NaN is magenta, which appears nowhere in it. */
+  val lagoon: Colormap =
+    fromPoints(
+      "lagoon",
+      0.0  -> Navy,
+      0.3  -> Rgb(18, 70, 95),
+      0.55 -> Wall,
+      0.8  -> Rgb(80, 200, 200),
+      1.0  -> Rgb(250, 238, 200)
+    )
+
   /** Black to white. */
   val grayscale: Colormap = fromPoints("grayscale", 0.0 -> Rgb(0, 0, 0), 1.0 -> Rgb(255, 255, 255))
 
@@ -98,3 +113,46 @@ object Colormap:
   def twoColor(off: Rgb = Rgb(18, 18, 28), on: Rgb = Rgb(240, 225, 180)): IArray[Rgb] = IArray(off, on)
 
 end Colormap
+
+/** Colors for two fields at once, such as prey and predators, by [[Frames.blended]]: `base`
+  * where both are at the bottom of their ranges, `first` where only the first is at the top,
+  * `second` where only the second is, `both` where both are, and mixtures in between; `nan`
+  * where either is NaN. */
+final case class Blend(name: String, base: Rgb, first: Rgb, second: Rgb, both: Rgb, nan: Rgb):
+
+  /** The table [[Frames.blended]] looks colors up in: entry `j × levels + i` is the color for
+    * the first field at level `i` and the second at level `j`, each from 0 to `levels − 1`.
+    * Each channel mixes the four corner colors bilinearly by `a = i / (levels − 1)` and
+    * `b = j / (levels − 1)`, `base·(1−a)(1−b) + first·a(1−b) + second·(1−a)b + both·ab`,
+    * rounded: so the corners are exactly the four colors, one field alone is a straight ramp,
+    * and no channel leaves 0 to 255. */
+  def table(levels: Int = Blend.Levels): IArray[Rgb] =
+    require(levels >= 2, s"a blend needs at least 2 levels per field, not $levels")
+    IArray.tabulate(levels * levels) { k =>
+      val a = (k % levels).toDouble / (levels - 1)
+      val b = (k / levels).toDouble / (levels - 1)
+      def mix(c: Rgb => Int): Int =
+        math.round(c(base) * (1 - a) * (1 - b) + c(first) * a * (1 - b) + c(second) * (1 - a) * b + c(both) * a * b).toInt
+      Rgb(mix(_.r), mix(_.g), mix(_.b))
+    }
+
+object Blend:
+
+  /** Levels per field in [[Frames.blended]]'s table: as many as a [[Colormap]] has colors. */
+  val Levels: Int = Colormap.Size
+
+  /** Predators and prey over the author's header navy: prey in a bright teal, predators in
+    * [[Colormap.dolphin]]'s orange, and cream where both are dense, so prey fronts, the
+    * predators chasing them and the empty ground behind show as different colors. NaN is
+    * magenta. */
+  val pursuit: Blend =
+    Blend(
+      "pursuit",
+      base = Colormap.Navy,
+      first = Rgb(40, 190, 200),
+      second = Rgb(243, 143, 47),
+      both = Rgb(250, 235, 190),
+      nan = Colormap.Magenta
+    )
+
+end Blend

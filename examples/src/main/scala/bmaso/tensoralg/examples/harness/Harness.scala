@@ -13,20 +13,23 @@ import FlatJson.Obj
   * file: the main of the harness bundle's `bin/harness` (see docs/harness.md).
   *
   * {{{
-  * bin/harness [--quick] [--entries life,wave] [--name NAME] [--out DIR] [--bundle DIR]
+  * bin/harness [--quick] [--no-suites] [--entries life,wave,reaction] [--name NAME] [--out DIR] [--bundle DIR]
   * }}}
   *
-  * The suites and each run get JVMs of their own. The suites run with
+  * With `--no-suites` the test suites are skipped and the results say so: for a quick run of
+  * the entries alone, before the full run, on machines where the suites take long, such as
+  * a TPU's. The suites and each run get JVMs of their own. The suites run with
   * `TENSORALG_REQUIRE_PLUGIN=1`, so a missing plugin fails them rather than skipping them.
   * The exit code is 1 if the suites fail, a run fails, or an entry's results don't agree.
   */
 object Harness:
 
-  /** The harness's settings: shorter runs with `quick`; the entries to run, by name; the
-    * environment's name, for the results files; where to write them; and the bundle's
-    * directory. */
+  /** The harness's settings: shorter runs with `quick`; whether to run the test suites; the
+    * entries to run, by name; the environment's name, for the results files; where to write
+    * them; and the bundle's directory. */
   final case class Options(
       quick: Boolean = false,
+      suites: Boolean = true,
       entries: List[Entry] = Entry.all,
       name: String = "local",
       out: Path = Path.of("results"),
@@ -45,6 +48,7 @@ object Harness:
     def loop(rest: List[String], o: Options): Either[String, Options] = rest match
       case Nil                        => Right(o)
       case "--quick" :: tail          => loop(tail, o.copy(quick = true))
+      case "--no-suites" :: tail      => loop(tail, o.copy(suites = false))
       case "--entries" :: v :: tail   => entries(v).flatMap(es => loop(tail, o.copy(entries = es)))
       case "--name" :: v :: tail      => loop(tail, o.copy(name = v))
       case "--out" :: v :: tail       => loop(tail, o.copy(out = Path.of(v)))
@@ -108,7 +112,7 @@ object Harness:
     parse(args.toList) match
       case Left(problem) =>
         System.err.println(problem)
-        System.err.println("usage: harness [--quick] [--entries life,wave] [--name NAME] [--out DIR] [--bundle DIR]")
+        System.err.println("usage: harness [--quick] [--no-suites] [--entries life,wave,reaction] [--name NAME] [--out DIR] [--bundle DIR]")
         sys.exit(2)
       case Right(o) => sys.exit(run(o))
 
@@ -120,20 +124,25 @@ object Harness:
     val commit = Try(Files.readString(bundle.resolve("commit.txt")).trim).getOrElse("unknown")
     val plugin = sys.env.get("TENSORALG_PJRT_PLUGIN").filter(_.trim.nonEmpty).map(p => Path.of(p.trim))
     val env    = Environment.current(commit, plugin)
-    println(s"harness: ${o.name}${if o.quick then ", quick" else ""}, ${o.entries.map(_.name).mkString(", ")}, results in $out")
+    println(s"harness: ${o.name}${if o.quick then ", quick" else ""}${if o.suites then "" else ", no suites"}, ${o.entries.map(_.name).mkString(", ")}, results in $out")
     println(s"harness: ${env.describe}")
 
-    // the suites
-    println(s"harness: running the test suites (output in ${out.resolve("suites.log")})")
+    // the suites, unless they're skipped
     val suitesJson = out.resolve("suites.json")
-    val suitesExit = child(
-      "bmaso.tensoralg.examples.harness.RunSuites",
-      List(bundle.resolve("suites.txt").toString, suitesJson.toString),
-      out.resolve("suites.log"),
-      suiteLineShown,
-      Map("TENSORALG_REQUIRE_PLUGIN" -> "1")
-    )
-    val suites = readJson(suitesJson)
+    val suitesExit =
+      if !o.suites then
+        println("harness: skipping the test suites (--no-suites)")
+        0
+      else
+        println(s"harness: running the test suites (output in ${out.resolve("suites.log")})")
+        child(
+          "bmaso.tensoralg.examples.harness.RunSuites",
+          List(bundle.resolve("suites.txt").toString, suitesJson.toString),
+          out.resolve("suites.log"),
+          suiteLineShown,
+          Map("TENSORALG_REQUIRE_PLUGIN" -> "1")
+        )
+    val suites = if o.suites then readJson(suitesJson) else None
     val floats = floatingPoint(Try(Files.readAllLines(out.resolve("suites.log"), StandardCharsets.UTF_8).asScala.toList).getOrElse(Nil))
 
     // the entries
@@ -149,7 +158,7 @@ object Harness:
       val problems = entry.problems(outcomes, o.quick) ++ outcomes.filter(_.failed).map(x => s"${x.run.label}: the run failed")
       (entry, outcomes, problems.map(p => s"${entry.title}, $p"))
     }
-    val suitesFailed = suitesExit != 0 || suites.isEmpty
+    val suitesFailed = o.suites && (suitesExit != 0 || suites.isEmpty)
     val problems     = results.flatMap(_._3) ++ (if suitesFailed then List("the suites failed") else Nil)
     val ok           = problems.isEmpty
 
@@ -161,7 +170,7 @@ object Harness:
       "quick"       -> o.quick,
       "ok"          -> ok,
       "environment" -> env.toJson,
-      "suites"      -> Obj((("exit" -> suitesExit) :: suites.fold(List.empty[(String, Any)])(typedFields))*),
+      "suites"      -> (if o.suites then Obj((("exit" -> suitesExit) :: suites.fold(List.empty[(String, Any)])(typedFields))*) else Obj("skipped" -> true)),
       "floating_point" -> floats,
       "entries" -> Obj(results.map { (entry, outcomes, _) =>
         entry.name -> outcomes.map { x =>
@@ -172,7 +181,7 @@ object Harness:
     )
     val base = out.resolve(s"results-${o.name}-${env.host}-$date")
     Files.writeString(Path.of(s"$base.json"), FlatJson.pretty(doc) + "\n", StandardCharsets.UTF_8)
-    val suiteLine = suites.fold("the suites didn't report") { s =>
+    val suiteLine = if !o.suites then "suites: skipped" else suites.fold("the suites didn't report") { s =>
       def n(k: String) = s.get(k).flatten.getOrElse("?")
       s"suites: ${n("passed")} passed, ${n("failed")} failed, ${n("ignored")} ignored"
     }

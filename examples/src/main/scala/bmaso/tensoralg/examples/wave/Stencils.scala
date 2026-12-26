@@ -1,6 +1,7 @@
 package bmaso.tensoralg.examples.wave
 
 import bmaso.tensoralg.*
+import bmaso.tensoralg.examples.Laplacian
 
 /** The wave equation's stencil, the step `u·2 − prev + c²·∇²u` with the 9-point Laplacian, no
   * damping or sources, and a wall where `x < 4`, written three ways that must agree:
@@ -33,9 +34,9 @@ object Stencils:
     */
   def step(name: String, size: Int)(u: Expr[F32], prev: Expr[F32]): Expr[F32] = name match
     case "block" =>
-      map(WaveModel.neighbourhood(u).over(_X, _Y), prev) { (n, p) =>
+      map(Laplacian.neighbourhood(u).over(_X, _Y), prev) { (n, p) =>
         val here = n(_U := 1, _V := 1)
-        (position(_X) < 4).select[F32](0f, here * 2 - p + n.dot(WaveModel.Laplacian) * (C2 / WaveModel.LaplacianDivisor))
+        (position(_X) < 4).select[F32](0f, here * 2 - p + n.dot(Laplacian.weights) * (C2 / Laplacian.Divisor))
       }
     case "ten-operands" =>
       val window = u.reduceWindow(Shape(_X := 3, _Y := 3))(Reduction.Sum)
@@ -47,9 +48,9 @@ object Stencils:
         (x < 4 || y < 0).select[F32](0f, u * 2 - p + lap * c2)
       }
     case "reduced" =>
-      val weights = WaveModel.Laplacian.broadcast(_X := size, _Y := size)
-      val lap     = WaveModel.neighbourhood(u).join(_Z, weights).reduce(_Z)(Reduction.Product).reduce(_U, _V)(Reduction.Sum)
-      map(u, prev, lap)((u, p, l) => (position(_X) < 4).select[F32](0f, u * 2 - p + l * (C2 / WaveModel.LaplacianDivisor)))
+      val weights = Laplacian.weights.broadcast(_X := size, _Y := size)
+      val lap     = Laplacian.neighbourhood(u).join(_Z, weights).reduce(_Z)(Reduction.Product).reduce(_U, _V)(Reduction.Sum)
+      map(u, prev, lap)((u, p, l) => (position(_X) < 4).select[F32](0f, u * 2 - p + l * (C2 / Laplacian.Divisor)))
     case other =>
       throw new IllegalArgumentException(s"there is no stencil \"$other\": choose one of ${names.mkString(", ")}")
 

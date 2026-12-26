@@ -1,5 +1,7 @@
 package bmaso.tensoralg.examples.wave
 
+import bmaso.tensoralg.examples.Laplacian
+
 /** The wave step, computed plainly in `Double`: the model the tensor programs are checked
   * against. The same scheme, damping, walls and sources as [[WaveModel]], written the obvious
   * way, cell by cell. */
@@ -19,7 +21,7 @@ object ReferenceWave:
         else
           def at(a: Int, b: Int) = if a < 0 || b < 0 || a >= w || b >= h then 0.0 else u(a + w * b)
           var lap = 0.0
-          for b <- 0 until 3; a <- 0 until 3 do lap += at(x + a - 1, y + b - 1) * WaveModel.weight(a)(b)
+          for b <- 0 until 3; a <- 0 until 3 do lap += at(x + a - 1, y + b - 1) * Laplacian.weight(a)(b)
           val src = scenario.sources.map(_.heightAt(pond)(x, y, step)).sum
           u(i) + (u(i) - prev(i)) * (1 - pond.dampingAt(x, y)) + lap / 6 * pond.c2 + src
       }
@@ -36,7 +38,7 @@ object ReferenceWave:
       val (x, y) = (i % w, i / w)
       kinetic += (u(i) - prev(i)) * (u(i) - prev(i))
       var lap = 0.0
-      for b <- 0 until 3; a <- 0 until 3 do lap += at(x + a - 1, y + b - 1) * WaveModel.weight(a)(b)
+      for b <- 0 until 3; a <- 0 until 3 do lap += at(x + a - 1, y + b - 1) * Laplacian.weight(a)(b)
       potential += u(i) * lap / 6
     kinetic - pond.c2 * potential
 
