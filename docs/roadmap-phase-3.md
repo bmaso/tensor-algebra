@@ -10,7 +10,7 @@ Each example is also the subject of a post, with video, about how it is written 
 tensor-algebra. So each example's documentation is part of the work, not an afterthought.
 
 **Status:** 3a, the wave equation, is complete ([Waves on a pond](examples/wave.md));
-3b, reaction–diffusion, is under way ([its roadmap](roadmap-phase-3b.md)). The [examples](examples/README.md) page lists every finished example.
+3b, reaction–diffusion, is complete ([Reaction and diffusion](examples/reaction.md)). The [examples](examples/README.md) page lists every finished example.
 
 ## How phase 3 is organized
 

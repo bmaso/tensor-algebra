@@ -54,7 +54,7 @@ the same arrays, seeded on the host.
 
 [![Coral growth](reaction/reaction-coral.png)](https://github.com/bmaso/tensor-algebra/releases/download/examples-reaction/reaction-coral.mp4)
 
-<!-- player: reaction-coral-web.mp4 -->
+https://github.com/user-attachments/assets/1205a018-39c3-4494-a1f5-ce9d4317cd21
 
 Gray–Scott with `F = 0.0545` and `k = 0.062`, from 64 seeded patches of `V`: each patch grows
 stripes that branch and fold until they meet, filling the grid in about 12,000 steps. `v` is
@@ -64,7 +64,7 @@ shown in lagoon's colors, navy through teal to cream.
 
 [![Pearson's map](reaction/reaction-pearson-map.png)](https://github.com/bmaso/tensor-algebra/releases/download/examples-reaction/reaction-pearson-map.mp4)
 
-<!-- player: reaction-pearson-map-web.mp4 -->
+https://github.com/user-attachments/assets/b97f7019-6e18-4eed-94fc-b6b2bc078587
 
 The same reaction with `k` rising from 0.050 at the left to 0.068 at the right, and `F` from
 0.01 at the bottom to 0.07 at the top, after John Pearson's 1993 survey. Each region grows the
@@ -78,7 +78,7 @@ the other.
 
 [![Spirals](reaction/reaction-spirals.png)](https://github.com/bmaso/tensor-algebra/releases/download/examples-reaction/reaction-spirals.mp4)
 
-<!-- player: reaction-spirals-web.mp4 -->
+https://github.com/user-attachments/assets/a4f1e062-29bc-4868-a7f7-7e75e363f71e
 
 A different reaction on the same engine: the Rosenzweig–MacArthur model of prey `u` and
 predators `v`.
