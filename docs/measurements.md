@@ -887,8 +887,80 @@ executor.
 
 ### NVIDIA GeForce RTX 5070 Ti, Windows through WSL2
 
-To come: the run is planned for 2026-12-24.
+Recorded 2026-12-25 with the harness's reaction entry, from commit `0231eb9`, on the same
+desktop PC as phase 2's and 3a's runs: an AMD Ryzen 9 9900X (Zen 5, 12 cores, 24 threads)
+with 31 GiB given to WSL2, Ubuntu 24.04.5, an NVIDIA GeForce RTX 5070 Ti (16 GiB, Windows
+driver 610.88), JAX's CUDA 13 plugin. All 1,443 tests of the suite passed, and the entry found
+no problems.
+
+| Executor | Run | Size | Compile | Warm-up, per step | Steady, per step | Cells a second | Nominal bandwidth |
+|---|---|---|---|---|---|---|---|
+| PJRT (CUDA plugin) | coral | 8192 × 8192 | 129.9 ms | 9.40 ms (50 steps) | 3.50 ms (1000 steps) | 19,153 M | 306.45 GB/s |
+| PJRT (CUDA plugin) | pearson-map | 8192 × 8192 | 135.1 ms | 13.3 ms (50 steps) | 3.47 ms (1000 steps) | 19,358 M | 309.73 GB/s |
+| PJRT (CUDA plugin) | spirals | 8192 × 8192 | 128.4 ms | 8.74 ms (50 steps) | 3.54 ms (1000 steps) | 18,981 M | 303.70 GB/s |
+
+| Executor | Coral's step | Size | Steady, per step | Of the full step | Cells a second |
+|---|---|---|---|---|---|
+| PJRT (CUDA plugin) | the full step, both maps | 8192 × 8192 | 3.50 ms (1000 steps) | 100% | 19,187 M |
+| PJRT (CUDA plugin) | u's map alone | 8192 × 8192 | 2.32 ms (1000 steps) | 66% | 28,975 M |
+| PJRT (CUDA plugin) | v's map alone | 8192 × 8192 | 2.29 ms (1000 steps) | 66% | 29,242 M |
+| PJRT (CUDA plugin) | diffusion alone, wrapping around | 8192 × 8192 | 5.55 ms (1000 steps) | 159% | 12,091 M |
+| PJRT (CUDA plugin) | diffusion alone, 0 beyond the edges | 8192 × 8192 | 3.49 ms (1000 steps) | 100% | 19,251 M |
+| CPU executor | the full step, both maps | 2048 × 2048 | 55.7 ms (20 steps) | 100% | 75.3 M |
+| CPU executor | u's map alone | 2048 × 2048 | 32.6 ms (20 steps) | 58% | 129 M |
+| CPU executor | v's map alone | 2048 × 2048 | 30.2 ms (20 steps) | 54% | 139 M |
+| CPU executor | diffusion alone, wrapping around | 2048 × 2048 | 47.1 ms (20 steps) | 85% | 89.0 M |
+| CPU executor | diffusion alone, 0 beyond the edges | 2048 × 2048 | 41.6 ms (20 steps) | 75% | 101 M |
+
+| Check, 512 × 512, 500 steps | Executor | u mean | u variance | v mean | v variance | v max |
+|---|---|---|---|---|---|---|
+| coral | PJRT (CUDA plugin) | 0.97522036 | 1.190585e-02 | 0.01172635 | 3.309875e-03 | 0.421377 |
+| pearson-map | PJRT (CUDA plugin) | 0.82397864 | 7.527371e-02 | 0.07649283 | 1.799338e-02 | 0.548273 |
+| spirals | PJRT (CUDA plugin) | 0.45712610 | 1.206259e-01 | 0.36566104 | 6.631131e-02 | 1.136108 |
+| coral | CPU executor | 0.97522036 | 1.190585e-02 | 0.01172635 | 3.309875e-03 | 0.421377 |
+| pearson-map | CPU executor | 0.82397864 | 7.527371e-02 | 0.07649283 | 1.799338e-02 | 0.548273 |
+| spirals | CPU executor | 0.45712610 | 1.206259e-01 | 0.36566103 | 6.631131e-02 | 1.136108 |
+
+**The fastest machine:** coral's step takes 3.50 ms on 67 million cells, 19.2 billion cells a
+second, 2.8 times the L4's and 13 times the M3 Max's. The three scenarios take within 2% of
+each other, memory setting the pace, as on the L4.
+
+**The two `map`s overlap, as on the L4:** each alone takes 66% of the full step, so the full
+step costs 76% of the sum of its parts.
+
+**Wrapping around costs 1.6 times as much:** 5.55 ms for diffusion on the torus against
+3.49 ms with 0 beyond the edges, close to the L4's 1.7; on the CPU executor, 13%.
+
+**The CPU executor on a Zen 5 core** takes 55.7 ms for the full step at 2048 × 2048, between
+the M3 Max's 40.5 ms and the c7i's 75.4 ms.
+
+**The check matches the L4's to every printed digit,** the same plugin on another GPU, and the
+CPU executor's to every digit but the last of the spirals' v mean.
 
 ### The reactions across the machines
 
-To come, once the RTX 5070 Ti's run is in.
+Coral's step and its parts on PJRT at 8192 × 8192, with the state on the device, and the CPU
+executor's full step at 2048 × 2048:
+
+| Machine | Plugin | Coral, per step | Cells a second | Each `map` alone, of the full step | Wrapping's cost | CPU executor, per step |
+|---|---|---|---|---|---|---|
+| Apple M3 Max | CPU | 46.1 ms | 1,456 M | 53%, 54% | 2.3× | 40.5 ms |
+| EC2 c7i.4xlarge (Intel) | CPU | 146.7 ms | 458 M | 45%, 46% | 3.5× | 75.4 ms |
+| EC2 c7a.4xlarge (AMD) | CPU | 128.3 ms | 523 M | 55%, 53% | 4.8× | 85.2 ms |
+| NVIDIA L4 | CUDA | 9.70 ms | 6,917 M | 64%, 64% | 1.7× | 119.2 ms |
+| RTX 5070 Ti | CUDA | 3.50 ms | 19,153 M | 66%, 66% | 1.6× | 55.7 ms |
+| TPU v5e | TPU | 22.4 ms | 3,000 M | 48%, 48% | 2.1× | 71.1 ms |
+
+**Wrapping around costs every PJRT platform,** 1.6 to 4.8 times diffusion's time with 0
+beyond the edges, the CPUs the most: the joins that each wrapped window's `roll` makes
+seem to be what XLA can't fuse. On the CPU executor wrapping costs 0% to 13%. Phase 3c takes this up.
+
+**Only the GPUs overlap the two `map`s,** each alone taking 64% to 66% of the full step; on
+the CPUs and the TPU each takes about half, so the two cost the sum of their parts, and one
+`map` writing both fields is worth trying, as 3c does.
+
+**The reaction is free where memory sets the pace:** on the GPUs and the TPU the three
+scenarios take the same time to within 2%. On the CPUs, the spirals' division costs 7% to 24%.
+
+**Every machine agrees with the Mac's check,** the means within 1e-6, and the CUDA plugin's
+statistics are the same on both GPUs.

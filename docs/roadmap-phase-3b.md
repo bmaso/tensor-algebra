@@ -123,11 +123,11 @@ run and one commit.
 ## What 3b found
 
 - **Wrapping around is costly through XLA.** Windows that wrap around, each element a `roll`
-  joining slices of the grid, make diffusion 1.7 to 4.8 times as costly on every PJRT platform
-  as windows filled beyond the edges, and cost 0 to 8% on the CPU executor. Handed to 3c,
+  joining slices of the grid, make diffusion 1.6 to 4.8 times as costly on every PJRT platform
+  as windows filled beyond the edges, and cost 0 to 13% on the CPU executor. Handed to 3c,
   whose Lenia lives on a torus with far larger kernels: a wrapped border built once.
-- **Two `map`s cost the sum of their parts,** on every CPU and the TPU, and about 78% of it on
-  the L4. Handed to 3c too, as a `map` with several outputs reading each neighbourhood once.
+- **Two `map`s cost the sum of their parts,** on every CPU and the TPU, and 76% to 78% of it on
+  the GPUs. Handed to 3c too, as a `map` with several outputs reading each neighbourhood once.
 - **The reaction is free on GPUs and TPUs.** All three scenarios take the same time there:
   memory sets the pace. Varying rates with position is free everywhere.
 - **An unstable equilibrium is a bad start.** The spirals were first seeded from

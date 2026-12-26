@@ -123,10 +123,10 @@ The [harness](../harness.md) runs every scenario, and coral's step taken apart f
 six machines.
 
 - **The reaction is free on the GPUs and the TPU.** All three scenarios take the same time
-  there, within 0.2%: memory sets the pace. On CPUs, the spirals' division costs 7 to 24%.
+  there, within 2%: memory sets the pace. On CPUs, the spirals' division costs 7 to 24%.
 - **The two `map`s cost the sum of their parts,** each 45 to 55% of the full step on the CPUs
-  and the TPU. On the L4 each takes 64%: the GPU runs the passes partly at once.
-- **Wrapping around is costly through XLA,** 1.7 to 4.8 times as much as filling beyond the
+  and the TPU. On the GPUs each takes 64 to 66%: they run the passes partly at once.
+- **Wrapping around is costly through XLA,** 1.6 to 4.8 times as much as filling beyond the
   edges, and nearly free on the CPU executor. Each window element is its own `roll`, joining
   slices of the whole grid, and XLA doesn't fuse those joins into the stencil's pass as it
   fuses ordinary shifts. An upcoming development phase will address it.
@@ -214,10 +214,11 @@ and how much longer diffusion takes wrapping around than with 0 beyond the edges
 | EC2 c7i.4xlarge (Intel) | CPU | 146.7 ms | 150.3 ms | 156.8 ms | 3.5× |
 | EC2 c7a.4xlarge (AMD) | CPU | 128.3 ms | 125.5 ms | 159.0 ms | 4.8× |
 | NVIDIA L4 | CUDA | 9.70 ms | 9.72 ms | 9.71 ms | 1.7× |
-| NVIDIA RTX 5070 Ti | CUDA | to come | to come | to come | to come |
+| NVIDIA RTX 5070 Ti | CUDA | 3.50 ms | 3.47 ms | 3.54 ms | 1.6× |
 | Google TPU v5e | TPU | 22.4 ms | 22.4 ms | 22.4 ms | 2.1× |
 
-- **The L4 updates 6.9 billion cells a second,** 4.8 times the M3 Max and 2.3 times the TPU.
+- **The RTX 5070 Ti updates 19.2 billion cells a second,** 13 times the M3 Max, and the L4
+  6.9 billion, 2.3 times the TPU.
 - **The CPU executor** takes 40.5 ms a step at 2048 × 2048 on the M3 Max, 104 million cells a
   second, about 14 times slower than its CPU plugin; wrapping costs it 3%.
 - **Pearson's map costs at most 3% more than coral** on any machine: varying the rates with
