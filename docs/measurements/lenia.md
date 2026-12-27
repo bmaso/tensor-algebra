@@ -148,9 +148,11 @@ CUDA 13 plugin. All 1,569 tests of the suite passed, and the entries found no pr
 a block's `dot` come in 19% faster still: on the GPU, the 625-element `dot` XLA fuses into one
 loop beats its convolution for a single channel.
 
-**Wrapping costs nothing, and the barrier costs 9%:** `wrapped`'s border and 0 beyond the
-edges both take 20.6 ms, and the same border without its barrier 18.7 ms. On the GPU, XLA
-seems to fold the border's slices into the convolution's input when it's allowed to.
+**Wrapping costs nothing:** `wrapped`'s border and 0 beyond the edges both take 20.6 ms. The
+border built by hand from slices and joins, without a barrier, takes 18.7 ms, 9% less, but not
+for want of the barrier: with the barrier taken out of `wrapped` itself, in an experiment the
+next day (commit `afb8d37`, on the branch `phase-3c-post-dev`), the step took 21.6 ms against
+21.3 ms with it.
 
 **Compiling is slow for large kernels:** 17 seconds for Orbium's rule and 90 for M limus's 15
 convolutions, presumably as XLA's GPU compiler tries algorithms for each.
@@ -205,10 +207,10 @@ passed the 10-minute limit on a test. Neither is a wrong result. The entries fou
 **`convolution` is the wrong lowering on a TPU, by a factor of 50.** Orbium's rule takes
 4.46 s a step, 2.3 billion kernel weights a second, slower than the M3 Max; M limus 29.7 s.
 At 1024 × 1024 the expansion takes 8% of the composite's time, and windows with a block's
-`dot` 2%, 260 billion weights a second, close to the L4's 385 billion by convolution. A TPU's
-matrix units are built for convolutions with many channels in and out; Lenia's has one of
-each and a 25 × 25 kernel, at the highest precision, which the TPU computes in several passes.
-The same sums as a `dot` are an ordinary matrix product.
+`dot` 2%, 260 billion weights a second, close to the L4's 385 billion by convolution. Why
+isn't established. A guess: a TPU's matrix units are built for convolutions with many channels
+in and out, and Lenia's has one of each, at the highest precision, which takes them several
+passes.
 
 **The precision request holds:** the precision check found the one convolution in the
 optimized HLO of Lenia's step at `operand_precision={highest,highest}`, and the check's
@@ -395,7 +397,7 @@ cells, a trillion kernel weights a second, 72 times the M3 Max's rate; M limus i
 1.2 trillion: nearly twice the L4's speed.
 
 **Windows with a block's `dot` beat the convolution** by 17%, as on the L4, and the border
-without its barrier is 6% faster than with it.
+built by hand is 6% faster than `wrapped`'s.
 
 **Compiling is quick:** 1.9 seconds for Orbium's rule and 9 for M limus, a tenth of the L4's.
 
@@ -432,8 +434,9 @@ expansion, how the earlier examples computed their neighbourhoods, beats the con
 the TPU.
 
 **Wrapping is free everywhere,** within 4% of 0 beyond the edges, where 3b measured it costing
-1.6 to 4.8 times as much for its windows. The barrier `wrapped` uses makes little difference to a
-convolution on the CPUs and the TPU, at most 3%,, and costs the GPUs 6% to 9%.
+1.6 to 4.8 times as much for its windows. The border built by hand, without a barrier, takes
+within 3% of `wrapped`'s time on the CPUs and the TPU, and 6% to 9% less on the GPUs, where the
+barrier itself isn't the reason (see the L4's section).
 
 **One `map` for three channels saves nothing measurable** on any machine: the 15
 convolutions are the step.

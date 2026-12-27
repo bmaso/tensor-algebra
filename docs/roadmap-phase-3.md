@@ -125,7 +125,7 @@ example; the floating-point checking rules; the `docs/examples` pages.
 **3b. Reaction-diffusion: predators and prey.** Two species diffusing and reacting, forming
 spots, stripes and waves of pursuit.
 *Needs:* a state of several fields; diffusion as a stencil; parameters as plain values.
-**Under way:** see the [3b roadmap](roadmap-phase-3b.md).
+**Done:** see the [3b roadmap](roadmap-phase-3b.md) and [Reaction and diffusion](examples/reaction.md).
 
 **3c. Lenia.** Life with smooth kernels and continuous states, whose creatures look alive.
 *Needs:* large kernels, so `crossCorrelate` as a composite that PJRT implements as StableHLO's
@@ -143,6 +143,32 @@ found that a step's two `map`s, one per field, cost about the sum of their parts
 and the TPU, so one `map` producing both fields from shared neighbourhoods could save up to
 half such a step (less on the GPU, which overlaps the two).
 **Under way:** see the [3c roadmap](roadmap-phase-3c.md).
+
+### Performance
+
+**3-perf. The first three examples, fast on every platform.** A mini-phase without a new
+example, after 3c and before 3d: the waves, the reactions and Lenia reworked, in the library or
+in the examples, so that a later mini-phase never slows down an earlier one. 3c.6 found two
+problems ([reactions](measurements/reaction.md#the-reaction-across-the-machines-in-3c),
+[Lenia](measurements/lenia.md#lenia-across-the-machines)):
+
+- **The reaction's step on GPUs** takes 1.4 to 1.5 times as long as in 3b: 14.2 ms against
+  9.70 on the L4, and 4.99 against 3.50 on the RTX 5070 Ti. It's faster than in 3b on the CPUs
+  and the TPU.
+- **Lenia on the TPU** is slower than on any of the CPUs, 4.46 s a step for Orbium's rule against
+  the M3 Max's 731 ms.
+
+*First:* measure the waves again, since 3c changed the library under them and didn't rerun them.
+*Leads:* the reaction's step as one `map` with two results, which already matches 3b on both
+GPUs (9.47 and 3.49 ms); the kernel by windows and a block's `dot`, 50 times faster than the
+convolution on the TPU; and choosing the StableHLO for the device, whose first version, with
+choosing a plugin's device, is on the branch `phase-3c-post-dev`. That branch also shows what
+doesn't work: leaving `wrapped`'s barrier out on a GPU.
+*Also:* the harness compares each run with the best one recorded for the same machine and flags
+what got slower; and the two tests that fail on a TPU get a tolerance and a sample of cases that
+suit it.
+*Done when:* no example is slower on PJRT than in its best earlier mini-phase on any machine,
+beyond run-to-run variation, and the GPUs and the TPU beat every CPU on all three examples.
 
 ### Element-wise iteration with masking
 
@@ -251,10 +277,6 @@ counts; it tests irregular access harder than anything before it.
   3v) are worth a mini-phase each, or fold into their neighbour's.
 
 ## Work for a later phase
-
-Lowering for the device, which 3c.6's measurements called for, isn't here: it became
-[3c-post-dev](roadmap-phase-3c.md#3c-post-dev-lowering-for-the-device), between 3c.6 and
-3c.7. Its TPU runs skip the suites with `--no-suites`, and the compilation cache below waits.
 
 ### Compiling less on a TPU
 

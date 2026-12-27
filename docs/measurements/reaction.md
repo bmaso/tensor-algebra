@@ -421,12 +421,17 @@ costs something, 1.2 to 2 times filled diffusion's time: a 3 × 3 stencil is che
 copying the border shows, where Lenia's convolutions hide it.
 
 **On the GPUs, the step got 1.4 to 1.5 times slower, though diffusion alone got faster.**
-Wrapping alone is now free, 0.99 and 1.00 times filled diffusion; but in 3b, XLA fused the
-wrapping windows and both `map`s into passes as fast as diffusion alone, and in 3c the
-`optimization_barrier` behind `wrapped`'s border seems to stop it fusing the border into the
-`map`s, so that the bordered field is written out and read twice. One `map` with two results reads it once
-and gets 3b's time back: 3.49 ms on the RTX 5070 Ti against 3b's 3.50, and 9.47 ms on the L4
-against 9.70. The barrier that 3c.1 added for the CPU plugin is the wrong choice on a GPU.
+Wrapping alone is now free, 0.99 and 1.00 times filled diffusion, but the whole step, two
+`map`s, is slower than in 3b. One `map` with two results gets 3b's time back: 3.49 ms on the
+RTX 5070 Ti against 3b's 3.50, and 9.47 ms on the L4 against 9.70.
 
-**One `map` with two results saves 5% to 16% on the CPUs and the TPU,** 29% to 33% on the
-GPUs, for the reason above.
+The cause isn't settled. The first suspect was the `optimization_barrier` behind `wrapped`'s
+border, but an experiment on the L4 the next day (2026-12-26, commit `afb8d37`, on the branch
+`phase-3c-post-dev`) ruled out removing it as the cure: without the barrier coral's step took
+16.1 ms, against 14.2 ms with it in the same run, and wrapped diffusion went back to 1.7 times
+filled diffusion. What fits both results is that the bordered field is stored once and then
+read in full by each of the two `map`s, but that hasn't been confirmed. The mini-phase
+[3-perf](../roadmap-phase-3.md#performance) takes it up.
+
+**One `map` with two results saves 5% to 16% on the CPUs and the TPU,** and 29% to 33% on the
+GPUs, all of what the step lost there.
