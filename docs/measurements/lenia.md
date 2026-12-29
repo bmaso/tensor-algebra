@@ -10,7 +10,7 @@ state on the device and copies it to the host once, at the end:
 - **Orbium's rule,** from a swarm of Orbia as dense as the video's: one 25 × 25 kernel, 625
   weights a cell; 4096 × 4096, 5 steps of warm-up and 50 timed, on PJRT, and 512 × 512 on the
   CPU executor;
-- **M limus:** three channels and 15 kernels of up to 47 × 47, about 22,000 weights a cell;
+- **M limus:** three channels and 15 kernels of up to 47 × 47, 20,159 weights a cell;
   2048 × 2048, 3 and 20, on PJRT, and 256 × 256 on the CPU executor;
 - **the variants** (`LeniaVariants`): the kernel three ways (the composite, its expansion,
   and windows with a block's `dot`) at 1024 × 1024; wrapping three ways (`wrapped`'s border,
@@ -69,7 +69,7 @@ found no problems.
 | limus | CPU executor | 1352.033754 | 3.000000 | -881.070285 | 996.459465 | 463.0370, 332.2497, 556.7471 |
 
 **The rate depends on the work, not the scenario.** Orbium's rule and M limus run at 14 to 17
-billion kernel weights a second on PJRT, though M limus applies 35 times as many weights a
+billion kernel weights a second on PJRT, though M limus applies 32 times as many weights a
 cell: XLA's convolutions keep the M3 Max's cores busy either way. A step of Orbium's rule on
 16.8 million cells takes 0.73 s; one of M limus on 4.2 million cells, 5.3 s.
 
@@ -214,7 +214,7 @@ passes.
 
 **The precision request holds:** the precision check found the one convolution in the
 optimized HLO of Lenia's step at `operand_precision={highest,highest}`, and the check's
-statistics agree with the CPU executor's within 3e-6 of the larger.
+statistics agree with the CPU executor's within 1.5e-5 of the larger, or of 1.
 
 **Wrapping costs nothing measurable** next to the convolution: 100% and 101%.
 
@@ -446,5 +446,7 @@ direct sum's time, windows 2.1 to 2.9 times, wrapping by rolls 6% to 15% over 0 
 edges, and the border built from slices and joins 10% to 17% over rolls. Its check's
 statistics are the same to every digit on all six machines.
 
-**The executors agree everywhere,** every PJRT check within 3e-6 of the larger statistic, the
-TPU's the furthest; the harness's comparison with macOS's, at 1e-4, passes on every machine.
+**The executors agree everywhere,** every PJRT check within 1.5e-5 of the larger statistic, or
+of 1: M limus's on the CPU plugin and the TPU, 1.3e-5 and 1.5e-5, are the furthest, and
+Orbium's and the swarm's are within 1.6e-6. The harness's comparison with macOS's, at 1e-4,
+passes on every machine.

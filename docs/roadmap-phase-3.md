@@ -10,7 +10,9 @@ Each example is also the subject of a post, with video, about how it is written 
 tensor-algebra. So each example's documentation is part of the work, not an afterthought.
 
 **Status:** 3a, the wave equation, is complete ([Waves on a pond](examples/wave.md));
-3b, reaction–diffusion, is complete ([Reaction and diffusion](examples/reaction.md)). The [examples](examples/README.md) page lists every finished example.
+3b, reaction–diffusion, is complete ([Reaction and diffusion](examples/reaction.md)); and 3c,
+Lenia, is complete ([Lenia](examples/lenia.md)). [3-perf](#performance) is next. The
+[examples](examples/README.md) page lists every finished example.
 
 ## How phase 3 is organized
 
@@ -142,7 +144,7 @@ of window elements, so it needs this more than 3b did. Also a `map` with several
 found that a step's two `map`s, one per field, cost about the sum of their parts on every CPU
 and the TPU, so one `map` producing both fields from shared neighbourhoods could save up to
 half such a step (less on the GPU, which overlaps the two).
-**Under way:** see the [3c roadmap](roadmap-phase-3c.md).
+**Done:** see the [3c roadmap](roadmap-phase-3c.md) and [Lenia](examples/lenia.md).
 
 ### Performance
 

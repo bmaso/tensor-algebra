@@ -133,7 +133,7 @@ runs are only checked for staying physical. Quick mode uses 2048 × 2048 on PJRT
 512 × 512 on the CPU executor, with a tenth of the steps, and the check is the same.
 
 **Lenia** runs `LeniaBench`, which times its loop the same way. Lenia's kernels are large,
-625 weights a cell for Orbium's rule and about 22,000 for M limus's 15 kernels, so its grids
+625 weights a cell for Orbium's rule and 20,159 for M limus's 15 kernels, so its grids
 are smaller than the other entries', and each run also reports kernel weights applied a
 second: cells times the kernels' weights a cell, over the time per step.
 

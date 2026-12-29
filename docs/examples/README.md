@@ -24,3 +24,10 @@ wraps around: Gray–Scott chemistry growing coral, the same chemistry with its 
 across the grid to show all its patterns, and predators chasing prey in spirals. One engine,
 with each reaction a pair of formulas plugged in, and each step two `map`s. Mini-phase 3b's
 example.
+
+[![Lenia](lenia/lenia-limus.png)](lenia.md)
+
+**[Lenia](lenia.md).** Life made smooth, in which creatures appear that hold their shape and
+travel: Orbium, a swarm of them, and M limus, whose three channels are held together by fifteen
+kernels. Each step is a large weighted sum for every kernel, and one `map` that writes every
+channel. Mini-phase 3c's example.

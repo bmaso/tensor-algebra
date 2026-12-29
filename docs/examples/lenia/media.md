@@ -1,13 +1,13 @@
 # Lenia: the media
 
-Every picture and video of the [Lenia example](../../roadmap-phase-3c.md), with its caption and
+Every picture and video of the [Lenia example](../lenia.md), with its caption and
 alt text, for the example's page, the pull request and the posts. Each scenario runs on a grid
 that wraps around at its edges, for 20 or 30 seconds at 30 frames a second, in 1024 × 1024
 pixels: Orbium and M limus on 256 × 256 cells at 4 pixels a cell, the swarm on 1024 × 1024 at
 one pixel a cell.
 
 **Where they live:**
-- **The stills** are in this folder.
+- **The stills**, and the picture of M limus's kernels, are in this folder.
 - **Everything else** is in the release
   [`examples-lenia`](https://github.com/bmaso/tensor-algebra/releases/tag/examples-lenia): the
   full videos, the web copies, the highlight clips, the post images and the kernels' pictures.
@@ -82,7 +82,7 @@ torus of 256 × 256 cells, one step a frame with dt = 1, 600 steps in all.
 | `lenia-limus-clip.mp4` | release | 1024 × 1024, 15 s from the start, 230 KB |
 | `lenia-limus-square.png` | release | 1080 × 1080 |
 | `lenia-limus-wide.png` | release | 1200 × 630, rows 243 to 780 |
-| `lenia-limus-kernel.png` | release | 988 × 596, its 15 kernels in Chan's order |
+| [`lenia-limus-kernel.png`](lenia-limus-kernel.png) | here and release | 988 × 596, its 15 kernels in Chan's order |
 
 **Caption:** M limus, a Lenia creature of three interacting channels, each shown in its own
 color: fifteen ring-shaped kernels hold them together as one body travelling a looping path.

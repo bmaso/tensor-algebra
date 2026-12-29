@@ -199,3 +199,22 @@ request is merged.
 Each slice's goals and plan are drafted and approved before it is implemented; each ends with
 the tests run on both executors and the author's Mac, and a commit. Phase 3b's RTX 5070 Ti run
 was taken on 2026-12-25, beside 3c's, and 3b was merged into `phase-3c` on 2026-12-26.
+
+## What 3c found
+
+- **Lenia takes little code.** The step is a line that sums every kernel's neighbourhood and one
+  `map` that writes every channel, the same for one kernel as for fifteen.
+- **The examples' neighbourhoods grew from 9 weights a cell to 20,159,** and large kernels needed
+  a composite: written out as shifted copies, Orbium's kernel takes 4 to 37 times as long on the
+  CPUs and GPUs.
+- **No one way to compute a kernel suits every device.** `convolution` is right for two of the
+  three CPUs and close on the GPUs, and 50 times slower than a `dot` over windows on the TPU, for
+  reasons not established.
+- **A change that helps one example can slow another.** The wrapped border made the reaction's
+  step 1.4 to 1.7 times as fast on the CPUs and the TPU, and 1.4 to 1.5 times slower on the GPUs.
+  The harness didn't flag it, and the waves weren't rerun. Handed to
+  [3-perf](roadmap-phase-3.md#performance).
+- **Copying a creature takes care.** Chan's Python and JavaScript versions number their kernel
+  shapes differently, and 3c.4 first used the wrong one.
+- **Random starts don't always make creatures.** Orbium's rule turns them into nothing or chaos,
+  so the soup became a swarm.

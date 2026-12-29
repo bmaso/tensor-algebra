@@ -100,10 +100,10 @@ rounding alone set the unstable background cycling, and spirals broke up within 
 
 ## What the example asks of tensor-algebra
 
-**A grid without edges.** `windows` takes `wrap = true`, and each window element becomes a
-`roll`, a cyclic shift built from two slices joined in the other order. Both are views on the
-CPU executor. See [Windows](../guide.md#windows-blocks-and-positions) and
-[`roll`](../operations.md#roll).
+**A grid without edges.** `windows` takes `wrap = true`. As built for this example, each window
+element became a `roll`, a cyclic shift built from two slices joined in the other order; since
+mini-phase 3c, the windows read one bordered copy of the grid instead. See [Windows](../guide.md#windows-blocks-and-positions) and
+[`wrapped`](../operations.md#wrapped).
 
 **Reactions as formulas.** A `Reaction` gives each field's rate of change as a formula of the
 cell's `u`, `v` and position. The engine adds diffusion and takes the steps, so Gray–Scott and
@@ -129,7 +129,10 @@ six machines.
 - **Wrapping around is costly through XLA,** 1.6 to 4.8 times as much as filling beyond the
   edges, and nearly free on the CPU executor. Each window element is its own `roll`, joining
   slices of the whole grid, and XLA doesn't fuse those joins into the stencil's pass as it
-  fuses ordinary shifts. An upcoming development phase will address it.
+  fuses ordinary shifts. Mini-phase 3c, for [Lenia](lenia.md), gave `windows` a border copied
+  once instead. That made coral's step 1.4 to 1.7 times faster on the CPUs and the TPU, but 1.4
+  to 1.5 times slower on the GPUs, which an upcoming development phase will address
+  ([the runs](../measurements/reaction.md#the-reaction-across-the-machines-in-3c)).
 - **A start that overflowed.** Timing each field's `map` alone, with the other field held, sent
   `v` to infinity from coral's patches, since nothing used up the `U` it feeds on. The
   variants now start from the uniform state, which costs the same and stays finite.
@@ -205,8 +208,10 @@ that each variant changes only what it should.
 ## The numbers
 
 Each scenario's step at 8192 × 8192 cells (67 million) on PJRT, with the state on the device,
-and how much longer diffusion takes wrapping around than with 0 beyond the edges
-([all the numbers](../measurements/reaction.md)):
+and how much longer diffusion takes wrapping around than with 0 beyond the edges, as measured in
+mini-phase 3b, before `windows` changed
+([all the numbers](../measurements/reaction.md), and
+[the same runs in 3c](../measurements/reaction.md#the-reaction-across-the-machines-in-3c)):
 
 | Machine | Plugin | Coral | Pearson's map | Spirals | Wrapping's cost |
 |---|---|---|---|---|---|
