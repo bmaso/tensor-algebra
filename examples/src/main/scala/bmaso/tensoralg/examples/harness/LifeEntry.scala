@@ -31,7 +31,7 @@ object LifeEntry extends Entry:
     line.startsWith("compiled in") || line.startsWith("warm-up:") || line.contains(" generations in ") ||
       line.startsWith("final grid:") || line.contains("Exception") || line.startsWith("\tat ")
 
-  /** The final-grid hashes of the full comparison on macOS (docs/measurements.md): every
+  /** The final-grid hashes of the full comparison on macOS (docs/measurements/life.md): every
     * machine must give the same. */
   val Expected: Map[String, String] = Map("pjrt" -> "b20e1765cadb8f4c", "cpu" -> "bf4fc3e7ec3c8f94")
 
@@ -52,7 +52,7 @@ object LifeEntry extends Entry:
   /** `1 generation`, `20 generations`. */
   def generations(n: Int): String = if n == 1 then "1 generation" else s"$n generations"
 
-  /** A row of `docs/measurements.md`'s Life table, from a run's `LifeMain --json` fields. */
+  /** A row of `docs/measurements/life.md`'s table, from a run's `LifeMain --json` fields. */
   def tableRow(run: Run, fields: Map[String, Option[String]]): String =
     def f(k: String) = fields.get(k).flatten
     def ms(k: String) = Entry.millis(f(k).flatMap(_.toDoubleOption))

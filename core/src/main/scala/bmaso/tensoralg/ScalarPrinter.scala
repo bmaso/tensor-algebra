@@ -24,11 +24,19 @@ private[tensoralg] object ScalarPrinter:
 
   /** @param paramName the name each parameter index is written as */
   def render(formula: Scalar[?], paramName: Int => String = letter): String =
-    val nodes = ScalarNodes.inOrder(formula)
+    renderAll(List((formula, "")), paramName)
+
+  /** Several formulas, each after its label and a colon (or alone, for an empty label), with
+    * the nodes they share, within one or between them, named once by `let`s before them all. */
+  def renderAll(formulas: List[(Scalar[?], String)], paramName: Int => String = letter): String =
+    val roots = formulas.map(_._1)
+    val nodes = ScalarNodes.inOrderAll(roots)
     val uses  = new java.util.IdentityHashMap[Scalar[?], Integer]()
-    nodes.foreach(_.kids.foreach(k => uses.put(k, Integer.valueOf(Option(uses.get(k)).fold(0)(_.intValue) + 1))))
+    def use(k: Scalar[?]): Unit = uses.put(k, Integer.valueOf(Option(uses.get(k)).fold(0)(_.intValue) + 1))
+    nodes.foreach(_.kids.foreach(use))
+    roots.foreach(use)
     def shared(s: Scalar[?]): Boolean =
-      (s ne formula) && Option(uses.get(s)).exists(_.intValue > 1) && !s.isInstanceOf[ScalarParam[?]] &&
+      Option(uses.get(s)).exists(_.intValue > 1) && !roots.exists(_ eq s) && !s.isInstanceOf[ScalarParam[?]] &&
         !s.isInstanceOf[ScalarLiteral[?]] && !s.isInstanceOf[ScalarPosition]
     val names = new java.util.IdentityHashMap[Scalar[?], String]()
     val lets  = scala.collection.mutable.ArrayBuffer.empty[String]
@@ -38,7 +46,11 @@ private[tensoralg] object ScalarPrinter:
         lets += s"let $name = ${expression(s, names, paramName)._1}"
         names.put(s, name)
     }
-    (lets :+ expression(formula, names, paramName)._1).mkString("; ")
+    val results = formulas.map { (f, label) =>
+      val text = expression(f, names, paramName)._1
+      if label.isEmpty then text else s"$label: $text"
+    }
+    (lets ++ results).mkString("; ")
 
   /** `s` written out, with its precedence level, using the names of shared nodes. */
   private def expression(

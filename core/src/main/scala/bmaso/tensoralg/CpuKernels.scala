@@ -212,6 +212,69 @@ private[tensoralg] object CpuKernels:
         }
       }
 
+  /** `dst` = the weighted sum of `terms`, each a view of `dst`'s shape: for each element,
+    * `w(0)·t(0)`, then `+ w(j)·t(j)` for each later term in turn, in the element type, which
+    * is a left fold over the terms, as `crossCorrelate`'s expansion computes it. The weights
+    * are `kernel`'s elements in layout order, one per term, read when the job is made.
+    *
+    * Precondition: `dst` is newly allocated, with each term's shape; `kernel` has as many
+    * elements as there are terms.
+    */
+  def weightedSum(terms: List[ViewTree], kernel: ViewTree, memory: Memory, dst: HostTensor[?]): Job =
+    val kind    = dst.elemType.kind
+    val weights = elementsOf(kernel, memory, kind)
+    val rows    = new Rows(dst.shape)
+    val rowStr  = if dst.shape.support.isEmpty then 0L else dst.layout.stride(rows.rowDim)
+    val others  = rows.others.map(dst.layout.stride)
+    val trees   = terms.toArray
+    val buf     = ArrayBuffer.empty[Piece]
+    val seg     = dst.segment
+    Job(rows.count, rows.rowLen * trees.length) { (from, until) =>
+      forEachRow(rows.sizes, from, until) { c =>
+        var dstPos = 0L
+        var k      = 0
+        while k < c.length do
+          dstPos += c(k) * others(k)
+          k += 1
+        var j = 0
+        while j < trees.length do
+          buf.clear()
+          Piece.of(trees(j), memory, rows.rowDim, Coords(rows.others, c), 0L, rows.rowLen, buf)
+          var offset = 0L
+          buf.foreach { p =>
+            WeightedLoops.add(kind, j == 0, weights, j, p.segment, p.pos, p.stride, seg, dstPos + offset * rowStr, rowStr, p.length)
+            offset += p.length
+          }
+          j += 1
+      }
+    }
+
+  /** The elements of `tree` in layout order, as primitives: an `Array[Float]` for `F32`, an
+    * `Array[Double]` for `F64`, an `Array[Long]` for `I64` and an `Array[Int]` otherwise. */
+  private def elementsOf(tree: ViewTree, memory: Memory, kind: ElemKind): AnyRef =
+    val shape = tree.shape
+    val n     = shape.elementCount.toInt
+    val rows  = new Rows(shape)
+    val buf   = ArrayBuffer.empty[Piece]
+    val out: AnyRef = kind match
+      case ElemKind.F32 => new Array[Float](n)
+      case ElemKind.F64 => new Array[Double](n)
+      case ElemKind.I64 => new Array[Long](n)
+      case _            => new Array[Int](n)
+    var at = 0
+    forEachRow(rows.sizes, 0L, rows.count) { c =>
+      buf.clear()
+      Piece.of(tree, memory, rows.rowDim, Coords(rows.others, c), 0L, rows.rowLen, buf)
+      buf.foreach { p =>
+        var x = 0L
+        while x < p.length do
+          WeightedLoops.read(kind, p.segment, p.pos + x * p.stride, out, at)
+          at += 1
+          x += 1
+      }
+    }
+    out
+
   /** `dst` = whether `a op b` holds for each pair of elements, as `Bool` bytes 0 and 1. `a`
     * and `b` have element type `et`.
     *
@@ -219,7 +282,7 @@ private[tensoralg] object CpuKernels:
     */
   def compare(a: ViewTree, b: ViewTree, memory: Memory, et: ElemType[?], op: Comparison, dst: HostTensor[?]): Job =
     val kind = et.kind
-    elementwise(List(a, b), memory, dst) { (cs, x, n, dstPos, dstStride, _) =>
+    elementwise(List(a, b), memory, dst, dst.shape) { (cs, x, n, dstPos, dstStride, _) =>
       CompareLoops.run(
         kind, op,
         cs(0).segment, cs(0).pos(x), cs(0).stride,
@@ -234,7 +297,7 @@ private[tensoralg] object CpuKernels:
     */
   def select(p: ViewTree, onTrue: ViewTree, onFalse: ViewTree, memory: Memory, dst: HostTensor[?]): Job =
     val elem = dst.elemType.byteSize
-    elementwise(List(p, onTrue, onFalse), memory, dst) { (cs, x, n, dstPos, dstStride, _) =>
+    elementwise(List(p, onTrue, onFalse), memory, dst, dst.shape) { (cs, x, n, dstPos, dstStride, _) =>
       SelectLoops.run(
         elem,
         cs(0).segment, cs(0).pos(x), cs(0).stride,
@@ -249,20 +312,23 @@ private[tensoralg] object CpuKernels:
     *
     * Precondition: `dst` is newly allocated, with the result's shape and element type.
     */
-  def map(sources: List[ViewTree], memory: Memory, evaluator: MapEvaluator, dst: HostTensor[?]): Job =
+  def map(sources: List[ViewTree], memory: Memory, evaluator: MapEvaluator, dst: HostTensor[?], result: Shape): Job =
     val instance  = evaluator.instance()
     val segments  = new Array[MemorySegment](sources.size)
     val positions = new Array[Long](sources.size)
     val strides   = new Array[Long](sources.size)
-    val rows      = new Rows(dst.shape)
-    elementwise(sources, memory, dst) { (cs, x, n, dstPos, dstStride, coords) =>
+    val iterated  = Shape(dst.shape.support.toList.filterNot(result.support.contains).map(d => d := dst.shape(d))*)
+    val rows      = new Rows(iterated)
+    // each result's offset in `dst`, from the element of the iterated shape it is computed at
+    val offsets   = result.indices.map(i => result.support.iterator.map(d => i(d) * dst.layout.stride(d)).sum).toArray
+    elementwise(sources, memory, dst, iterated) { (cs, x, n, dstPos, dstStride, coords) =>
       var k = 0
       while k < cs.length do
         segments(k) = cs(k).segment
         positions(k) = cs(k).pos(x)
         strides(k) = cs(k).stride
         k += 1
-      instance.run(segments, positions, strides, n, dst.segment, dstPos, dstStride, rows.rowDim, x, rows.others, coords)
+      instance.run(segments, positions, strides, n, dst.segment, dstPos, dstStride, offsets, rows.rowDim, x, rows.others, coords)
     }
 
   /** A job computing each element of `dst` from the elements at the same index of `sources`,
@@ -270,11 +336,11 @@ private[tensoralg] object CpuKernels:
     * `x + n` of the current row, which lie in one piece of every source (each cursor's
     * `segment`, `pos(x)` and `stride`), writing them to `dst` from position `dstPos`;
     * `coords` are the row's coordinates along the dimensions other than the row's. */
-  private def elementwise(sources: List[ViewTree], memory: Memory, dst: HostTensor[?])(
+  private def elementwise(sources: List[ViewTree], memory: Memory, dst: HostTensor[?], iterated: Shape)(
       run: (Array[RowCursor], Long, Long, Long, Long, Array[Long]) => Unit
   ): Job =
-    val rows     = new Rows(dst.shape)
-    val rowStr   = if dst.shape.support.isEmpty then 0L else dst.layout.stride(rows.rowDim)
+    val rows     = new Rows(iterated)
+    val rowStr   = if iterated.support.isEmpty then 0L else dst.layout.stride(rows.rowDim)
     val otherStr = rows.others.map(dst.layout.stride)
     val trees    = sources.toArray
     val cursors  = trees.map(_ => new RowCursor(ArrayBuffer.empty[Piece]))
@@ -689,3 +755,71 @@ private object GatherLoops:
       x += 1
 
 end GatherLoops
+
+/** The loops of [[CpuKernels.weightedSum]], one per element kind, on primitive values:
+  * integers wrap, as the scalar language's do. */
+private object WeightedLoops:
+  import java.lang.foreign.ValueLayout.{JAVA_BYTE, JAVA_DOUBLE, JAVA_FLOAT, JAVA_INT, JAVA_LONG}
+
+  /** Element `pos` of `seg` into element `at` of `out`, an array as [[CpuKernels]]'s
+    * `elementsOf` makes. */
+  def read(kind: ElemKind, seg: MemorySegment, pos: Long, out: AnyRef, at: Int): Unit = kind match
+    case ElemKind.F32 => out.asInstanceOf[Array[Float]](at) = seg.get(JAVA_FLOAT, pos * 4L)
+    case ElemKind.F64 => out.asInstanceOf[Array[Double]](at) = seg.get(JAVA_DOUBLE, pos * 8L)
+    case ElemKind.I64 => out.asInstanceOf[Array[Long]](at) = seg.get(JAVA_LONG, pos * 8L)
+    case ElemKind.I32 => out.asInstanceOf[Array[Int]](at) = seg.get(JAVA_INT, pos * 4L)
+    case _            => out.asInstanceOf[Array[Int]](at) = seg.get(JAVA_BYTE, pos) & 0xff
+
+  /** `n` elements of `dst` from `dp`, stride `ds`: each `w·s`, with `first`, or itself plus
+    * `w·s`, where `s` is the element of `src` from `sp`, stride `ss`, and `w` weight `j`. */
+  def add(
+      kind: ElemKind, first: Boolean, weights: AnyRef, j: Int,
+      src: MemorySegment, sp: Long, ss: Long, dst: MemorySegment, dp: Long, ds: Long, n: Long
+  ): Unit =
+    var i = 0L
+    kind match
+      case ElemKind.F32 =>
+        val w = weights.asInstanceOf[Array[Float]](j)
+        if first then
+          while i < n do
+            dst.set(JAVA_FLOAT, (dp + i * ds) * 4L, src.get(JAVA_FLOAT, (sp + i * ss) * 4L) * w)
+            i += 1
+        else
+          while i < n do
+            val at = (dp + i * ds) * 4L
+            dst.set(JAVA_FLOAT, at, dst.get(JAVA_FLOAT, at) + src.get(JAVA_FLOAT, (sp + i * ss) * 4L) * w)
+            i += 1
+      case ElemKind.F64 =>
+        val w = weights.asInstanceOf[Array[Double]](j)
+        if first then
+          while i < n do
+            dst.set(JAVA_DOUBLE, (dp + i * ds) * 8L, src.get(JAVA_DOUBLE, (sp + i * ss) * 8L) * w)
+            i += 1
+        else
+          while i < n do
+            val at = (dp + i * ds) * 8L
+            dst.set(JAVA_DOUBLE, at, dst.get(JAVA_DOUBLE, at) + src.get(JAVA_DOUBLE, (sp + i * ss) * 8L) * w)
+            i += 1
+      case ElemKind.I64 =>
+        val w = weights.asInstanceOf[Array[Long]](j)
+        while i < n do
+          val at = (dp + i * ds) * 8L
+          val v  = src.get(JAVA_LONG, (sp + i * ss) * 8L) * w
+          dst.set(JAVA_LONG, at, if first then v else dst.get(JAVA_LONG, at) + v)
+          i += 1
+      case ElemKind.I32 =>
+        val w = weights.asInstanceOf[Array[Int]](j)
+        while i < n do
+          val at = (dp + i * ds) * 4L
+          val v  = src.get(JAVA_INT, (sp + i * ss) * 4L) * w
+          dst.set(JAVA_INT, at, if first then v else dst.get(JAVA_INT, at) + v)
+          i += 1
+      case _ =>
+        val w = weights.asInstanceOf[Array[Int]](j)
+        while i < n do
+          val at = dp + i * ds
+          val v  = (src.get(JAVA_BYTE, sp + i * ss) & 0xff) * w
+          dst.set(JAVA_BYTE, at, (if first then v else (dst.get(JAVA_BYTE, at) & 0xff) + v).toByte)
+          i += 1
+
+end WeightedLoops

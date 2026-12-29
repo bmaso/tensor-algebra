@@ -100,6 +100,32 @@ object Frames:
       val sums = field.reduceWindow(Shape(_X := k, _Y := k), step = Shape(_X := k, _Y := k), offset = Some(Offset.zero))(Sum)
       map(sums)(s => s * (1.0 / (k.toDouble * k)))
 
+  /** Several fields mixed into one frame: `stacked` holds them along `along`, each from 0 to 1,
+    * and each pixel is `background` plus each field's value times its color's difference from
+    * the background, each channel rounded and kept within 0 to 255. Where the values sum to more
+    * than 1 they are scaled to sum to 1, so that where fields overlap their colors blend rather
+    * than add up to white. Each cell becomes `zoom × zoom` pixels.
+    *
+    * @throws IllegalArgumentException if there isn't one color per field, `zoom` is less than
+    *   1, or the fields aren't 2-D with numeric sizes
+    */
+  def mixed(stacked: Expr[F32], along: Dim, colors: List[Rgb], background: Rgb, zoom: Int): Expr[U8] =
+    val count = stacked.shape.entries.collectFirst { case (d, SizeTerm.Fixed(k)) if d == along => k.toInt }.getOrElse(1)
+    require(colors.size == count, s"mixed needs a color for each of the $count fields, but there are ${colors.size}")
+    val planes = List[Rgb => Int](_.r, _.g, _.b).map { channel =>
+      val base  = channel(background).toDouble
+      val plane = map(stacked.over(_X, _Y)) { b =>
+        val values = colors.indices.map(k => b(along := k))
+        val total  = values.reduceLeft(_ + _).max(1.0)
+        val mix    = colors.zip(values).map((c, v) => v * (channel(c) - base)).reduceLeft(_ + _)
+        ((mix / total + base) + 0.5).floor.max(0.0).min(255.0).cast[U8]
+      }
+      val big    = upscale(plane, zoom)
+      val (w, h) = sizes(big, "mixed")
+      big.reshape(Shape(_Y := w, _Z := h))
+    }
+    planes.head.join(_X, planes.tail*)
+
   /** `field` scaled up by `k`: each cell becomes a block of `k × k` cells of its value.
     *
     * @throws IllegalArgumentException if `k` is less than 1

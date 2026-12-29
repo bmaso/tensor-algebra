@@ -276,7 +276,11 @@ private[tensoralg] final class ScalarCast[T](val a: Scalar[?], val elemType: Ele
 
 /** A formula's nodes, each once, in dependency order (every node after the nodes it uses). */
 private[tensoralg] object ScalarNodes:
-  def inOrder(root: Scalar[?]): List[Scalar[?]] =
+  def inOrder(root: Scalar[?]): List[Scalar[?]] = inOrderAll(List(root))
+
+  /** The nodes of several formulas, each once even where formulas share it, in dependency
+    * order: the first formula's, then the nodes of the second it doesn't share, and so on. */
+  def inOrderAll(roots: Seq[Scalar[?]]): List[Scalar[?]] =
     val seen  = new java.util.IdentityHashMap[Scalar[?], Unit]()
     val order = scala.collection.mutable.ArrayBuffer.empty[Scalar[?]]
     def visit(s: Scalar[?]): Unit =
@@ -284,13 +288,17 @@ private[tensoralg] object ScalarNodes:
         seen.put(s, ())
         s.kids.foreach(visit)
         order += s
-    visit(root)
+    roots.foreach(visit)
     order.toList
 
   /** `root` with each node `f` maps to a replacement replaced, and every node above a
     * replaced node rebuilt; nodes untouched by a replacement are kept, so shared nodes stay
     * shared. */
   def substitute(root: Scalar[?], f: Scalar[?] => Option[Scalar[?]]): Scalar[?] =
+    substituteAll(List(root), f).head
+
+  /** [[substitute]] over several formulas at once, so nodes they share stay shared. */
+  def substituteAll(roots: List[Scalar[?]], f: Scalar[?] => Option[Scalar[?]]): List[Scalar[?]] =
     val done = new java.util.IdentityHashMap[Scalar[?], Scalar[?]]()
     def go(s: Scalar[?]): Scalar[?] =
       val known = done.get(s)
@@ -304,7 +312,7 @@ private[tensoralg] object ScalarNodes:
         }
         done.put(s, out)
         out
-    go(root)
+    roots.map(go)
 
   private def rebuild(s: Scalar[?], k: List[Scalar[?]]): Scalar[?] = s match
     case u: ScalarUnary[?]   => new ScalarUnary(u.op, k(0).asInstanceOf[Scalar[Any]])

@@ -48,12 +48,16 @@ trait Entry:
   /** Which of a run's output lines are shown as well as logged. */
   def lineShown(line: String): Boolean
 
+  /** Whether `run` may fail without that being a problem: a run that needs more memory than
+    * some machines have, whose failure the tables report as skipped. None, by default. */
+  def mayFail(run: Run): Boolean = false
+
   /** What's wrong with the runs' results, apart from runs that failed: an empty list if
     * everything agrees. In quick mode, the comparisons with macOS's full runs are left out. */
   def problems(outcomes: List[Outcome], quick: Boolean): List[String]
 
   /** The entry's tables in `results.md`, as Markdown lines, in the format of
-    * docs/measurements.md. */
+    * the pages under docs/measurements/. */
   def tables(outcomes: List[Outcome]): List[String]
 
 end Entry
@@ -61,7 +65,7 @@ end Entry
 object Entry:
 
   /** The entries, in the order they run. */
-  val all: List[Entry] = List(LifeEntry, WaveEntry, ReactionEntry)
+  val all: List[Entry] = List(LifeEntry, WaveEntry, ReactionEntry, LeniaEntry)
 
   /** A time in milliseconds: `1,108 ms`, `13.6 ms`, or `–` for none; with `fine`, two
     * decimals under 10 ms, `1.44 ms`. */

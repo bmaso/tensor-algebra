@@ -8,7 +8,7 @@ import java.nio.file.Path
 /** The harness's reaction entry: its runs, their arguments, its checks and its tables. */
 class ReactionEntrySpec extends FunSuite:
 
-  private val variants = List("full", "only-u", "only-v", "diffusion-wrapped", "diffusion-filled").map("variant-" + _)
+  private val variants = List("full", "only-u", "only-v", "diffusion-wrapped", "diffusion-filled", "one-map").map("variant-" + _)
 
   test("the full runs: the scenarios and the variants on PJRT, the variants on the CPU executor, then the check"):
     val runs = ReactionEntry.runs(quick = false)
@@ -19,14 +19,14 @@ class ReactionEntrySpec extends FunSuite:
     )
     assertEquals(runs.head, Run("pjrt", "coral", 8192, 50, 1000))
     assertEquals(runs(3), Run("pjrt", "variant-full", 8192, 50, 1000))
-    assertEquals(runs(8), Run("cpu", "variant-full", 2048, 2, 20))
+    assertEquals(runs(9), Run("cpu", "variant-full", 2048, 2, 20))
     assertEquals(runs.last, Run("cpu", "check-spirals", 512, 100, 400))
 
   test("quick runs are smaller, and the check is the same"):
     val quick = ReactionEntry.runs(quick = true)
     assertEquals(quick.head, Run("pjrt", "coral", 2048, 5, 100))
-    assertEquals(quick(8), Run("cpu", "variant-full", 512, 1, 5))
-    assertEquals(quick.drop(13), ReactionEntry.runs(quick = false).drop(13))
+    assertEquals(quick(9), Run("cpu", "variant-full", 512, 1, 5))
+    assertEquals(quick.drop(15), ReactionEntry.runs(quick = false).drop(15))
 
   test("each run's arguments for ReactionBench"):
     val json = Path.of("r/runs/reaction-x.json")

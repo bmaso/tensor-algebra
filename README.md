@@ -5,24 +5,27 @@ them on different hardware. A program is an inspectable graph of a small core of
 written once for any problem size; an executor binds the sizes, plans the work and runs it,
 inside cats-effect.
 
-**Status:** phase 2 is complete, and phase 3, a series of worked examples, is under way; its
-first mini-phase, the wave example, is complete. There are two executors: a single-threaded
+**Status:** phase 2 is complete, and phase 3, a series of worked examples, is under way, with
+its first three complete. There are two executors: a single-threaded
 CPU executor, the reference every other result is checked against, and a PJRT executor, which
 translates programs to StableHLO and runs them through XLA on CPUs, NVIDIA GPUs and Google
-TPUs. Twelve core operations, a composite and helpers, among them `map` for element-wise
+TPUs. Twelve core operations, composites and helpers, among them `map` for element-wise
 formulas, with windows and blocks for stencils; loops that keep their state on the device;
-and three [worked examples](docs/examples/README.md): Conway's Game of Life, waves on a pond,
-and reaction and diffusion.
+and four [worked examples](docs/examples/README.md): Conway's Game of Life, waves on a pond,
+reaction and diffusion, and Lenia.
 
-| Platform | PJRT plugin | Tested | Life, loop version, 10,000 × 10,000 | Waves, double slit, 8192 × 8192 | Reaction, coral, 8192 × 8192 |
-|---|---|---|---|---|---|
-| macOS on Apple silicon | XLA's CPU plugin | every slice, by hand | 13.6 ms per generation (M3 Max) | 17.3 ms per step (M3 Max) | 46.1 ms per step (M3 Max) |
-| Linux on x86-64 | XLA's CPU plugin | every push, in CI | 7.5 ms (EC2 c7i, Intel) | 29.0 ms (EC2 c7i, Intel) | 146.7 ms (EC2 c7i, Intel) |
-| NVIDIA GPUs on Linux | JAX's CUDA plugin | by hand | 1.1 ms (RTX 5070 Ti), 3.5 ms (L4) | 3.01 ms (RTX 5070 Ti), 8.55 ms (L4) | 3.50 ms (RTX 5070 Ti), 9.70 ms (L4) |
-| Google Cloud TPUs | Google's `libtpu` | by hand | 1.8 ms (TPU v5e) | 6.05 ms (TPU v5e) | 22.4 ms (TPU v5e) |
+| Platform | PJRT plugin | Tested | Life, loop version, 10,000 × 10,000 | Waves, double slit, 8192 × 8192 | Reaction, coral, 8192 × 8192 | Lenia, M limus, 2048 × 2048 |
+|---|---|---|---|---|---|---|
+| macOS on Apple silicon | XLA's CPU plugin | every slice, by hand | 13.6 ms per generation (M3 Max) | 17.3 ms per step (M3 Max) | 26.9 ms per step (M3 Max) | 5,252 ms per step (M3 Max) |
+| Linux on x86-64 | XLA's CPU plugin | every push, in CI | 7.5 ms (EC2 c7i, Intel) | 29.0 ms (EC2 c7i, Intel) | 89.9 ms (EC2 c7i, Intel) | 3,374 ms (EC2 c7i, Intel) |
+| NVIDIA GPUs on Linux | JAX's CUDA plugin | by hand | 1.1 ms (RTX 5070 Ti), 3.5 ms (L4) | 3.01 ms (RTX 5070 Ti), 8.55 ms (L4) | 4.99 ms (RTX 5070 Ti), 14.2 ms (L4) | 70.7 ms (RTX 5070 Ti), 135 ms (L4) |
+| Google Cloud TPUs | Google's `libtpu` | by hand | 1.8 ms (TPU v5e) | 6.05 ms (TPU v5e) | 13.3 ms (TPU v5e) | 29,743 ms (TPU v5e) |
 
-Every platform passes the whole test suite and computes the same results, with the few
-exceptions in [Differences between platforms](docs/guide.md#differences-between-platforms).
+Every platform computes the same results, with the few exceptions in
+[Differences between platforms](docs/guide.md#differences-between-platforms), and all but the
+TPU pass the whole test suite. On the TPU two tests fail: one compiles too many
+programs to finish in its 10 minutes, and one finds Lenia's rounding just outside a tolerance
+chosen for CPUs.
 [Platforms](docs/platforms.md) says how to set each one up, and
 [Measurements](docs/measurements.md) has the numbers.
 
@@ -104,8 +107,8 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
   [Element types](docs/guide.md#element-types)
 - **Programs are data.** Operations build nodes of a graph (the core operations `translate`,
   `slice`, `broadcast`, `reshape`, `pivot`, `join`, `reduce`, `cast`, `gather`, `compare`,
-  `select` and `map`; the composite `reduceWindow`, which executors implement directly; and the
-  helpers `windows`, `roll`, `matmul` and `crossCorrelate`), checked as they are
+  `select` and `map`; the composites `reduceWindow`, `wrapped` and `crossCorrelate`, which executors implement
+  directly; and the helpers `windows`, `roll` and `matmul`), checked as they are
   written. Building a program computes nothing.
 - **Formulas, once per element.** `map(u, prev, lap)((u, p, l) => u * 2.0 - p + l * 0.25)`
   writes element-wise arithmetic as a Scala lambda over symbolic scalars, which builds a
@@ -135,13 +138,14 @@ can. [The PJRT executor](docs/guide.md#the-pjrt-executor) in the guide has more,
 - [Operations reference](docs/operations.md): every operation, with its rules, errors, an
   example, and what the PJRT executor translates it into.
 - [Examples](docs/examples/README.md): worked examples, each a complete program explained:
-  [Life, step by step](docs/examples/life.md), and [waves on a pond](docs/examples/wave.md).
+  [Life, step by step](docs/examples/life.md), [waves on a pond](docs/examples/wave.md),
+  [reaction and diffusion](docs/examples/reaction.md), and [Lenia](docs/examples/lenia.md).
 - [Platforms](docs/platforms.md): the PJRT plugin for each platform, where it comes from and
   what it needs.
 - [Making videos](docs/video.md): coloring a simulation's grids with tensor programs, and
   writing them as an MP4 with `ffmpeg`.
-- [Measurements](docs/measurements.md): Life's and the waves' timings on each executor and
-  machine, and [the harness](docs/harness.md) that takes them on a new machine.
+- [Measurements](docs/measurements.md): every example's timings on each executor and
+  machine, a page each, and [the harness](docs/harness.md) that takes them on a new machine.
 - [Design principles](docs/design-principles.md): how the API is designed, above all a small
   core that defines meaning, and named composites that executors may implement directly.
 - Roadmaps for [phase 1](docs/roadmap-phase-1.md), [phase 2](docs/roadmap-phase-2.md) and

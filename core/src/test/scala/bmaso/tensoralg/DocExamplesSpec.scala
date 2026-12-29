@@ -275,8 +275,19 @@ class DocExamplesSpec extends CatsEffectSuite:
       "crossCorrelate needs a kernel of known size, but its shape is {_X: n}"
     )
     assertEquals(message(grid.crossCorrelate(i32(v(2))(1, 1))), "crossCorrelate needs an offset for a kernel of even size 2 along _X")
+    val g2 = Input[I32]("g", v(2))
+    assertEquals(message(g2.crossCorrelate(k, fill = 1, wrap = true)), "crossCorrelate wraps around or fills beyond the edges, not both")
+    assertEquals(
+      message(Input[I32]("g", ShapeExpr(_X := Size("n"))).crossCorrelate(k, wrap = true)),
+      "crossCorrelate with wrap needs known sizes, but the tensor has size n along _X"
+    )
+    assertEquals(
+      message(g2.crossCorrelate(k, offset = Some(Offset(_X := 1)), wrap = true)),
+      "a kernel that wraps around can reach at most the tensor's size beyond an edge, but along _X it reaches 3 cells and the size is 2"
+    )
     check(v4.crossCorrelate(k), List(210, 321, 432, 43)) *>
       check(v4.crossCorrelate(k, offset = Some(Offset.zero)), List(321, 432, 43, 4)) *>
+      check(v4.crossCorrelate(k, wrap = true), List(214, 321, 432, 143)) *>
       check(i32(m(3, 3))((0 until 9)*).crossCorrelate(i32(m(3, 3))(0, 1, 2, 2, 1, 0, 0, 0, 1)), List(4, 6, 4, 12, 23, 15, 17, 33, 27))
 
   test("operations.md › Element-wise arithmetic from join and reduce"):

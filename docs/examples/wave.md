@@ -276,7 +276,7 @@ both executors, which must agree.
 ## The numbers
 
 Each step of the double slit at 8192 × 8192 cells (67 million), and the bare stencil written
-three ways, on PJRT, with the state on the device ([all the numbers](../measurements.md#the-wave-example)):
+three ways, on PJRT, with the state on the device ([all the numbers](../measurements/waves.md)):
 
 | Machine | Plugin | Double slit | Stencil: block | Ten operands | Reduced windows |
 |---|---|---|---|---|---|

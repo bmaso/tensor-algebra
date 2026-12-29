@@ -4,7 +4,13 @@
 # checks it, and takes the plugin out of it, once; finds or installs a JDK; then runs
 # bin/harness with the plugin.
 #
-#   env/tpu.sh [--quick] [--no-suites] [--entries life,wave,reaction] [--name NAME] [--out DIR]
+#   env/tpu.sh [--quick] [--no-suites] [--entries life,wave,reaction,lenia] [--name NAME] [--out DIR]
+#   env/tpu.sh --precision-check DIR
+#
+# --precision-check runs Lenia's step briefly with XLA dumping the HLO it compiles into DIR/hlo,
+# and writes to DIR/precision.txt the convolutions XLA kept, each with its operand precision:
+# crossCorrelate asks for the highest, and a TPU that honours it shows
+# operand_precision={highest,highest}.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -57,6 +63,29 @@ with zipfile.ZipFile(sys.argv[1]) as z, z.open('libtpu/libtpu.so') as src, open(
 fi
 
 export TENSORALG_PJRT_PLUGIN="$plugin"
+
+if [[ "${1:-}" == --precision-check ]]; then
+  out="${2:?--precision-check needs a directory}"
+  mkdir -p "$out/hlo"
+  XLA_FLAGS="--xla_dump_to=$out/hlo --xla_dump_hlo_as_text" \
+    java --enable-native-access=ALL-UNNAMED -cp "$root/lib/*" bmaso.tensoralg.examples.lenia.LeniaBench \
+    --scenario orbium-rule --size 256 --executor pjrt --warmup 1 --steps 2 > "$out/run.log" 2>&1
+  {
+    echo "Convolutions in the optimized HLO of Lenia's step, Orbium's rule at 256 x 256, on ${type:-a TPU}:"
+    grep -h -o ' convolution(.*' "$out"/hlo/*after_optimizations.txt | grep -o 'operand_precision={[^}]*}' | sort | uniq -c || true
+    if grep -q -h ' convolution(' "$out"/hlo/*after_optimizations.txt; then
+      if grep -h ' convolution(' "$out"/hlo/*after_optimizations.txt | grep -v -q 'operand_precision={highest,highest}'; then
+        echo "PROBLEM: a convolution without operand_precision={highest,highest}"
+      else
+        echo "every convolution at the highest precision"
+      fi
+    else
+      echo "no convolution found: XLA may have rewritten it; see $out/hlo"
+    fi
+  } | tee "$out/precision.txt"
+  exit 0
+fi
+
 # recorded in the results
 export TENSORALG_TPU_TYPE="${type:-unknown}"
 exec "$root/bin/harness" --name "tpu-${type:-unknown}" "$@"

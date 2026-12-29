@@ -60,10 +60,23 @@ private[pjrt] object StableHlo:
   val UnrolledWindowLimit: Long = 32L
 
   /** The module for `program`, with each node's concrete shape in `shapes`. */
+  /** Kernels of more elements than this are correlated by a `convolution`; smaller ones are
+    * expanded, which XLA fuses into one loop. Measured on XLA's CPU plugin in 3c.3, where the
+    * convolution was faster at every size from 3 × 3 (36–45 ms against 48–52 ms at 1024 ×
+    * 1024) to 27 × 27, so every floating-point kernel is a convolution. */
+  val ConvolutionThreshold: Long = 0L
+
   /** The composites the PJRT executor implements directly: `reduceWindow`, as shifted copies
-    * or a `reduce_window`. It expands any other. */
+    * or a `reduce_window`; `wrapped`, as concatenations behind an `optimization_barrier`; and
+    * `crossCorrelate` of floating-point tensors with kernels of more than
+    * [[ConvolutionThreshold]] elements, as a `convolution` at the highest precision. It
+    * expands any other. */
   def implementsDirectly(c: Composite[?]): Boolean = c.params match
     case _: ReduceWindowParams => true
+    case _: WrappedParams      => true
+    case p: CrossCorrelateParams =>
+      val kind = c.elemType.kind
+      (kind == ElemKind.F32 || kind == ElemKind.F64) && p.dims.nonEmpty && p.kernel.elementCount > ConvolutionThreshold
 
   def module(program: Program[?, ?], shapes: Map[Expr[?], Shape]): String =
     Emitter(program, shapes).emit()
@@ -293,17 +306,21 @@ private[pjrt] object StableHlo:
     // A map: one value of the result's shape per node of its formula, in dependency order, so
     // a node used twice is computed once; XLA fuses them. Scalar operands are broadcast, and
     // literals are constants of the result's shape. Where StableHLO leaves a result to the
-    // implementation, or differs from the operations reference, it is written out.
+    // implementation, or differs from the operations reference, it is written out. A
+    // block-valued map computes each result over the shape iterated over, sharing the nodes
+    // the formulas share, and concatenates them along the result block's dimensions.
     private def mapped(m: Mapped[?], name: String): String =
-      val out = shapes(m)
-      val sz  = sizes(out)
+      val full = shapes(m)
+      val out  = Shape(full.support.toList.filterNot(m.result.support.contains).map(d => d := full(d))*)
+      val sz   = sizes(out)
       val bt  = tensorTypeOf(sz, "i1")
       def t(kind: ElemKind): String = tensorType(sz, kind)
       val operands = m.operands.zipWithIndex.map { (e, k) =>
         if shapes(e) == out then values(e)
         else op(s"${name}_op$k", "broadcast_in_dim", List((values(e), typeOf(e))), s"broadcast_dimensions = ${i64s(Nil)}", t(e.elemType.kind))
       }
-      val nodes = ScalarNodes.inOrder(m.formula)
+      val roots = m.formulas.toList.asInstanceOf[List[Scalar[?]]]
+      val nodes = ScalarNodes.inOrderAll(roots)
       val names = new java.util.IdentityHashMap[Scalar[?], String]()
       def v(s: Scalar[?]): String = names.get(s)
       def constant(n: String, kind: ElemKind, value: Any): String = splat(n, kind, value, sz)
@@ -393,7 +410,7 @@ private[pjrt] object StableHlo:
           case BinaryOp.Xor => plain("xor")
 
       nodes.zipWithIndex.foreach { (s, k) =>
-        val n = if s eq m.formula then name else s"${name}_node$k"
+        val n = if !m.blockValued && (s eq m.formula) then name else s"${name}_node$k"
         val value = s match
           case p: ScalarParam[?]   => operands(p.index)
           case l: ScalarLiteral[?] => constant(n, l.elemType.kind, l.value)
@@ -418,7 +435,29 @@ private[pjrt] object StableHlo:
           case c: ScalarCast[?]     => castValue(n, v(c.a), c.a.elemType.kind, c.elemType.kind, sz)
         names.put(s, value)
       }
-      v(m.formula)
+      if !m.blockValued then v(m.formula)
+      else
+        // each result with size-1 axes for the block's dimensions, then joined along them
+        val kind      = m.elemType.kind
+        val blockDims = m.result.support.toList
+        val resultAt  = m.result.indices.toList.zip(roots).map((i, f) => (blockDims.map(i(_)), f)).toMap
+        val fullAxes  = axes(full)
+        def sizesWith(expanded: Set[Dim]): List[Long] =
+          fullAxes.map(d => if blockDims.contains(d) && !expanded(d) then 1L else full(d))
+        var count = 0
+        def fresh(): String =
+          count += 1
+          s"${name}_part$count"
+        def assemble(ds: List[Dim], at: Map[Dim, Long], last: Boolean): String = ds match
+          case Nil =>
+            val f = resultAt(blockDims.map(d => at.getOrElse(d, 0L)))
+            reshaped(fresh(), v(f), tensorType(sz, kind), tensorType(sizesWith(Set.empty), kind))
+          case d :: rest =>
+            val parts = (0L until m.result(d)).toList.map(j => assemble(rest, at + (d -> j), last = false))
+            val in    = tensorType(sizesWith(rest.toSet), kind)
+            val joined = tensorType(sizesWith(rest.toSet + d), kind)
+            op(if last then name else fresh(), "concatenate", parts.map((_, in)), s"dimension = ${fullAxes.indexOf(d)} : i64", joined)
+        assemble(blockDims, Map.empty, last = true)
 
     // `in`, of element kind `from` with `sz`, converted to `to` by the cast primitive's rules.
     private def castValue(name: String, in: String, from: ElemKind, to: ElemKind, sz: List[Long]): String =
@@ -449,6 +488,162 @@ private[pjrt] object StableHlo:
         val s1              = select(s"${name}_s1", small, loValue, converted, target, sz)
         val s2              = select(s"${name}_s2", big, hiValue, s1, target, sz)
         select(name, nan, zero, s2, target, sz)
+
+    /** `wrapped`: along each bordered dimension, the last `before` elements, the tensor and the
+      * first `after`, concatenated, and then an `optimization_barrier`. Without the barrier,
+      * XLA rewrites each slice of the bordered tensor into a concatenation of slices of its
+      * parts, and writes several full-size tensors where one would do; with it, the border is
+      * built once and the slices taken of it fuse into their users. */
+    private def wrapped(c: Composite[?], w: WrappedParams, name: String, kind: ElemKind): String =
+      val input   = c.operands.head
+      val in      = shapes(input)
+      val out     = shapes(c)
+      val outAxes = axes(out)
+      var sizes   = outAxes.map(in(_)).toArray
+      var current = reshaped(s"${name}_in", values(input), typeOf(input), tensorType(sizes.toList, kind))
+      w.dims.zipWithIndex.foreach { (d, k) =>
+        val axis  = outAxes.indexOf(d)
+        val n     = sizes(axis)
+        val curT  = tensorType(sizes.toList, kind)
+        def part(tag: String, from: Long, count: Long): (String, String) =
+          val t = tensorType(sizes.toList.updated(axis, count), kind)
+          val v = op(
+            s"${name}_${k}$tag",
+            "slice",
+            List((current, curT)),
+            s"start_indices = ${i64s(sizes.indices.toList.map(a => if a == axis then from else 0L))}, " +
+              s"limit_indices = ${i64s(sizes.indices.toList.map(a => if a == axis then from + count else sizes(a)))}, " +
+              s"strides = ${i64s(sizes.toList.map(_ => 1L))}",
+            t
+          )
+          (v, t)
+        val parts =
+          (if w.before(d) > 0 then List(part("b", n - w.before(d), w.before(d))) else Nil) ++ List((current, curT)) ++
+            (if w.after(d) > 0 then List(part("a", 0, w.after(d))) else Nil)
+        sizes = sizes.updated(axis, w.before(d) + n + w.after(d))
+        current = op(s"${name}_$k", "concatenate", parts, s"dimension = $axis : i64", tensorType(sizes.toList, kind))
+      }
+      val t = tensorType(sizes.toList, kind)
+      val barrier = op(s"${name}_barrier", "optimization_barrier", List((current, t)), "", t)
+      reshaped(name, barrier, t, typeOf(c))
+
+    /** `x`, with axes `axes` and `sizes`, grown along each of `dims` by `before` cells copied
+      * from its far end and `after` from its near end, as `wrapped` is, behind a barrier. */
+    private def bordered(
+        name: String, x: String, axes: List[Dim], sizes0: List[Long], dims: List[Dim],
+        before: Offset, after: Offset, kind: ElemKind
+    ): (String, List[Long]) =
+      var sizes   = sizes0.toArray
+      var current = x
+      dims.filter(d => before(d) > 0 || after(d) > 0).zipWithIndex.foreach { (d, k) =>
+        val axis = axes.indexOf(d)
+        val n    = sizes(axis)
+        val curT = tensorType(sizes.toList, kind)
+        def part(tag: String, from: Long, count: Long): (String, String) =
+          val t = tensorType(sizes.toList.updated(axis, count), kind)
+          val v = op(
+            s"${name}_w${k}$tag",
+            "slice",
+            List((current, curT)),
+            s"start_indices = ${i64s(sizes.indices.toList.map(a => if a == axis then from else 0L))}, " +
+              s"limit_indices = ${i64s(sizes.indices.toList.map(a => if a == axis then from + count else sizes(a)))}, " +
+              s"strides = ${i64s(sizes.toList.map(_ => 1L))}",
+            t
+          )
+          (v, t)
+        val parts =
+          (if before(d) > 0 then List(part("b", n - before(d), before(d))) else Nil) ++ List((current, curT)) ++
+            (if after(d) > 0 then List(part("a", 0, after(d))) else Nil)
+        sizes = sizes.updated(axis, before(d) + n + after(d))
+        current = op(s"${name}_w$k", "concatenate", parts, s"dimension = $axis : i64", tensorType(sizes.toList, kind))
+      }
+      if current == x then (x, sizes0)
+      else
+        val t = tensorType(sizes.toList, kind)
+        (op(s"${name}_barrier", "optimization_barrier", List((current, t)), "", t), sizes.toList)
+
+    /** `crossCorrelate`, implemented directly, as a `convolution`, StableHLO's
+      * cross-correlation, at the highest precision of both operands. The input is arranged as
+      * `[batch, spatial…, feature]`: its dimensions the kernel lacks folded into the batch,
+      * the kernel's (with size-1 axes where the input lacks one) as the spatial axes, and one
+      * feature. It is bordered by the kernel's reach before and after each correlated
+      * dimension, by a `pad` with the fill or, with `wrap`, by copies of its opposite edges, and
+      * convolved with no padding of the convolution's own, which XLA's CPU backend computes more
+      * slowly (311 against 241 ms for a 27 × 27 kernel on 1024 × 1024, in 3c.3). The result is
+      * sliced where the offset puts it and arranged back. */
+    private def correlation(c: Composite[?], p: CrossCorrelateParams, name: String, kind: ElemKind): String =
+      val input  = c.operands.head
+      val kernel = c.operands(1)
+      val in     = shapes(input)
+      val work   = (in.support.toList ++ p.dims).distinct.sortBy(_.ordinal).reverse
+      val batch  = work.filterNot(p.dims.contains)
+      val sp     = p.dims.reverse
+      val (low, high) = p.margins
+      val x0     = reshaped(s"${name}_in", values(input), typeOf(input), tensorType(work.map(in(_)), kind))
+      val (x1, sizes1) =
+        if p.wrap then bordered(name, x0, work, work.map(in(_)), sp, low, high, kind)
+        else
+          val fill  = splat(s"${name}_fill", kind, p.fill, Nil)
+          val grown = work.map(d => in(d) + low(d) + high(d))
+          val v = op(
+            s"${name}_pad",
+            "pad",
+            List((x0, tensorType(work.map(in(_)), kind)), (fill, tensorType(Nil, kind))),
+            s"edge_padding_low = ${i64s(work.map(low(_)))}, edge_padding_high = ${i64s(work.map(high(_)))}, " +
+              s"interior_padding = ${i64s(work.map(_ => 0L))}",
+            tensorType(grown, kind)
+          )
+          (v, grown)
+      val size1  = work.zip(sizes1).toMap
+      val order  = batch ++ sp
+      val perm   = order.map(d => work.indexOf(d).toLong)
+      val orderT = tensorType(order.map(size1), kind)
+      val xt =
+        if perm == work.indices.map(_.toLong).toList then x1
+        else op(s"${name}_t", "transpose", List((x1, tensorType(sizes1, kind))), s"permutation = ${i64s(perm)}", orderT)
+      val batchN  = batch.map(in(_)).product
+      val lhsSz   = (batchN :: sp.map(size1)) :+ 1L
+      val lhsT    = tensorType(lhsSz, kind)
+      val lhs     = reshaped(s"${name}_lhs", xt, orderT, lhsT)
+      val rhsT    = tensorType(sp.map(p.kernel(_)) ++ List(1L, 1L), kind)
+      val rhs     = reshaped(s"${name}_rhs", values(kernel), typeOf(kernel), rhsT)
+      val convSp  = sp.map(d => size1(d) - p.kernel(d) + 1)
+      val convT   = tensorType((batchN :: convSp) :+ 1L, kind)
+      val axesOf  = sp.indices.mkString(", ")
+      val numbers = s"#stablehlo.conv<[b, $axesOf, f]x[$axesOf, i, o]->[b, $axesOf, f]>"
+      val ones    = i64s(sp.map(_ => 1L))
+      val padding = s"dense<0> : tensor<${sp.size}x2xi64>"
+      val conv = op(
+        s"${name}_conv",
+        "convolution",
+        List((lhs, lhsT), (rhs, rhsT)),
+        s"batch_group_count = 1 : i64, dimension_numbers = $numbers, feature_group_count = 1 : i64, " +
+          s"lhs_dilation = $ones, padding = $padding, " +
+          "precision_config = [#stablehlo<precision HIGHEST>, #stablehlo<precision HIGHEST>], " +
+          s"rhs_dilation = $ones, window_strides = $ones",
+        convT
+      )
+      // back to the batch's own axes, then the part the offset puts at each result index
+      val outOrder = batch.map(in(_)) ++ convSp
+      val unfolded = reshaped(s"${name}_unfold", conv, convT, tensorType(outOrder, kind))
+      val starts   = batch.map(_ => 0L) ++ sp.map(d => p.offset(d) + low(d))
+      val wanted   = order.map(in(_))
+      val sliced =
+        if starts.forall(_ == 0L) && outOrder == wanted then unfolded
+        else
+          op(
+            s"${name}_slice",
+            "slice",
+            List((unfolded, tensorType(outOrder, kind))),
+            s"start_indices = ${i64s(starts)}, limit_indices = ${i64s(starts.zip(wanted).map(_ + _))}, strides = ${i64s(wanted.map(_ => 1L))}",
+            tensorType(wanted, kind)
+          )
+      val back = order.indices.map(k => order.indexOf(work(k)).toLong).toList
+      val workT = tensorType(work.map(in(_)), kind)
+      val restored =
+        if back == work.indices.map(_.toLong).toList then sliced
+        else op(s"${name}_back", "transpose", List((sliced, tensorType(wanted, kind))), s"permutation = ${i64s(back)}", workT)
+      reshaped(name, restored, workT, typeOf(c))
 
     /** `reduceWindow`, implemented directly: on the axes of the input's support and the
       * window's dimensions, highest first (dimensions the input lacks get size-1 axes, which
@@ -661,6 +856,8 @@ private[pjrt] object StableHlo:
         case c: Composite[?] =>
           c.params match
             case w: ReduceWindowParams => reduceWindow(c, w, name, kind)
+            case w: WrappedParams      => wrapped(c, w, name, kind)
+            case p: CrossCorrelateParams => correlation(c, p, name, kind)
 
         case c: Cast[?] =>
           castValue(name, values(c.input), c.input.elemType.kind, kind, sizes(out))

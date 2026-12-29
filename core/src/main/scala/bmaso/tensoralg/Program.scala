@@ -192,7 +192,11 @@ object Program:
           case b: Blocked[?] => s"${ref(b.expr)} over(${b.over.toList.sortBy(_.ordinal).map(_.name).mkString(", ")})"
           case e: Expr[?]    => ref(e)
         }
-        s"map ${operands.mkString(", ")} { ${ScalarPrinter.render(m.formula, m.paramName)} }"
+        if !m.blockValued then s"map ${operands.mkString(", ")} { ${ScalarPrinter.render(m.formula, m.paramName)} }"
+        else
+          val labels = m.result.indices.toList.map(i => m.result.support.toList.map(d => s"${d.name} := ${i(d)}").mkString(", "))
+          s"map ${operands.mkString(", ")} block ${m.result.toExpr.render} " +
+            s"{ ${ScalarPrinter.renderAll(m.formulas.toList.zip(labels), m.paramName)} }"
 
   /** At most this many values of a constant are printed in full. */
   private val MaxPrintedValues = 16

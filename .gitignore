@@ -18,6 +18,7 @@ metals.sbt
 # Life snapshots written by examples/runMain
 snapshots/
 
-# videos and stills written by the examples
+# videos and stills written by the examples, and the media scripts' output
 *.mp4
 stills/
+media/

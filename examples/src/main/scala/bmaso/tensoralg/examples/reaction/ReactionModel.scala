@@ -59,6 +59,22 @@ final class ReactionModel(val scenario: Scenario):
       if react then diffused + scenario.reaction.dv(Cell(u, v, position(_X), position(_Y))) * dt else diffused
     }
 
+  /** `u` and `v` a step on from one `map`, by [[map2]]: each cell's two neighbourhoods are
+    * read once and both fields written in the same pass. Its formulas are [[nextU]]'s and
+    * [[nextV]]'s, so its results are theirs exactly. */
+  def nextBoth(u: Expr[F32], v: Expr[F32]): (Expr[F32], Expr[F32]) =
+    val dt      = medium.dt
+    val spreadU = medium.du * dt / Laplacian.Divisor
+    val spreadV = medium.dv * dt / Laplacian.Divisor
+    map2(Laplacian.neighbourhood(u, true).over(_X, _Y), Laplacian.neighbourhood(v, true).over(_X, _Y)) { (nu, nv) =>
+      val (u, v) = (nu(_U := 1, _V := 1), nv(_U := 1, _V := 1))
+      val cell   = Cell(u, v, position(_X), position(_Y))
+      (
+        u + nu.dot(Laplacian.weights) * spreadU + scenario.reaction.du(cell) * dt,
+        v + nv.dot(Laplacian.weights) * spreadV + scenario.reaction.dv(cell) * dt
+      )
+    }
+
   /** The statistics of a state, in `F64`: for `u` and then `v`, the mean, the variance, the
     * minimum and the maximum, eight numbers along `_X`. */
   val statistics: Program[(Input[F32], Input[F32]), Expr[F64]] =

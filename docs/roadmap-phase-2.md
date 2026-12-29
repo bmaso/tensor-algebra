@@ -223,7 +223,7 @@ Phase 2 is complete.
   generations of Life.
 - **What the measurements show:** the loop version of Life takes 1.8 ms per generation on
   the TPU and 3.5 ms on the GPU, at 10,000 × 10,000, against 13.6 ms on the M3 Max's CPU
-  plugin and 1.4 s on the CPU executor. See [Measurements](measurements.md).
+  plugin and 1.4 s on the CPU executor. See [Measurements](measurements/life.md).
 - **Left for later:** everything in the list below, and a TPU run of the final commit
   before the first release, since slice 12's change to `Max` and `Min` was tested on CPUs
   and the GPU but not on a TPU.

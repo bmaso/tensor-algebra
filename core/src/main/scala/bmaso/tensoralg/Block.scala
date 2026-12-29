@@ -114,6 +114,9 @@ object Block:
   /** The most elements a block may have. */
   val MaxElements = 1024
 
+  /** The most elements a block a formula returns may have: each is a formula of its own. */
+  val MaxResults = 64
+
   /** A block of `elems` along `d`, for computing with inside a formula:
     * `Block(_U)(a, b, c).dot(weights)`.
     * @throws IllegalArgumentException if there are no elements
@@ -122,6 +125,17 @@ object Block:
     checkArg(elems.nonEmpty, "a block needs at least one element")
     val es = elems.toIndexedSeq
     new Block[E](Shape(d := es.size.toLong), i => es(i(d).toInt))
+
+  /** A block of `shape`, each element `f` of its index, for returning from a formula with
+    * several dimensions of results: `Block.tabulate(Shape(_F := 2, _G := 3))(i => …)`.
+    * @throws IllegalArgumentException if `shape` has more than [[MaxElements]] elements
+    */
+  def tabulate[E](shape: Shape)(f: Index => Scalar[E]): Block[E] =
+    checkArg(
+      shape.elementCount <= MaxElements,
+      s"a block of ${shape.elementCount} elements is too large for a formula (at most $MaxElements)"
+    )
+    new Block[E](shape, f)
 
   private[tensoralg] def of[E](b: Block[E] | Const[E]): Block[E] = b match
     case c: Const[?] =>

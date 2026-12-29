@@ -10,7 +10,9 @@ Each example is also the subject of a post, with video, about how it is written 
 tensor-algebra. So each example's documentation is part of the work, not an afterthought.
 
 **Status:** 3a, the wave equation, is complete ([Waves on a pond](examples/wave.md));
-3b, reaction–diffusion, is complete ([Reaction and diffusion](examples/reaction.md)). The [examples](examples/README.md) page lists every finished example.
+3b, reaction–diffusion, is complete ([Reaction and diffusion](examples/reaction.md)); and 3c,
+Lenia, is complete ([Lenia](examples/lenia.md)). [3-perf](#performance) is next. The
+[examples](examples/README.md) page lists every finished example.
 
 ## How phase 3 is organized
 
@@ -125,7 +127,7 @@ example; the floating-point checking rules; the `docs/examples` pages.
 **3b. Reaction-diffusion: predators and prey.** Two species diffusing and reacting, forming
 spots, stripes and waves of pursuit.
 *Needs:* a state of several fields; diffusion as a stencil; parameters as plain values.
-**Under way:** see the [3b roadmap](roadmap-phase-3b.md).
+**Done:** see the [3b roadmap](roadmap-phase-3b.md) and [Reaction and diffusion](examples/reaction.md).
 
 **3c. Lenia.** Life with smooth kernels and continuous states, whose creatures look alive.
 *Needs:* large kernels, so `crossCorrelate` as a composite that PJRT implements as StableHLO's
@@ -142,6 +144,33 @@ of window elements, so it needs this more than 3b did. Also a `map` with several
 found that a step's two `map`s, one per field, cost about the sum of their parts on every CPU
 and the TPU, so one `map` producing both fields from shared neighbourhoods could save up to
 half such a step (less on the GPU, which overlaps the two).
+**Done:** see the [3c roadmap](roadmap-phase-3c.md) and [Lenia](examples/lenia.md).
+
+### Performance
+
+**3-perf. The first three examples, fast on every platform.** A mini-phase without a new
+example, after 3c and before 3d: the waves, the reactions and Lenia reworked, in the library or
+in the examples, so that a later mini-phase never slows down an earlier one. 3c.6 found two
+problems ([reactions](measurements/reaction.md#the-reaction-across-the-machines-in-3c),
+[Lenia](measurements/lenia.md#lenia-across-the-machines)):
+
+- **The reaction's step on GPUs** takes 1.4 to 1.5 times as long as in 3b: 14.2 ms against
+  9.70 on the L4, and 4.99 against 3.50 on the RTX 5070 Ti. It's faster than in 3b on the CPUs
+  and the TPU.
+- **Lenia on the TPU** is slower than on any of the CPUs, 4.46 s a step for Orbium's rule against
+  the M3 Max's 731 ms.
+
+*First:* measure the waves again, since 3c changed the library under them and didn't rerun them.
+*Leads:* the reaction's step as one `map` with two results, which already matches 3b on both
+GPUs (9.47 and 3.49 ms); the kernel by windows and a block's `dot`, 50 times faster than the
+convolution on the TPU; and choosing the StableHLO for the device, whose first version, with
+choosing a plugin's device, is on the branch `phase-3c-post-dev`. That branch also shows what
+doesn't work: leaving `wrapped`'s barrier out on a GPU.
+*Also:* the harness compares each run with the best one recorded for the same machine and flags
+what got slower; and the two tests that fail on a TPU get a tolerance and a sample of cases that
+suit it.
+*Done when:* no example is slower on PJRT than in its best earlier mini-phase on any machine,
+beyond run-to-run variation, and the GPUs and the TPU beat every CPU on all three examples.
 
 ### Element-wise iteration with masking
 
@@ -248,6 +277,40 @@ counts; it tests irregular access harder than anything before it.
 - Video sizes and frame rates that suit the posts.
 - Whether examples whose interesting part is the same as an earlier one's (3k after 3g, 3w after
   3v) are worth a mini-phase each, or fold into their neighbour's.
+
+## Work for a later phase
+
+### Compiling less on a TPU
+
+On a TPU, compiling is most of a run's time. The test suites took 56 minutes on 3b's v5e
+against 4 on the L4, and 3c's took longer. One of `crossCorrelate`'s combinatorial tests
+compiles 684 small programs and hit the 10-minute test limit, so a small program takes about
+a second to compile. The harness's Lenia runs took about 3 minutes each, most of it compiling
+before a few seconds of running. The compiler is part of `libtpu` and runs on the TPU VM's
+host CPU, which is modest on a single-chip v5e; the TPU only runs the result. Three steps, in
+order of payoff for the effort:
+
+1. **Fewer compiles in the suites.** On executors that compile slowly, the combinatorial tests
+   run a sample of their cases, and the CPU executor, which needs milliseconds a case, keeps the
+   full set. A test-suite change only.
+2. **A persistent compilation cache.** PJRT can serialize a compiled executable to bytes and
+   load it back (`PJRT_Executable_Serialize`, and loading through the client), as JAX's
+   persistent compilation cache does. The key is a hash of the StableHLO text, the compile
+   options, the plugin's version and the device kind. Before compiling, the PJRT executor
+   looks for the key in a cache folder and loads the executable in milliseconds if it's there;
+   otherwise it compiles and saves it. This helps within one run too, since the suites compile
+   the same programs many times. The harness reports a cached load apart from a compile, so
+   published compile times stay honest.
+3. **Compiling ahead of time, elsewhere.** XLA can compile for a TPU with none attached, against
+   a description of the target (a v5e, one chip): PJRT's C API has topology descriptions and
+   compiling against them, and JAX uses this for TPUs. The cache's entries could then be made
+   on a faster machine and shipped in the harness's bundle. The constraints:
+   - `libtpu` runs only on Linux, so not on macOS directly; a Linux x86-64 machine with more
+     CPU than the TPU VM's would do, such as a cloud VM or WSL on the 5070 Ti's machine.
+   - An executable loads only into the same `libtpu` version on the same chip generation, so
+     the version is pinned, as the plugin fetch already does.
+   - The binding hasn't used PJRT's topology or serialization functions yet. Checking that
+     they're reachable through the plugin's C API is the first step.
 
 ## Out of scope for phase 3
 

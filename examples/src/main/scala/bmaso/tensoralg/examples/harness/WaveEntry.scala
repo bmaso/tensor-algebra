@@ -75,7 +75,7 @@ object WaveEntry extends Entry:
     }
 
   /** The statistics of the full runs and the check on macOS, an Apple M3 Max, from commit
-    * `b7e7422` (docs/measurements.md), by label: every machine must agree with them. */
+    * `b7e7422` (docs/measurements/waves.md), by label: every machine must agree with them. */
   val Expected: Map[String, Statistics] = Map(
     "pjrt-double-slit"          -> Statistics(174.23938986334164, -27100.872821226403, 0.39926961064338684),
     "pjrt-stencil-block"        -> Statistics(0.7854738757206853, 102907.90459273555, 0.17063729465007782),

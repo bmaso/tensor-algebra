@@ -271,6 +271,22 @@ abstract class MapSuite(executor: Resource[IO, Executor[IO]], bothWays: Boolean 
       )
     }
 
+  cpuTest("explain shows a block-valued map as one pass writing each result, and map2's results as views of it"):
+    val u = Input[F32]("u", v(4))
+    executor.use(_.compile(Program("pair")(u)(u => { val (a, b) = map2(u)(x => (x + 1, x * 2)); map(a, b)(_ - _) }), Sizing.empty)).map { c =>
+      assertEquals(
+        c.explain,
+        """compiled pair on cpu
+          |  %0 = input "u" : f32{_X: 4}                                                            caller's tensor, 16 B
+          |  %1 = map %0 block {_Y: 2} { _Y := 0: a + 1.0; _Y := 1: a * 2.0 } : f32{_X: 4, _Y: 2}   new tensor per run, 32 B (one pass, reading 1 operand, writing 2 results)
+          |  %2 = slice %1 from {} size {_X: 4} : f32{_X: 4}                                        view of %1, no memory
+          |  %3 = slice %1 from {_Y: 1} size {_X: 4} : f32{_X: 4}                                   view of %1, no memory
+          |  %4 = map %2, %3 { a - b } : f32{_X: 4}                                                 new tensor per run, 16 B (one pass, reading 2 operands)
+          |  out "out0" = %4                                                                        copied into the output tensor, 16 B
+          |  memory per run: 0 B for constants, 48 B for intermediates, 16 B for outputs (run only)""".stripMargin
+      )
+    }
+
   test("an invalid plain value is rejected when the formula is built"):
     assertEquals(intercept[IllegalArgumentException](map(u8(2)(1, 2))(a => a + 300)).getMessage, "300 is not a valid u8")
     assertEquals(intercept[IllegalArgumentException](map(u8(2)(1, 2))(a => a * -1)).getMessage, "-1 is not a valid u8")

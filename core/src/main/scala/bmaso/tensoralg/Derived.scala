@@ -16,30 +16,38 @@ extension [E](m: Expr[E])
     * c(i) = Σ over kernel indices j:  this(i + offset + j) · kernel(j)
     * }}}
     *
-    * with this tensor taken as `fill` outside its bounds. The kernel is not flipped (that would
-    * be convolution), and the result has this tensor's shape. The correlated dimensions are the
-    * kernel's support, so a 1-D, 2-D or 3-D kernel works the same way; along other dimensions
-    * each slice of this tensor is correlated separately.
+    * with this tensor taken as `fill` outside its bounds, or, with `wrap`, wrapping around its
+    * edges as on a torus. The kernel is not flipped (that would be convolution), and the result
+    * has this tensor's shape. The correlated dimensions are the kernel's support, so a 1-D,
+    * 2-D or 3-D kernel works the same way; along other dimensions each slice of this tensor is
+    * correlated separately.
     *
-    * Elements are multiplied and summed in the element type, so integer results wrap around.
+    * Elements are multiplied and summed in the element type, so integer results wrap around;
+    * the sum is a left fold over the kernel's indices in layout order.
     *
-    * Built from `translate` (one translation of this tensor per kernel element, except the
-    * one at offset 0, which is this tensor itself), `join` along a scratch dimension, the kernel
+    * A composite. Its meaning, and the fallback of an executor that doesn't implement it, is
+    * built from `translate` (one translation of this tensor per kernel element, except the one
+    * at offset 0, which is this tensor itself), `join` along a scratch dimension, the kernel
     * reshaped along that dimension and broadcast, a second `join`, and `reduce` with `Product`
-    * and then `Sum`.
+    * and then `Sum`; with `wrap`, of this tensor [[wrapped]] by the kernel's reach, and sliced
+    * back to this tensor's shape.
     *
     * @param kernel its shape must be concrete; its values may be an [[Input]]'s, supplied
     *   when the program runs
     * @param offset where the kernel starts relative to each result index; by default centred,
     *   `-(size - 1) / 2`, which needs an odd size along every dimension
     * @param fill this tensor's value outside its bounds; the element type's zero by default
+    * @param wrap whether this tensor wraps around its edges instead, which needs its sizes
+    *   known and the kernel to reach at most the size beyond each edge
     * @throws IllegalArgumentException if the kernel's shape involves size variables, an even
-    *   size leaves no centre and no offset is given
+    *   size leaves no centre and no offset is given, or `wrap` is given with another fill, with
+    *   sizes not known, or with a kernel reaching too far
     */
   def crossCorrelate(using et: ElemType[E])(
       kernel: Expr[E],
       offset: Option[Offset] = None,
-      fill: et.Host = et.zero
+      fill: et.Host = et.zero,
+      wrap: Boolean = false
   ): Expr[E] =
     checkArg(
       kernel.shape.isConcrete,
@@ -52,17 +60,26 @@ extension [E](m: Expr[E])
       }
       Offset(ks.support.toList.map(d => d := -(ks(d) - 1) / 2)*)
     }
-    val List(stackDim, pairDim) = Derived.scratchDims(2, m, kernel): @unchecked
-
-    val dims  = ks.support.toList
-    val terms = ks.indices.toList.map { j =>
-      val shift = Offset((dims ++ at.support.toList).distinct.map(d => d := -(at(d) + j(d)))*)
-      if shift == Offset.zero then m else m.translate(shift, fill)
-    }
-    val stack  = terms.head.join(stackDim, terms.tail*)
-    val flat   = kernel.reshape(Shape(stackDim := terms.size.toLong))
-    val spread = if m.shape.entries.isEmpty then flat else flat.broadcast(Derived.targets(m.shape)*)
-    stack.join(pairDim, spread).reduce(pairDim)(Product).reduce(stackDim)(Sum)
+    checkArg(!wrap || fill == et.zero, "crossCorrelate wraps around or fills beyond the edges, not both")
+    val checked = et.check(fill)
+    val params  = CrossCorrelateParams(ks, at, checked, wrap)
+    val decomposition =
+      if !wrap then Derived.correlation(m, kernel, ks, at, checked)
+      else
+        m.shape.entries.collectFirst { case (d, SizeTerm.Variable(sz)) => (d, sz) }.foreach { (d, sz) =>
+          checkArg(false, s"crossCorrelate with wrap needs known sizes, but the tensor has size ${sz.name} along ${d.name}")
+        }
+        val full = Shape(m.shape.entries.collect { case (d, SizeTerm.Fixed(n)) => d := n }*)
+        val (before, after) = params.margins
+        for d <- params.dims do
+          val reach = math.max(before(d), after(d))
+          checkArg(
+            reach <= full(d),
+            s"a kernel that wraps around can reach at most the tensor's size beyond an edge, but along ${d.name} it reaches $reach cells and the size is ${full(d)}"
+          )
+        val inside = Derived.correlation(m.wrapped(before, after), kernel, ks, at, checked)
+        inside.slice(Index(params.dims.map(d => d := before(d))*), full)
+    new Composite[E](params, List(m, kernel), decomposition)
 
   /** This tensor's windows, each window's elements along new dimensions: each element's
     * neighbourhood, or each tile.
@@ -83,11 +100,13 @@ extension [E](m: Expr[E])
     *           step = Shape(_X := 2, _Y := 2), offset = Some(Offset.zero))
     * }}}
     *
-    * Built from `translate` (one translation per window element, by `-(offset + j)`), or
-    * [[roll]] when wrapping, `slice` with a step where a step is greater than 1, and `join`
-    * along the `into` dimensions: all views on the CPU, and fused by XLA on PJRT. A slice of
-    * the result at one window element is that element's translation, so a [[Block]] of
-    * windows reads each element it uses once.
+    * Built from `translate` (one translation per window element, by `-(offset + j)`), `slice`
+    * with a step where a step is greater than 1, and `join` along the `into` dimensions: all
+    * views on the CPU, and fused by XLA on PJRT. When wrapping, the tensor is first given a
+    * border by [[wrapped]], as wide as the windows reach beyond each edge, and each window
+    * element is a `slice` of that one bordered tensor. A slice of the result at one window
+    * element is that element's translation or slice, so a [[Block]] of windows reads each
+    * element it uses once.
     *
     * @param size   the window's size along each windowed dimension (1 where not given)
     * @param into   each windowed dimension, and the new dimension its windows' elements go along
@@ -100,8 +119,9 @@ extension [E](m: Expr[E])
     * @throws IllegalArgumentException if `into` is empty, `size`, `step` or `offset` name a
     *   dimension `into` doesn't, an `into` dimension is one this tensor uses or another
     *   windowed or `into` dimension, a size is even and no offset is given, a step is
-    *   greater than 1 or `wrap` is set and this tensor has a size variable, or both `wrap`
-    *   and a `fill` other than zero are given
+    *   greater than 1 or `wrap` is set and this tensor has a size variable, both `wrap` and a
+    *   `fill` other than zero are given, or, wrapping, a window reaches further beyond an edge
+    *   than the tensor's size
     */
   def windows(using et: ElemType[E])(
       size: Shape,
@@ -145,13 +165,33 @@ extension [E](m: Expr[E])
             checkArg(false, s"windows with a step needs known sizes, but the tensor has size ${sz.name} along ${d.name}")
             d := 1L
         }*))
+    // wrapping: one border around the tensor, as wide as the windows reach beyond each edge,
+    // and each window element a slice of it
+    lazy val bordered: (Expr[E], Offset) =
+      val known = m.shape.entries.collect { case (d, SizeTerm.Fixed(n)) => d -> n }.toMap
+      val before = Offset(dims.map(d => d := math.max(0L, -start(d)))*)
+      val after  = Offset(dims.map(d => d := math.max(0L, start(d) + size(d) - 1))*)
+      dims.foreach { d =>
+        val reach = math.max(before(d), after(d))
+        val n     = known.getOrElse(d, 1L)
+        checkArg(
+          reach <= n,
+          s"windows that wrap around can be at most as wide as the tensor, but along ${d.name} the window needs $reach cells beyond an edge and the size is $n"
+        )
+      }
+      (m.wrapped(before, after), before)
     def element(j: Map[Dim, Long]): Expr[E] =
-      val shift      = Offset(dims.map(d => d := -(start(d) + j(d)))*)
-      val translated =
-        if shift == Offset.zero then m
-        else if wrap then m.roll(shift)
-        else m.translate(shift, fill)
-      full.fold(translated)(sz => translated.slice(Index.origin, sz, step))
+      if wrap then
+        val (b, before) = bordered
+        val origin = Index(dims.map(d => d := before(d) + start(d) + j(d))*)
+        val counts = Shape(m.shape.entries.collect { case (d, SizeTerm.Fixed(n)) =>
+          d := (if dims.contains(d) && step(d) > 1 then (n + step(d) - 1) / step(d) else n)
+        }*)
+        b.slice(origin, counts, step)
+      else
+        val shift      = Offset(dims.map(d => d := -(start(d) + j(d)))*)
+        val translated = if shift == Offset.zero then m else m.translate(shift, fill)
+        full.fold(translated)(sz => translated.slice(Index.origin, sz, step))
     def build(ds: List[Dim], j: Map[Dim, Long]): Expr[E] = ds match
       case Nil => element(j)
       case d :: rest =>
@@ -194,6 +234,68 @@ extension [E](m: Expr[E])
         tail.join(d, head)
     }
 
+  /** This tensor with a border copied from its opposite edges: along each dimension `d` that
+    * the margins name, `before(d)` more elements at the start and `after(d)` more at the end.
+    * Along `d`, for a size `n`, the result's element at `i` is this tensor's element at
+    * `(i − before(d)) mod n`, every other coordinate unchanged, so the border holds what lies
+    * beyond each edge on a torus.
+    *
+    * {{{
+    * // v = [1, 2, 3, 4]
+    * v.wrapped(Offset(_X := 1), Offset(_X := 2))   // [4, 1, 2, 3, 4, 1, 2]
+    * v.wrapped(Offset(_X := 1))                    // [4, 1, 2, 3, 4, 1]
+    * }}}
+    *
+    * Windows and convolutions inside the border then see the grid as a torus without wrapping
+    * each of their elements: `windows(wrap = true)` is built this way.
+    *
+    * A [[Composite]]: its meaning is its decomposition, three parts per bordered dimension
+    * joined along it, a `slice` of the last `before(d)` elements, the tensor, and a `slice` of
+    * the first `after(d)`, a margin of 0 leaving its part out. The CPU executor expands it, into
+    * views that cost no memory. The PJRT executor writes the concatenations and then an
+    * `optimization_barrier`, so that XLA builds the border once and fuses the slices taken of
+    * it into their users, rather than rewriting each slice into concatenations of its own.
+    *
+    * @param before the margin at the start of each dimension; a dimension it doesn't name has
+    *   none
+    * @param after  the margin at the end of each dimension, likewise
+    * @throws IllegalArgumentException if this tensor has a size variable, a margin is
+    *   negative, or a margin is larger than the size along its dimension
+    */
+  def wrapped(before: Offset, after: Offset): Expr[E] =
+    m.shape.entries.collectFirst { case (d, SizeTerm.Variable(sz)) => (d, sz) }.foreach { (d, sz) =>
+      checkArg(false, s"wrapped needs known sizes, but the tensor has size ${sz.name} along ${d.name}")
+    }
+    val dims = (before.support ++ after.support).toList.distinct.sortBy(_.ordinal)
+    val full = Shape(m.shape.entries.collect { case (d, SizeTerm.Fixed(n)) => d := n }*)
+    for d <- dims; (which, margin) <- List(("before", before(d)), ("after", after(d))) do
+      checkArg(margin >= 0, s"wrapped needs margins of at least 0, but the margin $which ${d.name} is $margin")
+      checkArg(
+        margin <= full(d),
+        s"wrapped's margins can be at most the size along each dimension, but the margin $which ${d.name} is $margin and the size is ${full(d)}"
+      )
+    val decomposition = dims.foldLeft((m, full)) { case ((t, sizes), d) =>
+      val n = sizes(d)
+      def part(from: Long, count: Long): Expr[E] =
+        t.slice(Index(d := from), Shape((sizes.support.toList.filter(_ != d).map(e => e := sizes(e)) :+ (d := count))*))
+      val parts =
+        (if before(d) > 0 then List(part(n - before(d), before(d))) else Nil) ++ List(t) ++
+          (if after(d) > 0 then List(part(0, after(d))) else Nil)
+      val grown = Shape((sizes.support.toList.filter(_ != d).map(e => e := sizes(e)) :+ (d := before(d) + n + after(d)))*)
+      (if parts.size == 1 then t else parts.head.join(d, parts.tail*), grown)
+    }._1
+    val bordered = dims.filter(d => before(d) > 0 || after(d) > 0)
+    if bordered.isEmpty then m
+    else new Composite[E](WrappedParams(before, after, bordered), List(m), decomposition)
+
+  /** This tensor with the same border copied from its opposite edges at both ends: `margin(d)`
+    * more elements at the start and at the end of each dimension `d` it names. See
+    * [[wrapped(before:bmaso\.tensoralg\.Offset,after:bmaso\.tensoralg\.Offset)* the two-margin form]].
+    *
+    * @throws IllegalArgumentException as the two-margin form does
+    */
+  def wrapped(margin: Offset): Expr[E] = wrapped(margin, margin)
+
   /** The matrix product of this tensor and `b`, with rows along `_Y` and columns along `_X`:
     * this tensor is K along `_X` and N along `_Y`, `b` is M along `_X` and K along `_Y`, and the
     * result is M along `_X` and N along `_Y`.
@@ -226,6 +328,20 @@ extension [E](m: Expr[E])
 end extension
 
 private[tensoralg] object Derived:
+
+  /** `crossCorrelate`'s expansion without wrapping: `m` correlated with `kernel`, of shape
+    * `ks`, starting at `at`, filled with `fill` beyond the edges. */
+  def correlation[E](m: Expr[E], kernel: Expr[E], ks: Shape, at: Offset, fill: Any): Expr[E] =
+    val List(stackDim, pairDim) = scratchDims(2, m, kernel): @unchecked
+    val dims  = ks.support.toList
+    val terms = ks.indices.toList.map { j =>
+      val shift = Offset((dims ++ at.support.toList).distinct.map(d => d := -(at(d) + j(d)))*)
+      if shift == Offset.zero then m else new Translate[E](m, shift, fill)
+    }
+    val stack  = terms.head.join(stackDim, terms.tail*)
+    val flat   = kernel.reshape(Shape(stackDim := terms.size.toLong))
+    val spread = if m.shape.entries.isEmpty then flat else flat.broadcast(targets(m.shape)*)
+    stack.join(pairDim, spread).reduce(pairDim)(Product).reduce(stackDim)(Sum)
 
   /** The lowest `n` dimensions that none of `operands` uses. */
   def scratchDims(n: Int, operands: Expr[?]*): List[Dim] =

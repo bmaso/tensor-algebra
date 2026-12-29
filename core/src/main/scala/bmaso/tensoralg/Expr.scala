@@ -755,6 +755,35 @@ private[tensoralg] final case class ReduceWindowParams(
   /** Whether any step is greater than 1. */
   def stepped: Boolean = step.support.nonEmpty
 
+/** [[Derived.crossCorrelate]]'s parameters.
+  *
+  * @param kernel the kernel's shape, whose support is the correlated dimensions
+  * @param offset where the kernel starts relative to each result index
+  * @param fill   the input's value beyond its edges, a valid host value; the zero with `wrap`
+  * @param wrap   whether the input wraps around its edges instead
+  */
+private[tensoralg] final case class CrossCorrelateParams(kernel: Shape, offset: Offset, fill: Any, wrap: Boolean)
+    extends CompositeParams:
+  val name = "crossCorrelate"
+
+  def describe: String =
+    s"kernel ${kernel.toExpr.render} offset ${offset.render} " + (if wrap then "wrap" else s"fill $fill")
+
+  /** The correlated dimensions: the kernel's, and any the offset moves along. */
+  def dims: List[Dim] = (kernel.support.toList ++ offset.support.toList).distinct.sortBy(_.ordinal)
+
+  /** The margins a wrapped border needs before and after each correlated dimension. */
+  def margins: (Offset, Offset) =
+    (Offset(dims.map(d => d := math.max(0L, -offset(d)))*), Offset(dims.map(d => d := math.max(0L, offset(d) + kernel(d) - 1))*))
+
+/** [[Derived.wrapped]]'s parameters: the margins at the start and end of each bordered
+  * dimension, in ascending order.
+  */
+private[tensoralg] final case class WrappedParams(before: Offset, after: Offset, dims: List[Dim]) extends CompositeParams:
+  val name = "wrapped"
+
+  def describe: String = s"before ${before.render} after ${after.render}"
+
 /** A named composition of core operations: see the design principles. Its meaning is its
   * `decomposition`, an expression of core operations over its `operands`; an executor either
   * implements it directly, reading its `params`, or compiles the decomposition instead. Its
@@ -871,19 +900,30 @@ end Elementwise
   *   index; those whose shape has no support (scalar operands) apply to every element. A
   *   blocked operand as written stands for one operand per block element the formula uses,
   *   each a slice of it at that element, so executors see only tensors
-  * @param formula  the formula, of the operands' [[ScalarParam]]s
+  * @param formulas one formula per element of the result block, of the operands'
+  *   [[ScalarParam]]s, in the order of `result.indices`, sharing their common nodes; one
+  *   formula for a map whose formula returns a scalar
+  * @param result   the result block's shape, whose dimensions the result adds to the
+  *   operands'; [[Shape.ones]] for a map whose formula returns a scalar
   * @param written  the operands as written in the `map`, for printing
   * @param origins  for each parameter index, the written operand it comes from, and for a
   *   block element, its index in the block
   */
 final class Mapped[R] private[tensoralg] (
     val operands: List[Expr[?]],
-    val formula: Scalar[R],
+    val formulas: IArray[Scalar[R]],
+    val result: Shape,
     val written: List[Expr[?] | Blocked[?]],
     val origins: IArray[(Int, Option[Index])]
 ) extends Expr[R]:
 
-  def elemType: ElemType[R] = formula.elemType
+  def elemType: ElemType[R] = formulas(0).elemType
+
+  /** The first formula: the only one, for a map whose formula returns a scalar. */
+  private[tensoralg] def formula: Scalar[R] = formulas(0)
+
+  /** Whether the formula returned a block of more than one element. */
+  private[tensoralg] def blockValued: Boolean = formulas.length > 1
 
   /** The operands, then any blocked operand as written that the operands are slices of, so a
     * program's nodes include what `show` prints. */
@@ -894,11 +934,15 @@ final class Mapped[R] private[tensoralg] (
   private[tensoralg] def shaped: List[(Expr[?], String)] =
     operands.zipWithIndex.collect { case (e, k) if !Mapped.isScalar(e) => (e, s"operand ${origins(k)._1 + 1}") }
 
-  val shape: ShapeExpr = shaped.headOption.fold(ShapeExpr.scalar)(_._1.shape)
+  /** The shape iterated over: the operands', without the result block's dimensions. */
+  private[tensoralg] val iterated: ShapeExpr = shaped.headOption.fold(ShapeExpr.scalar)(_._1.shape)
 
-  /** The dimensions the formula reads positions along. */
+  val shape: ShapeExpr =
+    ShapeExpr.fromEntries(iterated.entries ++ result.support.toList.map(d => (d, SizeTerm.Fixed(result(d)))))
+
+  /** The dimensions the formulas read positions along. */
   private[tensoralg] lazy val positions: List[Dim] =
-    ScalarNodes.inOrder(formula).collect { case p: ScalarPosition => p.dim }.distinct
+    ScalarNodes.inOrderAll(formulas.toSeq).collect { case p: ScalarPosition => p.dim }.distinct
 
   /** The name each parameter is printed as: the written operand's letter, and for a block
     * element its index, `a(_U := 1, _V := 1)`. */
@@ -934,15 +978,18 @@ private[tensoralg] object Mapped:
   /** A `map` of plain operands, each the parameter of its index, with `formula` used as is:
     * for building formulas directly, as the tests do. */
   def plain[R](operands: List[Expr[?]], formula: Scalar[R]): Mapped[R] =
-    new Mapped[R](operands, formula, operands, IArray.from(operands.indices.map(k => (k, None))))
+    new Mapped[R](operands, IArray(formula), Shape.ones, operands, IArray.from(operands.indices.map(k => (k, None))))
 
   /** A `map` of `written` operands by the formula `f` builds from their arguments: a
-    * [[Scalar]] for a tensor, a [[Block]] for a blocked tensor.
+    * [[Scalar]] for a tensor, a [[Block]] for a blocked tensor. The formula returns a scalar,
+    * or a block whose dimensions the result adds.
     * @throws IllegalArgumentException if a blocked operand's block has sizes that aren't
     *   known or too many elements, the operands that aren't scalar have different sizes along
-    *   a dimension of known size, or the formula uses `position` with only scalar operands
+    *   a dimension of known size, the formula uses `position` with only scalar operands, or a
+    *   result block has a dimension the result is iterated over, more than
+    *   [[Block.MaxResults]] elements, or elements of different types
     */
-  def build[R](written: List[Expr[?] | Blocked[?]], f: List[Any] => Scalar[R]): Expr[R] =
+  def build[R](written: List[Expr[?] | Blocked[?]], f: List[Any] => Scalar[R] | Block[R]): Expr[R] =
     checkArg(written.nonEmpty && written.size <= MaxOperands, s"map takes 1 to $MaxOperands operands")
     val operands = scala.collection.mutable.ArrayBuffer.empty[Expr[?]]
     val origins  = scala.collection.mutable.ArrayBuffer.empty[(Int, Option[Index])]
@@ -955,29 +1002,66 @@ private[tensoralg] object Mapped:
       case (b: Blocked[?], k) => block(b, k, param)
       case (e: Expr[?], k)    => param(e, (k, None))
     }
-    val built = f(args)
-    // only the parameters the formula uses, renumbered in the order of the operands as
+    val resultAndBuilt: (Shape, List[Scalar[R]]) = f(args) match
+      case b: Block[?] =>
+        val blk = b.asInstanceOf[Block[R]]
+        checkArg(
+          blk.shape.elementCount <= Block.MaxResults,
+          s"a map's result block has at most ${Block.MaxResults} elements, but this one has ${blk.shape.elementCount}"
+        )
+        val elems = blk.shape.indices.map(blk.at).toList
+        elems.find(_.elemType != elems.head.elemType).foreach { e =>
+          checkArg(false, s"a map's result block needs one element type, but it has ${elems.head.elemType.name} and ${e.elemType.name}")
+        }
+        (blk.shape, elems)
+      case s: Scalar[?] => (Shape.ones, List(s.asInstanceOf[Scalar[R]]))
+    val (result, built) = resultAndBuilt
+    // only the parameters the formulas use, renumbered in the order of the operands as
     // written (block elements are made as the formula asks for them, after the tensors'
-    // parameters); a formula that uses none keeps the first operand, for its shape
-    val used = ScalarNodes.inOrder(built).collect { case p: ScalarParam[?] => p.index }.distinct
+    // parameters); formulas that use none keep the first operand, for its shape
+    val used = ScalarNodes.inOrderAll(built).collect { case p: ScalarParam[?] => p.index }.distinct
       .sortBy(k => (origins(k)._1, k)) match
       case Nil if operands.nonEmpty => List(0)
       case us                       => us
-    val formula =
+    val formulas =
       if used == operands.indices.toList then built
       else
         val renumber = used.zipWithIndex.toMap
-        ScalarNodes.substitute(built, {
+        ScalarNodes.substituteAll(built, {
           case p: ScalarParam[?] => Some(new ScalarParam(renumber(p.index), p.elemType))
           case _                 => None
-        }).asInstanceOf[Scalar[R]]
-    val m = new Mapped[R](used.map(operands), formula, written, IArray.from(used.map(origins)))
+        }).asInstanceOf[List[Scalar[R]]]
+    val iterated = used.map(operands).find(!isScalar(_)).fold(List.empty[Dim])(_.shape.entries.map(_._1))
+    iterated.find(result.support.contains).foreach { d =>
+      checkArg(false, s"a map's result block needs dimensions of its own, but ${d.name} is one the map iterates over")
+    }
+    val m = new Mapped[R](used.map(operands), IArray.from(formulas), result, written, IArray.from(used.map(origins)))
     Elementwise.labelledMismatch("map", m.shaped).foreach(message => throw new IllegalArgumentException(message))
     checkArg(
       m.positions.isEmpty || m.shaped.nonEmpty,
       "position needs a map whose result has a shape; this map's operands are all scalars"
     )
     m
+
+  /** `n` tensors from one pass of a `map` of `written` operands, whose formula `f` gives `n`
+    * results of one type: a block-valued `map` along the lowest dimension no operand uses,
+    * then a slice of it at each result's index.
+    * @throws IllegalArgumentException as [[build]] does, or if the map's sizes aren't known
+    */
+  def several[R](written: List[Expr[?] | Blocked[?]], n: Int, f: List[Any] => List[Scalar[R]]): List[Expr[R]] =
+    val exprs   = written.map { case b: Blocked[?] => b.expr; case e: Expr[?] => e }
+    val scratch = Derived.scratchDims(1, exprs*).head
+    val m = build[R](written, args => {
+      val results = f(args)
+      Block(scratch)(results*)
+    }).asInstanceOf[Mapped[R]]
+    val sizes = m.iterated.entries.map {
+      case (d, SizeTerm.Fixed(k)) => d := k
+      case (d, SizeTerm.Variable(sz)) =>
+        checkArg(false, s"map$n needs its sizes known, but the map has size ${sz.name} along ${d.name}")
+        d := 1L
+    }
+    (0 until n).toList.map(k => m.slice(Index(scratch := k.toLong), Shape(sizes*)))
 
   /** The block a blocked operand gives the formula: its elements made on demand, each a new
     * parameter for the operand at that element. */

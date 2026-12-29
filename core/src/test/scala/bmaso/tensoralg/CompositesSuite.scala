@@ -66,6 +66,26 @@ abstract class CompositesSuite(executor: Resource[IO, Executor[IO]]) extends mun
       p.show
     )
 
+  test("wrapped is a composite, printed with its margins, and the same as its expansion"):
+    val g = Input[F32]("g", Shape(_X := 4, _Y := 3))
+    val p = Program("p")(g)(_.wrapped(Offset(_X := 1, _Y := 1), Offset(_X := 2)))
+    assert(p.show.contains("%1 = wrapped %0 before {_X: 1, _Y: 1} after {_X: 2} : f32{_X: 7, _Y: 4}"), p.show)
+    val data = HostTensor.fromArray[IO, F32](Shape(_X := 4, _Y := 3))(Array.tabulate(12)(_.toFloat))
+    def run(q: Program[Input[F32], Expr[F32]]) =
+      executor.use(_.compile(q, Sizing.empty).flatMap(c => data.use(d => c.run(d).use(t => IO(t.toArray.toList)))))
+    (run(p), run(p.expandingComposites)).tupled.map((a, b) => assertEquals(a, b))
+
+  test("crossCorrelate is a composite, printed with its kernel and offset, and the same as its expansion"):
+    val g = Input[F32]("g", Shape(_X := 5, _Y := 4))
+    val k = Const.fromArray[F32](Shape(_X := 3, _Y := 2))(Array(1f, -2f, 3f, 0f, 4f, -1f))
+    val p = Program("p")(g)(_.crossCorrelate(k, offset = Some(Offset(_X := -1)), wrap = true))
+    assert(p.show.contains("%2 = crossCorrelate %0, %1 kernel {_X: 3, _Y: 2} offset {_X: -1} wrap : f32{_X: 5, _Y: 4}"), p.show)
+    // small whole numbers, so every order of summing gives the same result
+    val data = HostTensor.fromArray[IO, F32](Shape(_X := 5, _Y := 4))(Array.tabulate(20)(k => (k % 7 - 3).toFloat))
+    def run(q: Program[Input[F32], Expr[F32]]) =
+      executor.use(_.compile(q, Sizing.empty).flatMap(c => data.use(d => c.run(d).use(t => IO(t.toArray.toList)))))
+    (run(p), run(p.expandingComposites)).tupled.map((a, b) => assertEquals(a, b))
+
 end CompositesSuite
 
 object CompositesSuite:
