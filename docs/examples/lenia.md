@@ -57,7 +57,7 @@ Like the reactions, Lenia lives on a torus: each edge neighbours the opposite on
 
 [![Orbium](lenia/lenia-orbium.png)](https://github.com/bmaso/tensor-algebra/releases/download/examples-lenia/lenia-orbium.mp4)
 
-<!-- player: lenia-orbium-web.mp4 -->
+https://github.com/user-attachments/assets/d2f67c4f-1955-4f76-8317-b3474811517b
 
 Lenia's best-known creature, *Orbium unicaudatus*, alone on 256 × 256 cells at 4 pixels a cell.
 It is about 20 cells across. Its kernel is one ring of radius 13, with `μ = 0.15`, `σ = 0.015`
@@ -68,7 +68,7 @@ front and decay behind, and it glides for as long as the simulation runs.
 
 [![The swarm](lenia/lenia-swarm.png)](https://github.com/bmaso/tensor-algebra/releases/download/examples-lenia/lenia-swarm.mp4)
 
-<!-- player: lenia-swarm-web.mp4 -->
+https://github.com/user-attachments/assets/7a2b27ca-5bab-46b4-975f-250cc1480318
 
 The same rule on 1024 × 1024 cells at one pixel a cell, from 32 Orbia at seeded random places,
 turned eight ways. They glide in straight lines, and where two meet, both usually vanish.
@@ -81,7 +81,7 @@ chaos that filled the grid.
 
 [![M limus](lenia/lenia-limus.png)](https://github.com/bmaso/tensor-algebra/releases/download/examples-lenia/lenia-limus.mp4)
 
-<!-- player: lenia-limus-web.mp4 -->
+https://github.com/user-attachments/assets/3b9a6b9b-e49d-44c9-9ce8-2b0d0b15220c
 
 A creature of three channels, about 40 cells across, on 256 × 256 cells at 4 pixels a cell,
 with `dt = 1`. Each channel has its own color, teal, coral and gold, added together over navy.
